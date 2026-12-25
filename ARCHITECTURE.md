@@ -1,0 +1,849 @@
+# Hargent — Architecture
+
+Status: draft v0.2 (Dec 2026). Builds on [IDEA.md](IDEA.md) and [LEARNINGS.md](LEARNINGS.md).
+
+This document fixes the decisions code depends on: stack, layout, domain model, interfaces, runtime, API and event contract, subsystems (MCP, skills, auth), UI, configuration and deployment.
+
+---
+
+## 1. Goals
+
+1. **Run** — `docker compose up` gives a working chat + admin console; everything configurable from the UI.
+2. **Configure** — environment variables (`.env`) for deployment and secrets; optional `hargent.yaml` to select built-in providers and their options.
+3. **Code** — `pip install hargent`; implement an interface, register a LangGraph graph, mount routes, build your own image.
+
+Design rules:
+- Every layer sits behind a Python `Protocol`; built-in implementations are selected by name in `hargent.yaml`; custom implementations are passed to `Hargent(...)` in code.
+- One engine: built-in agents and custom agents are both LangGraph graphs.
+- Events are persisted before they are published; the event log is the source of truth for the UI.
+- Default deny for authorization; secrets encrypted at rest; fail closed at startup.
+
+---
+
+## 2. Tech stack
+
+| Concern | Choice |
+|---|---|
+| License | Apache-2.0 |
+| Language / runtime | Python 3.12+, `asyncio` |
+| Packaging | `uv`, single repo |
+| Web | FastAPI, Pydantic v2, `sse-starlette` |
+| Agent engine | LangGraph 1.x; **deepagents** for built-in agents, pinned to an exact version and upgraded after the contract tests pass |
+| Models | LangChain `init_chat_model` (any provider) + LiteLLM / OpenAI-compatible endpoints |
+| MCP | `mcp` SDK + `langchain-mcp-adapters` (tool conversion, interceptors) |
+| Database | PostgreSQL (prod) / SQLite (local) via SQLAlchemy 2 async + Alembic |
+| Checkpoints | LangGraph `AsyncPostgresSaver` / `AsyncSqliteSaver`, LangGraph Store |
+| Queue / pub-sub | Redis (prod); in-process implementations (local) |
+| Sandbox | Docker (default) behind `SandboxProvider`; stronger isolation (gVisor, Firecracker) as built-ins with optional extras |
+| File storage | Local disk (default) or S3-compatible, for attachments and skill files |
+| Observability | OpenTelemetry (traces, metrics, logs) exported over OTLP to any compatible backend; structlog |
+| UI | React 19, TypeScript, **assistant-ui**, Tailwind v4, shadcn/ui, TanStack Query/Router |
+| UI ↔ server | Hargent event stream (SSE) + REST; AG-UI adapter endpoint |
+
+---
+
+## 3. Repository layout
+
+```
+hargent/
+├── pyproject.toml
+├── src/hargent/
+│   ├── app.py                 # Hargent(...) entry point → FastAPI app
+│   ├── config/                # env settings, hargent.yaml loader, built-in provider names
+│   ├── domain/                # Pydantic models: Agent, Thread, Run, Event, InboxItem, ...
+│   ├── interfaces/            # Protocols (one file per interface)
+│   ├── runtime/               # AgentRuntime, agent factory, Hargent middleware
+│   ├── execution/             # Executor (local, worker), leases, reaper, scheduler
+│   ├── events/                # EventLog, EventBus, envelope, translators (AG-UI, LangGraph)
+│   ├── inbox/                 # interrupts → inbox items → resume
+│   ├── mcp/                   # registry, connection pool, OAuth, hardening, tool provider
+│   ├── skills/                # storage, git sync, zip import, skill provider
+│   ├── auth/                  # login methods, sessions, API keys, policy engine, ACL
+│   ├── audit/                 # audit sinks
+│   ├── storage/               # SQLAlchemy repositories (postgres, sqlite), migrations
+│   ├── sandbox/               # docker provider
+│   ├── api/                   # routers: v1 (chat), admin, compat (langgraph), agui, mcp-server
+│   └── testing/               # fake models, contract suites, fixtures (shipped for authors of custom implementations)
+├── ui/                        # pnpm workspace
+│   ├── packages/react/        # @hargent/react: runtime hook, SSE client, store, components
+│   ├── packages/embed/        # @hargent/embed: script-tag widget (shadow DOM)
+│   ├── apps/chat/             # ChatGPT-like app
+│   └── apps/admin/            # admin console
+├── catalog/                   # plugin catalog (YAML): MCP servers, skills, plugins
+├── deploy/                    # Dockerfile, docker-compose.yml, Helm chart
+├── examples/                  # custom LangGraph agent, custom auth, custom sandbox
+└── docs/
+```
+
+The chat app and admin app are built into static assets served by the FastAPI app (single container), and are also published as packages for custom front ends.
+
+---
+
+## 4. System overview
+
+```
+           Chat app / Admin / Embed widget / AG-UI clients / LangGraph SDK / MCP clients
+                                         │
+┌────────────────────────────────────────▼─────────────────────────────────────────────┐
+│ API (FastAPI)                                                                         │
+│  /v1 chat API · /admin API · /compat/langgraph · /agui · /mcp · /auth                 │
+├───────────────────────────────────────────────────────────────────────────────────────┤
+│ Services                                                                              │
+│  RunService · InboxService · AgentService · McpService · SkillService · AclService    │
+├──────────────────────┬──────────────────────────┬─────────────────────────────────────┤
+│ Execution            │ Runtime                  │ Events                              │
+│  Executor (local /   │  AgentFactory            │  EventLog (persist, seq)            │
+│  worker) + leases    │  AgentRuntime            │  EventBus (fan-out, replay)         │
+│  Scheduler           │  Hargent middleware      │  Translators (Hargent, AG-UI, LG)   │
+├──────────────────────┴──────────────────────────┴─────────────────────────────────────┤
+│ Interfaces: LoginMethod · PolicyProvider · Repositories · CheckpointStore ·          │
+│ ToolProvider · McpConnectionPool · TokenStore · SkillProvider · SandboxProvider ·     │
+│ ModelProvider · SecretBox · AuditSink · Executor · EventBus                           │
+├───────────────────────────────────────────────────────────────────────────────────────┤
+│ Defaults: Postgres/SQLite · Redis/in-process · Docker sandbox · OIDC/JWT/API keys ·   │
+│ LiteLLM/OpenAI-compatible · Git/DB skills · OpenTelemetry (OTLP)                      │
+└───────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+### Main flow: user message → streamed answer
+
+1. `POST /api/v1/threads/{thread_id}/runs` with the user message (or `POST /api/v1/threads` to create + run).
+2. **Auth**: the request's credential (session cookie, Hargent JWT or API key) resolves the `Principal` (13.1); `PolicyProvider` checks `thread:write` and `agent:use`.
+3. **RunService** takes the thread lock, rejects or enqueues if a run is active (section 8), persists `Run(status=pending)`, emits `run.created`, submits a `RunJob` to the **Executor**.
+4. **Executor** claims the run (lease), asks **AgentFactory** for the graph of `(agent, version)`, injects checkpointer, store and per-run context (principal, tenant, allowed tools).
+5. Graph runs via `astream(stream_mode=["messages","updates","custom"], subgraphs=True)`.
+6. **Translator** turns LangGraph chunks into Hargent events → **EventLog** persists (assigns `seq`) → **EventBus** publishes.
+7. Clients subscribed to `GET /api/v1/threads/{id}/stream` receive events; reconnect with `Last-Event-ID` / `since`.
+8. On LangGraph interrupt → **InboxService** creates inbox items, run becomes `interrupted`. On completion → `run.completed`, usage recorded, lease released.
+
+---
+
+## 5. Domain model
+
+All records carry `id` (UUIDv7), `tenant_id`, `created_at`, `updated_at`. Secrets are stored through `SecretBox` (encrypted) and returned masked.
+
+**Tenancy**: an installation serves one tenant (one organization). Every record and every query is scoped by `tenant_id`, set from the principal, so several tenants per installation can be enabled later without data migration.
+
+### 5.1 Conversation
+
+| Entity | Fields |
+|---|---|
+| **Agent** | `name` (slug, unique per tenant), `title`, `description`, `icon`, `kind` (`builtin` \| `graph`), `spec` (AgentSpec, versioned, `builtin` kind), `owner_id`, `enabled`. `graph` agents are registered from code at startup (`graph_agent(name, factory)`); their row stores name, title and permissions, and is read-only in the admin UI |
+| **AgentVersion** | `agent_id`, `version` (int), `spec` (frozen), `created_by` |
+| **Thread** | `agent_id`, `agent_version` (pinned), `owner_id`, `title` (generated after the first exchange, editable), `model_override` (optional), `status` (`idle` \| `busy` \| `interrupted` \| `error`), `metadata`, `last_seq`, `archived` |
+| **Run** | `thread_id`, `agent_version`, `model` (resolved model ref), `status` (`pending` \| `running` \| `interrupted` \| `completed` \| `failed` \| `cancelled`), `input`, `resume` (map interrupt_id → value), `parent_run_id`, `claimed_by`, `lease_expires_at`, `attempt`, `error`, `usage` (tokens, cost), `source` (`user` \| `schedule` \| `api`), `started_at`, `ended_at` |
+| **Event** | `thread_id`, `run_id`, `seq` (per thread, monotonic), `type`, `data` (JSON), `namespace` (subgraph path), `created_at` |
+| **InboxItem** | `thread_id`, `run_id`, `interrupt_id`, `action_index`, `kind` (`tool_approval` \| `question` \| `client_tool` \| `mcp_auth` \| `custom`), `payload`, `allowed_decisions`, `status` (`pending` \| `resolved` \| `cancelled` \| `expired`), `response`, `responded_by`, `expires_at` |
+| **File** | `owner_id`, `thread_id`, `name`, `mime_type`, `size`, `sha256`, `storage_key`, `scan_status` |
+| **Feedback** | `thread_id`, `run_id`, `message_id`, `user_id`, `rating` (`up` \| `down`), `comment` |
+
+**Agent version pinning**: a thread runs on the agent version it started with, so its checkpoints always match the graph that wrote them. When a newer version is published, the chat UI offers "Use latest version" on the thread; from then on new runs use the new version.
+
+Messages and graph state live in LangGraph checkpoints. The **Event** log is the UI's source of truth for streaming and replay; thread history for the UI is read from checkpoints (`GET /api/v1/threads/{id}/messages`).
+
+### 5.2 AgentSpec (for `builtin` agents)
+
+```yaml
+model: openai:gpt-4.1            # or a ModelProvider alias
+instructions: "You are ..."
+tools:
+  mcp:
+    - server: jira               # references McpServer by name — never secrets
+      include: ["@read_only", "create_issue"]
+      exclude: []
+      approval: ["@write", "@destructive"]
+  native: [web_search]
+  client:                        # executed by the UI or host app (embed widget)
+    - {name: open_record, description: "Open a record in the host app", schema: {...}}
+skills: [{name: release-notes, always_apply: false}]
+subagents: [{name: researcher, description: "...", instructions: "...", tools: {...}}]
+sandbox: {enabled: true, environment: default}
+context: {compaction_trigger: 0.85, large_result_tokens: 6000}
+human_in_the_loop: {ask_user: true}
+limits: {max_steps: 200, timeout_s: 1800}
+```
+
+### 5.3 Tools, skills, plugins
+
+| Entity | Fields |
+|---|---|
+| **McpServer** | `name` (unique per tenant), `title`, `description`, `icon`, `transport` (`http` \| `sse` \| `stdio`), `url`, `command`/`args`/`env`/`cwd` (stdio, admin + YAML only), `headers` (secret), `auth_type` (`none` \| `header` \| `oauth` \| `obo`), `api_key` (`{source: admin\|user, scheme, header}`), `oauth` (`client_id`, `client_secret` secret, `scopes`, `audience`, optional endpoints), `user_vars` (schema: `title`, `description`, `sensitive`, `optional`), `tool_filter` (`include`, `exclude`; glob or regex), `approval_rules`, `timeouts` (`connect`, `call`, `sse_read`), `scope` (derived: `app` \| `user`), `source` (`yaml` \| `ui` \| `plugin`), `enabled`, `version`, `owner_id` |
+| **McpCredential** | `user_id`, `server_id`, `kind` (`access` \| `refresh` \| `client_registration` \| `user_var` \| `api_key`), `key`, `value` (secret), `expires_at`; unique `(user, server, kind, key)` |
+| **OAuthFlow** | `state`, `user_id`, `server_id`, `code_verifier` (secret), `return_to`, `inbox_item_id`, `expires_at` (TTL 15 min) |
+| **Skill** | `name`, `title`, `description`, `body` (SKILL.md), `frontmatter`, `allowed_tools`, `category`, `source` (`inline` \| `upload` \| `git`), `source_ref` (`repo`, `ref`, `path`, `sha`), `always_apply`, `model_invocable`, `user_invocable`, `version`, `owner_id` |
+| **SkillFile** | `skill_id`, `path`, `content` or `blob_key`, `mime_type`, `is_binary`, `is_executable` |
+| **SkillRevision** | `skill_id`, `version`, `body`, `files_digest`, `author_id` |
+| **Plugin** | `name`, `version`, `title`, `description`, `icon`, `mcp_servers[]`, `skills[]`, `approval_rules`, `source` (`catalog` \| `upload`), `installed_by`, `status` (`installed` \| `update_available` \| `disabled`) |
+| **ModelProviderConfig** | `name`, `type` (`openai_compatible` by default, covering OpenRouter, LiteLLM, vLLM, Ollama, ...; `anthropic` \| `google` \| `bedrock` for native APIs), `base_url`, `api_key` (secret), `headers`, `models[]` (`name`, `context_window`, `max_output`, `capabilities`). Models are referenced as `<provider name>:<model id>` (split at the first colon) |
+
+### 5.4 Identity and access
+
+| Entity | Fields |
+|---|---|
+| **User** | `subject` (IdP), `email`, `name`, `roles[]`, `groups[]`, `last_login_at` |
+| **Group** | `name`, `source` (`local` \| `idp`), `external_id` |
+| **ApiKey** | `name`, `prefix`, `hash`, `principal_id`, `scopes[]`, `expires_at` |
+| **Session** | `user_id`, `login_method`, `refresh_token_hash` (rotated), `user_agent`, `ip`, `expires_at`, `revoked_at` |
+| **IdentityToken** | `user_id`, `login_method`, `access_token` (secret), `refresh_token` (secret), `expires_at` — kept only when MCP on-behalf-of is used |
+| **RoleCapability** | `role`, `resource_type`, `capabilities` (`use`, `create`, `share`, `share_public`, `admin`) |
+| **AclEntry** | `principal_type` (`user` \| `group` \| `role` \| `public`), `principal_id`, `resource_type` (`agent` \| `mcp_server` \| `skill` \| `plugin` \| `thread`), `resource_id`, `permissions` (bitmask: `view`=1, `use`=2, `edit`=4, `delete`=8, `share`=16), `granted_by`, `expires_at` |
+
+### 5.5 Operations
+
+| Entity | Fields |
+|---|---|
+| **Schedule** | `agent_id`, `owner_id`, `name`, `task` (first message), `cron`, `timezone`, `status` (`active` \| `paused`) |
+| **ScheduleRun** | `schedule_id`, `scheduled_for`, `status` (`pending` \| `triggered` \| `failed`), `thread_id`; unique pending row per schedule |
+| **AuditRecord** | `actor` (principal), `action` (`tool.call`, `model.call`, `admin.mcp_server.update`, ...), `resource`, `thread_id`, `run_id`, `outcome`, `details` (redacted), `at` |
+
+---
+
+## 6. Interfaces
+
+All interfaces are `typing.Protocol` classes in `hargent.interfaces`. Each ships a default implementation and a **contract test suite** in `hargent.testing.contracts`.
+
+### 6.1 Choosing implementations
+
+1. **Built-ins, by name in `hargent.yaml`** — no code. Hargent ships named implementations for each layer; the YAML picks one and gives its options. Layers left out use the default.
+
+   | Layer | Built-in names (default first) |
+   |---|---|
+   | login | `local`, `oidc`, `saml`, `ldap` |
+   | storage | `sqlite`, `postgres` |
+   | event bus | `memory`, `redis` |
+   | executor | `local`, `worker` |
+   | sandbox | `docker` (via sandbox runner), `kubernetes` |
+   | secrets | `local` |
+   | audit | `database`, `stdout`, `otlp` |
+
+   ```yaml
+   login:
+     - provider: oidc
+       options: {issuer: https://login.example.com, client_id: hargent}
+   sandbox: {provider: docker}
+   ```
+
+2. **Your own implementation, in code** — write a class implementing the interface and pass the instance to `Hargent(...)` (explicit, typed, testable). Build your image with your package installed.
+   ```python
+   app = Hargent(config="hargent.yaml", login=[CorpSSO()], sandbox=MySandbox(), audit=[SiemSink()]).app
+   ```
+
+Rules:
+- Every implementation has a `name` (logs, audit, admin UI). A value passed in code overrides the same setting in `hargent.yaml`. Unknown names or duplicate names fail at startup.
+- General-purpose implementations are contributed to Hargent (pull request) and shipped in the next release as built-ins; heavy dependencies go into optional extras (`pip install hargent[vault]`, `hargent[e2b]`).
+
+### 6.2 Signatures
+
+```python
+class Principal(BaseModel):
+    id: str; tenant_id: str; kind: Literal["user", "service", "api_key"]
+    roles: list[str]; groups: list[str]; claims: dict[str, Any]
+
+class LoginMethod(Protocol):
+    """Runs only at login; Hargent then issues its own session (13.1)."""
+    name: str
+    kind: Literal["redirect", "credentials"]          # OIDC/SAML vs username+password/LDAP
+    def routes(self) -> APIRouter: ...                # e.g. /auth/{name}/start, /auth/{name}/callback
+    async def complete(self, request: Request) -> ExternalIdentity: ...
+        # returns subject, email, name, groups, claims (+ IdP tokens if kept for MCP on-behalf-of)
+
+class ServiceTokenVerifier(Protocol):
+    """Optional: accept tokens issued by an external IdP for service-to-service calls."""
+    name: str
+    issuer: str                                       # unique per verifier; dispatch key
+    async def verify(self, token: str) -> Principal: ...   # raises on invalid token
+
+class PolicyProvider(Protocol):
+    async def check(self, p: Principal, action: str, resource: ResourceRef) -> Decision: ...
+    async def filter(self, p: Principal, resource_type: str, action: str) -> QueryFilter: ...
+    async def tool_decision(self, p: Principal, tool: ToolRef, args: dict) -> ToolDecision:
+        ...  # allow | ask | deny (+ reason) — used by ToolFilter (deny) and wrap_tools
+    def interrupt_on(self, spec: AgentSpec, catalog: list[McpToolSchema]) -> dict[str, InterruptOnConfig]:
+        ...  # "ask" rules (names, globs, annotation tags) → deepagents interrupt_on
+
+class Repositories(Protocol):                       # one repo per aggregate
+    agents: AgentRepo; threads: ThreadRepo; runs: RunRepo; events: EventRepo
+    inbox: InboxRepo; mcp_servers: McpServerRepo; credentials: CredentialRepo
+    skills: SkillRepo; plugins: PluginRepo; acl: AclRepo; users: UserRepo
+    schedules: ScheduleRepo; audit: AuditRepo; sessions: SessionRepo
+    def transaction(self) -> AsyncContextManager[None]: ...   # calls inside share one unit of work
+    async def migrate(self) -> None: ...
+    # RunRepo.transition(run_id, from_statuses, to_status) changes status atomically (claim, cancel, finish)
+
+class CheckpointStore(Protocol):
+    async def open(self) -> None: ...
+    async def close(self) -> None: ...
+    def checkpointer(self) -> BaseCheckpointSaver: ...
+    def store(self) -> BaseStore: ...
+
+class EventBus(Protocol):                           # cursor = (seq, sub), see 9.3
+    async def publish(self, thread_id: str, event: Event) -> None: ...
+    async def recent(self, thread_id: str, since: Cursor | None) -> list[Event]: ...   # replay buffer
+    def subscribe(self, thread_id: str, since: Cursor | None,
+                  channels: set[str] | None) -> AsyncIterator[Event]: ...   # buffer after `since`, then live
+
+class Executor(Protocol):
+    async def submit(self, job: RunJob) -> None: ...
+    async def cancel(self, run_id: str, reason: str) -> None: ...
+    async def start(self) -> None: ...
+    async def stop(self, drain: bool = True) -> None: ...
+
+class ToolProvider(Protocol):                       # tools are user-agnostic (11.3)
+    async def tools_for(self, spec: AgentSpec) -> list[BaseTool]: ...
+    async def catalog_for(self, spec: AgentSpec) -> list[McpToolSchema]: ...   # for approval rules
+
+class McpConnectionPool(Protocol):
+    async def session(self, server: McpServer, scope: ConnectionScope) -> ClientSession: ...
+    async def invalidate(self, server_id: str, user_id: str | None = None) -> None: ...
+    async def close(self) -> None: ...
+
+class TokenStore(Protocol):                          # backs the MCP SDK TokenStorage
+    async def get(self, user_id: str, server_id: str) -> OAuthTokens | None: ...
+    async def set(self, user_id: str, server_id: str, tokens: OAuthTokens) -> None: ...
+    async def refresh_lock(self, user_id: str, server_id: str) -> AsyncContextManager[None]: ...
+
+class SkillProvider(Protocol):
+    async def catalog(self, ctx: RunContext, spec: AgentSpec) -> list[SkillMeta]: ...
+    async def materialize(self, ctx: RunContext, names: list[str],
+                          backend: BackendProtocol) -> list[str]: ...  # writes files, returns paths
+
+class SandboxProvider(Protocol):
+    async def acquire(self, ctx: RunContext, env: str) -> SandboxBackendProtocol: ...
+    async def release(self, sandbox_id: str) -> None: ...
+
+class ModelProvider(Protocol):
+    async def chat_model(self, ref: str, ctx: RunContext | None = None) -> BaseChatModel: ...
+        # ref = "<provider>:<model id>"; ctx is None when a graph is built (agent default model)
+    async def list_models(self) -> list[ModelInfo]: ...
+
+class SecretBox(Protocol):
+    def seal(self, plaintext: str) -> str: ...
+    def open(self, sealed: str) -> str: ...
+    def mask(self, plaintext: str) -> str: ...
+
+class AuditSink(Protocol):
+    async def record(self, entry: AuditRecord) -> None: ...
+```
+
+### 6.3 Agent runtime
+
+```python
+class AgentRuntime(Protocol):
+    """Builds the LangGraph graph for one agent version."""
+    async def build(self, agent: AgentVersion, deps: RuntimeDeps) -> CompiledStateGraph: ...
+
+class BuiltinRuntime:     # AgentSpec → deepagents.create_deep_agent(...) + Hargent middleware
+class GraphRuntime:       # registered LangGraph graph or factory(ctx) → graph
+```
+
+---
+
+## 7. Runtime
+
+### 7.1 Agent factory and caching
+
+- Graphs are compiled once per `(agent_id, version, deps_fingerprint)` and cached (LRU).
+- Per run, the compiled graph is used with `config={"configurable": {thread_id, run_id}, "context": RunContext}`; checkpointer and store are injected at build time.
+- **A cached graph holds nothing user-specific.** Every object bound at build time (tools, backend, model) resolves the current user, thread and connection **at call time** from the run config / `RunContext` (`get_config()`, `ToolRuntime`). This is what makes one compiled graph safe to share across users.
+- **Per-run variation without recompiling**: the graph is built with the agent's full tool superset; `ToolFilterMiddleware` narrows tools per run (principal permissions, user connection state) in `wrap_model_call`, and rejects calls to filtered tools in `wrap_tool_call`.
+- Admin changes bump `AgentVersion` / `McpServer.version` → cache key changes → next run rebuilds.
+- Custom graphs can be **factories** `(ctx: RunContext) -> graph`, rebuilt per run, receiving principal, tenant and resolved tools.
+
+### 7.2 Built-in agent (deepagents)
+
+deepagents is used as a **graph factory**: `create_deep_agent(...)` returns a standard compiled LangGraph graph whose middleware (compaction, file tools, subagents, skills, approvals, prompt caching) runs inside the graph. Hargent's executor runs it.
+
+`BuiltinRuntime.build` calls `create_deep_agent` with:
+- `model` from `ModelProvider` (the agent's default; `ModelSelectMiddleware` resolves the model per run)
+- `tools` from `ToolProvider` (MCP wrappers from 11.2 + native + client tools from the spec)
+- `backend` = `CompositeBackend`:
+  - default → `ThreadSandboxBackend` (if sandbox enabled) or `StateBackend`
+  - `/skills/` and `/memories/` → `StoreBackend` with a namespace factory `(tenant, user)`
+- `skills=["/skills/"]` (materialized by `SkillProvider`)
+- `subagents` from the spec
+- `interrupt_on` computed from approval rules (`PolicyProvider.interrupt_on(spec)`), see 10
+- `checkpointer`, `store` from `CheckpointStore`
+- `middleware` = Hargent middleware stack (7.3)
+
+**`ThreadSandboxBackend`** implements deepagents' `SandboxBackendProtocol` as a router: on each call it reads `thread_id` from `get_config()`, asks `SandboxProvider` for that thread's sandbox (started lazily on first use, reused afterwards, released after idle timeout) and delegates `execute` / file operations to it. deepagents receives one backend object at build time; the per-thread choice happens at call time.
+
+### 7.3 Hargent middleware (applied to built-in agents; available to custom graphs)
+
+| Middleware | Hook | Role |
+|---|---|---|
+| `ToolFilterMiddleware` | `wrap_model_call`, `wrap_tool_call` | Per-run tool allow-list (permissions, spec include/exclude); policy **deny** rules remove the tool here |
+| `McpAuthMiddleware` | `wrap_tool_call` | `McpAuthRequired` from the pool → `interrupt()` with `kind=mcp_auth` + authorization URL; re-executes after resume |
+| `ModelSelectMiddleware` | `wrap_model_call` | Resolves the model per run (`thread.model_override` › agent default) through `ModelProvider` and calls `request.override(model=...)`; clients are cached per model ref |
+| `ClientToolMiddleware` | `wrap_tool_call` | Spec `client` tools → `interrupt()` with `kind=client_tool`; the UI executes the tool and answers through the inbox; the answer becomes the tool result |
+| `LargeResultMiddleware` | `wrap_tool_call` | Results over the limit → stored in the backend, preview (head/tail) + guidance returned |
+| `UsageMiddleware` | `wrap_model_call` | Token and cost accounting per run |
+| `AuditMiddleware` | `wrap_model_call`, `wrap_tool_call` | `AuditSink.record` for every model and tool call (args redacted by policy) |
+
+Policy **ask** rules become deepagents `interrupt_on` entries, handled by LangChain's `HumanInTheLoopMiddleware`.
+
+For custom graphs: `hargent.runtime.middleware(spec)` returns the same stack plus a configured `HumanInTheLoopMiddleware` for graphs built with LangChain `create_agent`; for hand-written graphs, `hargent.runtime.wrap_tools(tools, ctx)` applies filter, approval (same interrupt shape as 10), MCP auth, audit and large-result handling at the tool level.
+
+### 7.4 Context
+
+`RunContext` (LangGraph runtime context): `principal`, `tenant_id`, `thread_id`, `run_id`, `agent`, `allowed_tools`, `model`, `locale`, `client_capabilities` (client tools the connected UI can execute).
+
+---
+
+## 8. Runs, concurrency and execution
+
+### 8.1 Run state machine
+
+```
+pending ──claim──► running ──► completed
+   │                  │  ├───► failed
+   │                  │  ├───► cancelled
+   │                  │  └───► interrupted ──(all inbox items answered)──► new run (resume)
+   └──cancel──► cancelled
+```
+
+A resume is a **new run** on the same thread (`parent_run_id` = interrupted run, `resume` = map of interrupt id → response), executed with `Command(resume={interrupt_id: value, ...})`.
+
+### 8.2 One active run per thread
+
+- Enforced by a partial unique index: one row in `runs` with status in (`pending`, `running`) per thread, plus `SELECT ... FOR UPDATE` on the thread in Postgres (SQLite: single writer).
+- `multitask` option on run creation: `reject` (default, HTTP 409) or `enqueue` (queued run starts when the active one ends). A new user message while the thread is `interrupted` is rejected until the inbox is resolved or the pending items are cancelled (`POST .../inbox/cancel`).
+- The server always sets `thread_id` / `run_id` in the graph config after ownership checks.
+
+### 8.3 Executors
+
+| Executor | Use | Behaviour |
+|---|---|---|
+| `LocalExecutor` | dev, single process | asyncio tasks, semaphore, in-memory cancel registry |
+| `WorkerExecutor` | production | Redis queue; workers claim with DB lease (`claimed_by`, `lease_expires_at`) + heartbeat; drain on shutdown with requeue; **lease reaper** re-queues expired runs (max attempts, then `failed`) |
+
+Workers run in the same image (`hargent worker`) or inside the API process (`HARGENT_WORKERS_IN_API=true`).
+
+Cancellation: `POST /api/v1/runs/{id}/cancel` → executor signal (local registry or Redis pub/sub) → task cancelled → `run.cancelled`.
+
+### 8.4 Scheduler
+
+`hargent scheduler` (single instance, leader lock in DB): every 30 s claims due `ScheduleRun` rows, creates a thread (idempotent on `schedule_run.id`), starts a run as the schedule owner, inserts the next pending row in the same transaction.
+
+---
+
+## 9. Events and streaming
+
+### 9.1 Envelope
+
+```json
+{
+  "id": "01JH...",            // ULID
+  "seq": 42,                  // per thread, monotonic, assigned by EventLog
+  "sub": 0,                   // 0 for durable events; 1, 2, ... for token deltas after seq
+  "thread_id": "...", "run_id": "...",
+  "type": "message.delta",
+  "ns": ["researcher"],       // subgraph / subagent path; [] = main agent
+  "data": { ... },
+  "ts": "2026-12-25T10:00:00.123Z"
+}
+```
+
+### 9.2 Event types
+
+| Channel | Types |
+|---|---|
+| `lifecycle` | `run.created`, `run.started`, `run.completed`, `run.failed`, `run.cancelled`, `run.interrupted`, `thread.updated` |
+| `messages` | `message.started`, `message.delta`, `message.completed`, `reasoning.delta` |
+| `tools` | `tool.started`, `tool.args.delta`, `tool.completed`, `tool.failed` |
+| `inbox` | `inbox.created`, `inbox.resolved`, `inbox.expired` |
+| `agents` | `subagent.started`, `subagent.completed`, `subagent.failed` |
+| `state` | `state.todos`, `state.files`, `state.updated` (JSON Patch) |
+| `usage` | `usage.updated` |
+| `custom` | `custom.<name>` (from graphs via `get_stream_writer()`) |
+
+Inbox item payload in `inbox.created` (one event per item; field names aligned with AG-UI 1.0 interrupts):
+
+```json
+{ "item_id": "ibx_...", "interrupt_id": "int_...", "action_index": 0,
+  "kind": "tool_approval", "reason": "tool_call",
+  "message": "Create Jira issue PROJ-12?", "tool_call_id": "call_...",
+  "action": { "name": "jira__create_issue", "args": { ... } },
+  "allowed_decisions": ["approve", "edit", "reject", "respond"],
+  "expires_at": null, "metadata": { "server": "jira", "tool": "create_issue" } }
+```
+
+Approval interrupts come from LangChain's `HumanInTheLoopMiddleware`: **one interrupt per model turn**, value `{action_requests: [...], review_configs: [...]}` (one action per tool call needing review, each with its `allowed_decisions`). Hargent splits it into one inbox item per action (`action_index`).
+
+### 9.3 Persistence and delivery
+
+1. Translator produces an event → **EventLog** writes it → **EventBus** publishes.
+2. `seq` is assigned atomically by the database for every writer (executor, API for inbox and cancel events): `UPDATE threads SET last_seq = last_seq + 1 ... RETURNING last_seq` in the same transaction as the event insert.
+3. **Durable events** (lifecycle, tools, inbox, completed messages, state, usage) are stored in the database. **Token deltas** (`message.delta`, `reasoning.delta`, `tool.args.delta`) are batched (e.g. every 50 ms) and kept only in the EventBus replay buffer (Redis Streams with TTL, or memory); they carry the `seq` of the last durable event plus a `sub` index (cursor `seq.sub`), and `message.completed` carries the full text. A client reconnecting after the buffer expired rebuilds the message from `message.completed`.
+4. `GET /api/v1/threads/{id}/stream?since=<cursor>&channels=...` (SSE, `id: <cursor>` where the cursor is `seq` or `seq.sub`, event type inside the JSON data, heartbeat comments every 15 s). Reconnect with `Last-Event-ID`; the server merges stored events with the replay buffer in cursor order, then streams live events.
+5. Replay: durable events of the last N runs per thread are kept (configurable retention); older history is read from checkpoints.
+6. EventBus implementations: in-process (fan-out to every subscriber) and Redis (Streams per thread). Both pass the same contract suite.
+
+---
+
+## 10. Human-in-the-loop (inbox)
+
+1. A graph pauses with LangGraph `interrupt(value)`. Sources and value shapes:
+
+   | Source | Interrupt value | Inbox items |
+   |---|---|---|
+   | Tool approval (`HumanInTheLoopMiddleware` via `interrupt_on`) | `{action_requests: [{name, args, description}], review_configs: [{action_name, allowed_decisions}]}` | one per action request |
+   | MCP auth (`McpAuthMiddleware`) | `{kind: "mcp_auth", server, authorization_url}` | one |
+   | Question to the user (`ask_user` tool) | `{kind: "question", question, options?, response_schema?}` | one |
+   | Client tool | `{kind: "client_tool", tool_call_id, name, args}` | one |
+   | Custom graph | any dict with `kind` (`custom` if absent) | one |
+
+2. Translator detects `__interrupt__` → **InboxService** creates the inbox items (`interrupt_id` + `action_index`) → `inbox.created` events → run `interrupted`, thread `interrupted`.
+3. Client answers: `POST /api/v1/threads/{id}/inbox/{item_id}`; batch: `POST /api/v1/threads/{id}/inbox`. Responses per kind:
+   - tool approval: `{type: "approve"}` · `{type: "edit", edited_action: {name, args}}` · `{type: "reject", message}` · `{type: "respond", message}` — only decisions listed in `allowed_decisions` are accepted;
+   - question: `{answer}`; client tool: `{result}` or `{error}`; MCP auth: resolved by the OAuth callback.
+4. When **all** pending items of the run are resolved → RunService rebuilds the resume value per interrupt and creates the resume run with `Command(resume={interrupt_id: value, ...})`:
+   - approval interrupt → `{"decisions": [d0, d1, ...]}` ordered by `action_index`;
+   - other kinds → the item's response.
+5. **MCP auth items** resolve themselves: the OAuth callback marks the item resolved → resume → the tool call is retried with the new token.
+6. Items can expire (`expires_at`) → `inbox.expired` → resume with a timeout response defined by the item kind.
+7. `GET /api/v1/inbox` lists pending items across threads for the current user (background/scheduled runs).
+
+---
+
+## 11. MCP subsystem
+
+### 11.1 Sources
+
+- `hargent.yaml` (`mcp_servers:`) — admin-defined, may use stdio and `${ENV}` expansion.
+- Admin console / API — stored in DB; **user-input schema**: `http`/`sse` only, URL scheme `https` (http allowed for localhost in dev), domain allow-list, no `${...}` expansion, server-managed fields stripped.
+- Plugins — install MCP servers + skills + approval rules from the catalog.
+
+### 11.2 Connection scope and pool
+
+- `scope = user` when `auth_type in {oauth, obo}`, `api_key.source == user`, or `user_vars` present; otherwise `app`.
+- Pool key: `(server_id, server.version)` for app scope, `(server_id, server.version, user_id)` for user scope.
+- Persistent `ClientSession`s with idle timeout (default 15 min), serialized lifecycle per key, max concurrent connects, circuit breaker with exponential backoff (30 s → 5 min).
+- `tools/list` capped (pages, count, bytes, time) and cached per key; invalidated on version change or `notifications/tools/list_changed`.
+
+### 11.3 MCP tools in shared graphs
+
+Tools bound into a cached graph must not hold a session. Hargent therefore creates its own LangChain tools per `(server, tool)`:
+
+- **Schema source** — `McpToolCatalog` stores each server's tool schemas (name, description, input schema, annotations) per `server.version`:
+  - app-scope servers: discovered with the shared connection;
+  - user-scope servers: discovered with an admin connection when available, otherwise saved from the first user who connects; the admin console can trigger discovery ("Test & discover").
+  - Until a catalog exists, the server contributes a single placeholder tool (`<server>__connect`) that raises `McpAuthRequired`, so the user is prompted to connect.
+- **`McpTool`** (a `BaseTool`) — built from the catalog; at call time it reads the principal from `ToolRuntime` / `RunContext`, gets the right `ClientSession` from `McpConnectionPool` (app or user scope), calls `tools/call` with a per-call timeout, and converts the result like `langchain_mcp_adapters` does (text / structured content / errors).
+- `langchain-mcp-adapters` provides result conversion and transport helpers.
+- A user without a valid connection to a user-scope server: the tool raises `McpAuthRequired` → `McpAuthMiddleware` → inbox item → resume after OAuth.
+- Catalog changes bump `server.version` → agents using the server rebuild on next run.
+- Tools are identified structurally as `(server_id, tool_name)`; the model-facing name is `<server>__<tool>` (sanitized, length-limited).
+
+### 11.4 OAuth
+
+- MCP SDK `OAuthClientProvider` with Hargent `TokenStore` (DB, encrypted).
+- Discovery → dynamic client registration (cached per server as `client_registration` credential) or pre-configured client → PKCE → `OAuthFlow` row → `GET /auth/mcp/callback` (claims the flow atomically) → tokens stored per `(user, server)`.
+- Refresh under `TokenStore.refresh_lock` (one in-flight refresh per user/server, DB or Redis lease).
+- Errors: `McpAuthRequired` (→ inbox item with authorization URL) vs `McpTemporarilyUnavailable` (→ retry/backoff); a 401 during a call triggers `McpAuthRequired`.
+- `obo`: exchange the user's IdP token for a downstream token (token exchange), using the IdP tokens kept at login (`IdentityToken`).
+
+### 11.5 Approval rules
+
+- Rule format: `mcp:<server>:<tool-glob>` → `allow` | `ask` | `deny`; plus tag rules from MCP tool annotations: `@read_only`, `@write`, `@destructive`.
+- Evaluation order: deny → ask → allow; default from settings (`ask` for `@write` and `@destructive`).
+- "Allow for this thread" decisions are stored on the thread and **invalidated when the server version changes**.
+
+---
+
+## 12. Skills and plugins
+
+- Sources: inline editor, zip upload, Git import, scheduled Git sync (`repo`, `ref`, `paths`), plugin install.
+- Validation: SKILL.md frontmatter (`name`, `description` required), size limits, path normalization, executable flags only for admins.
+- Storage: `Skill` + `SkillFile` (small files inline, large in blob storage) + `SkillRevision`.
+- Runtime: `SkillProvider.catalog` returns the skills visible to the principal for this agent (ACL + agent spec + user toggles) → `materialize` writes them to `/skills/<name>/` in the agent backend → deepagents `SkillsMiddleware` exposes name + description and loads on demand. `always_apply` skills are preloaded in instructions.
+- Skills do not require a sandbox; scripts inside skills run only when the agent has a sandbox.
+
+### Plugins
+
+- A plugin bundles MCP servers, skills and approval rules (catalog YAML or uploaded bundle). Resources created by a plugin carry `source = plugin` and the plugin id.
+- **Install**: creates its MCP servers, skills and rules (disabled until an admin enables them if the plugin requires secrets or OAuth).
+- **Update**: when the catalog has a newer version, the admin sees `update_available` and a diff; applying it updates the plugin's resources and bumps their versions (agents rebuild on next run; per-thread approvals reset per 11.5). Admin edits to plugin resources are kept as local overrides.
+- **Disable**: plugin resources stay but are unavailable to agents.
+- **Uninstall**: removes the plugin's resources and their user credentials; agents referencing them lose those tools and skills (shown as warnings in the agent editor).
+
+---
+
+## 13. Authentication and authorization
+
+### 13.1 Authentication
+
+**Principle: many ways to log in, one token afterwards.** Login methods run only at login. Hargent then issues its **own** session; every later request is checked the same way.
+
+```
+Login (OIDC · SAML · LDAP · local · custom)  ──►  ExternalIdentity  ──►  User upsert + role/group mapping
+                                                                          ──►  Hargent session
+Every request  ──►  credential type selects one check
+```
+
+**Login methods** (`LoginMethod`, several can be enabled; the login page lists them):
+
+| Method | Notes |
+|---|---|
+| `oidc` | Authorization code + PKCE; groups/roles from claims; IdP tokens optionally kept (encrypted) for MCP on-behalf-of |
+| `saml` | SP-initiated SSO; attributes mapped to groups/roles |
+| `ldap` | Username/password bind; groups from directory |
+| `local` | Username/password stored in Hargent (hashed); default on first run |
+| custom | Any `LoginMethod` passed to `Hargent(login=[...])` |
+
+**Hargent session** (issued after any login):
+- Browser: `HttpOnly`, `Secure`, `SameSite=Lax` session cookie + CSRF token.
+- SDK / embed widget: short-lived access JWT (15 min, signed by Hargent) + rotating refresh token, both bound to a `Session` record (revocable: logout, user disabled, admin "sign out everywhere").
+
+**Request verification — dispatch by credential type, decided once:**
+
+| Credential | Checked by |
+|---|---|
+| Session cookie | Hargent session store |
+| `Authorization: Bearer hk_...` | API key (prefix lookup, hash compare, scopes) |
+| `Authorization: Bearer <JWT>` with `iss` = Hargent | Hargent token verification |
+| `Authorization: Bearer <JWT>` with another `iss` | The `ServiceTokenVerifier` registered for that issuer (optional, service-to-service) |
+| none | Anonymous → denied wherever login is required |
+
+- A credential that matches a type but fails verification → **401**.
+- Two verifiers with the same issuer, or an unknown configured method → **startup error**.
+- `none` mode (no login at all): dev only (`hargent dev` on the host); refuses to start when `HARGENT_ENV=production` or when the public URL is not localhost.
+
+### 13.2 First-run setup (zero-config start)
+
+`docker compose up` with no configuration must be safe and usable:
+
+1. **Secret key**: if `HARGENT_SECRET_KEY` is not set, a random key is generated on first start and written to the data volume (`/data/secret.key`, file mode 600); later starts reuse it. A warning recommends moving it to a secret manager.
+2. **Auth**: with no login method configured, `local` login is enabled automatically.
+3. **Setup mode**: while no admin exists, every UI route redirects to `/setup` and the API only serves `/setup`. The setup page asks for the first admin account, protected by a one-time **setup token** printed in the container logs (prevents someone else on the network claiming the instance first).
+4. After setup: the admin can add OIDC, models, MCP servers and agents from the admin console; setup mode never reopens.
+
+### 13.3 Authorization
+
+- **Role capabilities**: what a role may do per resource type (`use`, `create`, `share`, `share_public`, `admin`).
+- **ACL entries**: who can access a given resource (user, group, role, public) with a permission bitmask and optional expiry.
+- Owners have full rights on their resources; threads are private to their owner unless shared.
+- `PolicyProvider.filter` returns a `QueryFilter` the repositories apply (list endpoints never post-filter in Python).
+- Default decision: **deny**.
+- The default `PolicyProvider` implements the above; custom providers (OPA, internal IAM) implement the same protocol.
+
+---
+
+## 14. API
+
+Base path `/api`. OpenAPI generated by FastAPI; TypeScript and Python clients generated from it.
+
+### 14.1 Chat API (`/api/v1`)
+
+| Method & path | Purpose |
+|---|---|
+| `GET /agents` | Agents visible to the user |
+| `POST /threads` | Create thread (optionally with first message → starts run) |
+| `GET /threads` · `GET/PATCH/DELETE /threads/{id}` | List (search, archived), get, rename/archive, delete |
+| `GET /threads/{id}/messages` | Message history (from checkpoints) |
+| `POST /threads/{id}/runs` | Send a message / start a run (`multitask`: reject \| enqueue; `attachments`; `client_capabilities`) |
+| `POST /threads/{id}/upgrade` | Move the thread to the agent's latest published version |
+| `GET /threads/{id}/stream` | SSE event stream (`since`, `channels`, `Last-Event-ID`) |
+| `GET /threads/{id}/runs` · `GET /runs/{id}` | Run list / detail |
+| `POST /runs/{id}/cancel` | Cancel |
+| `POST /threads/{id}/inbox` · `POST /threads/{id}/inbox/{item}` | Answer inbox items (batch / single) |
+| `POST /threads/{id}/inbox/cancel` | Cancel pending items |
+| `GET /inbox` | Pending items for the current user |
+| `POST /threads/{id}/messages/{msg}/feedback` | Thumbs up/down + comment |
+| `POST /files` · `GET /files/{id}` | Attachments |
+| `GET /me` · `GET /me/connections` | Profile; MCP connection status per server (connect / disconnect) |
+| `PUT /me/mcp/{server}/vars` | Per-user MCP variables / API keys |
+
+### 14.2 Admin API (`/api/admin`)
+
+CRUD + test endpoints for: `agents` (+ versions, publish), `mcp-servers` (+ `test`, `tools`), `skills` (+ `import/git`, `import/zip`, `sync`, revisions), `plugins` (+ `catalog`, `install`), `models` (+ `test`), `users`, `groups`, `roles`, `acl`, `api-keys`, `schedules`, `audit` (query), `settings`, `usage` (per user/agent/model).
+
+### 14.3 Other surfaces
+
+| Path | Purpose |
+|---|---|
+| `/auth/*` | Login page data, per-method routes (`/auth/{method}/start`, `/auth/{method}/callback`), token refresh, logout, and `/auth/mcp/callback` |
+| `/compat/langgraph/*` | LangGraph SDK / Agent Protocol subset: assistants, threads, runs (stream, wait), state, history |
+| `/agui/{agent}` | AG-UI endpoint (`RunAgentInput` → SSE), using `ag-ui-protocol` models. `threadId` maps to a Hargent thread (created on first use); the server-side history is authoritative and only the new user message from `messages` is used; `resume[]` maps to inbox answers; frontend `tools[]` map to client tools; interrupts as `RUN_FINISHED{interrupt}`; `seq` in event metadata |
+| `/mcp` | Hargent agents exposed as MCP tools (streamable HTTP) |
+| `/healthz`, `/readyz`, `/metrics` | Operations |
+
+Errors use one envelope: `{"error": {"code": "thread_busy", "message": "...", "details": {...}}}`.
+
+---
+
+## 15. UI
+
+### 15.1 `@hargent/react`
+
+- `HargentProvider` (base URL, auth mode: cookie or token getter, theme, locale).
+- `useHargentRuntime(threadId)`:
+  - SSE client on `/threads/{id}/stream` with resume by `seq`.
+  - Reducer → per-thread store (messages, run status, inbox items, todos, subagents, usage).
+  - Exposed through assistant-ui `useExternalStoreRuntime`; thread sidebar through `useRemoteThreadListRuntime`.
+- Event → UI mapping: message/reasoning deltas → text/reasoning parts; tool events → tool-call parts (rendered by tool UIs or fallback); `inbox` items of kind `tool_approval` / `question` → assistant-ui `approval` on the tool-call part (approve / edit / reject); `mcp_auth` → connect card; todos/subagents → plan and subagent panels.
+- Components (copied from assistant-ui registry, owned in the repo): thread, thread list, composer with attachments, markdown + code highlighting, approval card, question form, MCP connect card, todo list, subagent list, cost meter.
+- Theme: CSS variables (tokens) + logo/name from tenant settings; component overrides by slot.
+- i18n: all strings through an i18n layer (default `en`, `fr`).
+
+### 15.2 Apps
+
+- **Chat app**: agent picker, threads, chat, inbox page, "My connections" (MCP OAuth / variables), settings.
+- **Admin console**: agents (spec editor + test chat), MCP servers (add, test, tools, approval rules), skills (editor, upload, Git sync), plugins catalog, models, users/groups/roles/ACL, API keys, schedules, audit log, usage.
+- **Embed widget** (`@hargent/embed`): `<script src=".../embed.js" data-agent="..." data-mode="bubble|dock">` → shadow-DOM mount, token from host page callback.
+
+---
+
+## 16. Configuration
+
+Three places, each with one purpose:
+
+| Where | What | Changes |
+|---|---|---|
+| **Environment variables** (`.env` in development, Docker/Kubernetes secrets in production) | Where Hargent runs and secrets | Per environment |
+| **`hargent.yaml`** (optional, can be versioned in git) | How Hargent behaves: built-in providers and their options, models, MCP servers, approval defaults | Rarely; same across environments |
+| **Admin UI** (database) | Agents, MCP servers, skills, plugins, users, ACL, models added at run time | Any time |
+| **Code** (`Hargent(...)`) | Custom implementations and custom LangGraph agents (17) | With your releases |
+
+Precedence for the same setting: code > environment variables > `hargent.yaml` > defaults. Resources defined in `hargent.yaml` appear read-only in the admin UI ("managed by file"). A basic deployment needs only a `.env`.
+
+```bash
+# .env
+HARGENT_ENV=production
+HARGENT_PUBLIC_URL=https://agents.example.com
+HARGENT_DATABASE_URL=postgresql+asyncpg://hargent:***@postgres:5432/hargent
+HARGENT_REDIS_URL=redis://redis:6379/0
+HARGENT_SECRET_KEY=***                     # generated on first start if absent (13.2)
+HARGENT_WORKERS_IN_API=false
+HARGENT_LOG_LEVEL=info
+OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://localhost:8338/v1/traces   # any OTLP backend
+OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf
+OIDC_CLIENT_SECRET=***
+LITELLM_API_KEY=***
+```
+
+```yaml
+# hargent.yaml — secrets referenced by name
+login:
+  - provider: oidc
+    options: {issuer: https://login.example.com, client_id: hargent, client_secret: ${OIDC_CLIENT_SECRET},
+              role_claim: roles, admin_role: hargent-admin}
+session: {access_ttl: 15m, refresh_ttl: 30d}
+api_keys: {enabled: true}
+service_tokens:                           # optional, service-to-service
+  - {provider: jwt, options: {issuer: https://login.example.com, audience: hargent-api}}
+executor: {provider: worker, workers: 4, jobs_per_worker: 10}
+sandbox: {provider: docker, image: hargent/sandbox:latest}
+models:
+  - {name: default, type: openai_compatible, base_url: http://litellm:4000, api_key: ${LITELLM_API_KEY},
+     models: [gpt-4.1, claude-sonnet]}
+mcp_servers:
+  - {name: gitlab, transport: http, url: https://gitlab.example.com/mcp, auth_type: oauth}
+observability:
+  exporters:                              # OTLP destinations, in addition to OTEL_* variables
+    - {protocol: otlp_http, endpoint: http://localhost:8338/v1/traces}
+    - {protocol: otlp_http, endpoint: https://cloud.langfuse.com/api/public/otel/v1/traces,
+       headers: {Authorization: "Basic ${LANGFUSE_AUTH}"}}
+  capture_content: false                  # include prompts / tool args in spans (redacted by policy)
+```
+
+Custom LangGraph agents are declared in code (`Hargent(agents=[graph_agent(...)])`, see 17).
+
+---
+
+## 17. Developer experience
+
+```python
+# main.py — minimal
+from hargent import Hargent, Agent
+from hargent.tools import mcp
+
+app = Hargent(
+    agents=[Agent(name="assistant", model="openai:gpt-4.1",
+                  instructions="Help the team.", tools=[mcp("http://localhost:9000/mcp")],
+                  skills="./skills")],
+).app
+```
+
+```python
+# custom layers
+from hargent import Hargent
+from hargent.interfaces import LoginMethod, ExternalIdentity
+from hargent.langgraph import graph_agent
+
+class CorpSSO(LoginMethod):
+    name = "corp-sso"
+    kind = "redirect"
+    def routes(self): ...
+    async def complete(self, request) -> ExternalIdentity: ...
+
+def build_claims(ctx):                     # factory receives RunContext
+    return make_claims_graph(tools=ctx.tools)
+
+app = Hargent(
+    config="hargent.yaml",
+    login=[CorpSSO()],
+    agents=[graph_agent("claims", build_claims)],
+).app
+
+@app.get("/api/custom/health-report")      # custom routes live next to Hargent's
+async def report(): ...
+```
+
+CLI: `hargent init`, `hargent dev` (SQLite, in-process executor, UI with hot reload), `hargent serve`, `hargent worker`, `hargent scheduler`, `hargent db upgrade`, `hargent admin create-user`, `hargent catalog sync`.
+
+Custom image:
+
+```dockerfile
+FROM hargent/hargent:0.1
+COPY pyproject.toml uv.lock ./
+RUN uv pip install --system .          # your package: graphs, custom implementations, tools
+COPY main.py hargent.yaml /app/        # main.py builds Hargent(...) with your code
+CMD ["hargent", "serve", "--app", "main:app"]
+```
+
+Deployment values and secrets come from environment variables at run time.
+
+---
+
+## 18. Deployment
+
+| Mode | Components |
+|---|---|
+| **Local** (`hargent dev` or compose profile `lite`) | 1 container: API + UI + in-process executor + SQLite; optional Docker sandbox |
+| **Standard** (`docker compose up`) | `hargent` (API + UI), `worker`, `scheduler`, `postgres`, `redis`; optional `sandbox-runner`, `litellm` and an OTLP backend |
+| **Kubernetes** (Helm) | API (HPA), workers (HPA on queue depth), scheduler (1 replica), external Postgres/Redis, sandboxes as Kubernetes pods (`kubernetes` sandbox provider) |
+
+**Sandbox runner**: a separate service owns the Docker socket and exposes a small authenticated API (create, exec, upload, download, destroy) to workers. Workers never mount the Docker socket. Sandboxes run with no network by default, resource limits, a read-only root filesystem and a per-thread workspace volume. The runner can use a hardened runtime (gVisor) when available.
+
+Startup checks: migrations applied (or auto-run with flag), secret key present, auth configured (or first-run setup, 13.2), providers loaded.
+
+---
+
+## 19. Cross-cutting
+
+### 19.1 Observability
+- OpenTelemetry spans: request → run → graph node → model call → tool call (trace id stored on `Run`).
+- Metrics: runs by status, run duration, queue depth, tokens and cost by model/agent/user, MCP connection health, inbox wait time.
+- Spans follow the OpenTelemetry GenAI semantic conventions (model, tokens, tool name), so LLM-focused backends display them natively.
+- Export over **OTLP** (HTTP/protobuf or gRPC) to any compatible backend: OpenTelemetry Collector, Langfuse, Phoenix, Jaeger, Grafana Tempo, Datadog, or a self-hosted tool. Configured with the standard `OTEL_EXPORTER_OTLP_*` variables or the `observability.exporters` list (several destinations at once).
+- Prompt and tool-argument content in spans is off by default (`capture_content`), redacted by policy when enabled.
+- Metrics also exposed on Prometheus `/metrics`.
+
+### 19.2 Audit
+- `AuditMiddleware` + admin services write `AuditRecord`s (who, what, which resource, outcome).
+- Sinks: database (default, queryable in admin), stdout JSON, OTLP logs; several sinks can be chained.
+
+### 19.3 Security
+- Secrets sealed with `SecretBox` (local AES-GCM key by default; KMS/Vault providers); masked previews in API responses; sending a masked value on update keeps the stored secret.
+- MCP hardening from 11.1; SSRF-safe HTTP client for OAuth discovery and user-provided URLs (blocks private ranges unless allow-listed).
+- Sandbox: no network by default, CPU/memory/time limits, per-thread workspace.
+- CSRF protection for cookie sessions; CORS allow-list; rate limits per principal (configurable).
+- Prompt-injection posture: tool approvals for write/destructive tools by default; tool results marked as untrusted in instructions.
+
+### 19.4 Testing
+- **Contract suites** for every interface (repositories on SQLite and Postgres, EventBus in-process and Redis, executors, token store, sandbox).
+- **Fake chat model** with scripted messages and tool calls (`hargent.testing.FakeChatModel`) for deterministic runtime tests.
+- **Mock MCP servers** (in-process FastMCP) for tool, OAuth and approval flows.
+- API tests per surface; AG-UI adapter checked against AG-UI conformance fixtures; LangGraph compat checked with the official SDK client.
+- UI: component tests + Playwright end-to-end against `hargent dev` with the fake model.
+- Benchmark suite: fixed tasks, mock MCP backends, LLM judge — tracks quality, cost and latency across releases.

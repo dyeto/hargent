@@ -1,0 +1,110 @@
+"""SQLAlchemy tables (one module for all aggregates)."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import JSON, DateTime, ForeignKey, Index, String, Text, text
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from hargent.domain.ids import DEFAULT_TENANT, new_id, utcnow
+
+
+class Base(DeclarativeBase):
+    type_annotation_map = {dict[str, Any]: JSON, list[Any]: JSON, datetime: DateTime(timezone=True)}
+
+
+class Record:
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    tenant_id: Mapped[str] = mapped_column(String(64), default=DEFAULT_TENANT, index=True)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow)
+
+
+class User(Record, Base):
+    __tablename__ = "users"
+    email: Mapped[str] = mapped_column(String(320), unique=True)
+    name: Mapped[str] = mapped_column(String(200), default="")
+    roles: Mapped[list[Any]] = mapped_column(default=list)
+    password_hash: Mapped[str | None] = mapped_column(String(300), default=None)
+    disabled: Mapped[bool] = mapped_column(default=False)
+
+
+class AuthSession(Record, Base):
+    __tablename__ = "auth_sessions"
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(128), unique=True)
+    login_method: Mapped[str] = mapped_column(String(64), default="local")
+    expires_at: Mapped[datetime]
+    revoked_at: Mapped[datetime | None] = mapped_column(default=None)
+
+
+class Thread(Record, Base):
+    __tablename__ = "threads"
+    agent_id: Mapped[str] = mapped_column(String(100))
+    agent_version: Mapped[int] = mapped_column(default=1)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(String(300), default="New conversation")
+    status: Mapped[str] = mapped_column(String(20), default="idle")
+    model_override: Mapped[str | None] = mapped_column(String(200), default=None)
+    last_seq: Mapped[int] = mapped_column(default=0)
+    archived: Mapped[bool] = mapped_column(default=False)
+
+
+ACTIVE_RUN_STATUSES = ("pending", "running")
+
+
+class Run(Record, Base):
+    __tablename__ = "runs"
+    thread_id: Mapped[str] = mapped_column(ForeignKey("threads.id", ondelete="CASCADE"), index=True)
+    agent_version: Mapped[int] = mapped_column(default=1)
+    model: Mapped[str | None] = mapped_column(String(200), default=None)
+    status: Mapped[str] = mapped_column(String(20), default="pending")
+    input: Mapped[dict[str, Any] | None] = mapped_column(default=None)
+    resume: Mapped[dict[str, Any] | None] = mapped_column(default=None)
+    parent_run_id: Mapped[str | None] = mapped_column(String(36), default=None)
+    source: Mapped[str] = mapped_column(String(20), default="user")
+    error: Mapped[str | None] = mapped_column(Text, default=None)
+    usage: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    started_at: Mapped[datetime | None] = mapped_column(default=None)
+    ended_at: Mapped[datetime | None] = mapped_column(default=None)
+
+    __table_args__ = (
+        # One active run per thread.
+        Index(
+            "uq_runs_active_per_thread",
+            "thread_id",
+            unique=True,
+            sqlite_where=text("status IN ('pending','running')"),
+            postgresql_where=text("status IN ('pending','running')"),
+        ),
+    )
+
+
+class Event(Base):
+    __tablename__ = "events"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    thread_id: Mapped[str] = mapped_column(ForeignKey("threads.id", ondelete="CASCADE"))
+    run_id: Mapped[str | None] = mapped_column(String(36), default=None)
+    seq: Mapped[int]
+    type: Mapped[str] = mapped_column(String(64))
+    ns: Mapped[list[Any]] = mapped_column(default=list)
+    data: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+    __table_args__ = (Index("uq_events_thread_seq", "thread_id", "seq", unique=True),)
+
+
+class InboxItem(Record, Base):
+    __tablename__ = "inbox_items"
+    thread_id: Mapped[str] = mapped_column(ForeignKey("threads.id", ondelete="CASCADE"), index=True)
+    run_id: Mapped[str] = mapped_column(String(36), index=True)
+    interrupt_id: Mapped[str] = mapped_column(String(64))
+    action_index: Mapped[int] = mapped_column(default=0)
+    kind: Mapped[str] = mapped_column(String(32))
+    payload: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    allowed_decisions: Mapped[list[Any]] = mapped_column(default=list)
+    status: Mapped[str] = mapped_column(String(20), default="pending")
+    response: Mapped[dict[str, Any] | None] = mapped_column(default=None)
+    responded_by: Mapped[str | None] = mapped_column(String(36), default=None)

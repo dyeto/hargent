@@ -1,0 +1,60 @@
+"""In-process EventBus: fan-out to subscribers plus a bounded replay buffer per thread."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+from collections import defaultdict, deque
+from collections.abc import AsyncIterator
+
+from hargent.domain.models import Event
+from hargent.events.envelope import Cursor, channel_of, cursor_of
+
+
+class InMemoryEventBus:
+    """`EventBus` for a single process (`hargent dev`, tests).
+
+    The replay buffer keeps the most recent events of each thread, token deltas included, so a
+    client reconnecting mid-run resumes exactly where it stopped.
+    """
+
+    def __init__(self, buffer_size: int = 5000, queue_size: int = 10_000) -> None:
+        self._queue_size = queue_size
+        self._buffers: dict[str, deque[Event]] = defaultdict(lambda: deque(maxlen=buffer_size))
+        self._subscribers: dict[str, set[asyncio.Queue[Event | None]]] = defaultdict(set)
+
+    async def publish(self, thread_id: str, event: Event) -> None:
+        self._buffers[thread_id].append(event)
+        for queue in list(self._subscribers.get(thread_id, ())):
+            try:
+                queue.put_nowait(event)
+            except asyncio.QueueFull:
+                # Slow consumer: end its stream; the client reconnects and replays.
+                self._subscribers[thread_id].discard(queue)
+                with contextlib.suppress(asyncio.QueueEmpty):
+                    queue.get_nowait()
+                queue.put_nowait(None)
+
+    async def recent(self, thread_id: str, since: Cursor | None) -> list[Event]:
+        last = since or (-1, 0)
+        return [e for e in self._buffers.get(thread_id, ()) if cursor_of(e) > last]
+
+    async def subscribe(
+        self, thread_id: str, since: Cursor | None, channels: set[str] | None
+    ) -> AsyncIterator[Event]:
+        queue: asyncio.Queue[Event | None] = asyncio.Queue(self._queue_size)
+        self._subscribers[thread_id].add(queue)  # register before reading the buffer: no gap
+        try:
+            last = since or (-1, 0)
+            for event in list(self._buffers.get(thread_id, ())):
+                if cursor_of(event) > last:
+                    last = cursor_of(event)
+                    if channels is None or channel_of(event.type) in channels:
+                        yield event
+            while (event := await queue.get()) is not None:
+                if cursor_of(event) > last:
+                    last = cursor_of(event)
+                    if channels is None or channel_of(event.type) in channels:
+                        yield event
+        finally:
+            self._subscribers[thread_id].discard(queue)

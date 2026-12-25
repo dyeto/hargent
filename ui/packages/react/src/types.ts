@@ -1,0 +1,61 @@
+/** Wire types of the Hargent API (ARCHITECTURE 9, 14). */
+
+export type HargentEvent = {
+  id: string;
+  seq: number;
+  sub: number;
+  thread_id: string;
+  run_id: string | null;
+  type: string;
+  ns: string[];
+  data: Record<string, any>;
+  ts: string;
+};
+
+export type ToolCall = { id: string; name: string; args: Record<string, unknown> };
+
+export type ApiMessage = {
+  id: string;
+  role: "user" | "assistant" | "tool" | "system";
+  content: string;
+  tool_calls?: ToolCall[];
+  tool_call_id?: string;
+  name?: string;
+  status?: "success" | "error";
+  reasoning?: string;
+};
+
+export type Decision = "approve" | "edit" | "reject" | "respond";
+
+export type InboxItem = {
+  item_id: string;
+  thread_id: string;
+  run_id: string;
+  interrupt_id: string;
+  action_index: number;
+  kind: "tool_approval" | "question" | "client_tool" | "mcp_auth" | "custom";
+  message: string | null;
+  tool_call_id?: string | null;
+  action?: { name: string; args: Record<string, unknown> };
+  allowed_decisions: Decision[];
+  value?: unknown;
+  metadata: Record<string, unknown>;
+};
+
+export type Thread = {
+  id: string;
+  agent_id: string;
+  agent_version: number;
+  title: string;
+  status: "idle" | "busy" | "interrupted" | "error";
+  last_seq: number;
+  archived: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+export type Run = { id: string; thread_id: string; status: string; parent_run_id: string | null };
+
+export type AgentInfo = { name: string; title: string; description: string; kind: string; version: number };
+
+export type Answer = { type: Decision; args?: Record<string, unknown>; message?: string; value?: unknown };

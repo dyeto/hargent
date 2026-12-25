@@ -1,0 +1,98 @@
+import { HargentApiError } from "@hargent/react";
+import { type FormEvent, type ReactNode, useState } from "react";
+import { client } from "../client";
+
+function Card({ title, subtitle, children }: { title: string; subtitle: string; children: ReactNode }) {
+  return (
+    <div className="grid h-full place-items-center bg-zinc-50 p-4">
+      <div className="w-full max-w-sm rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm">
+        <h1 className="text-xl font-semibold">{title}</h1>
+        <p className="mt-1 mb-5 text-sm text-zinc-500">{subtitle}</p>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function Field(props: { label: string; type?: string; value: string; onChange: (v: string) => void; hint?: string }) {
+  return (
+    <label className="mb-3 block text-sm">
+      <span className="mb-1 block font-medium text-zinc-700">{props.label}</span>
+      <input
+        className="w-full rounded-lg border border-zinc-300 px-3 py-2 outline-none focus:border-zinc-900"
+        type={props.type ?? "text"}
+        value={props.value}
+        onChange={(e) => props.onChange(e.target.value)}
+        required
+      />
+      {props.hint && <span className="mt-1 block text-xs text-zinc-400">{props.hint}</span>}
+    </label>
+  );
+}
+
+function useSubmit(action: () => Promise<unknown>, onDone: () => void) {
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await action();
+      onDone();
+    } catch (err) {
+      setError(err instanceof HargentApiError ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { error, busy, submit };
+}
+
+function Submit({ busy, label, error }: { busy: boolean; label: string; error: string | null }) {
+  return (
+    <>
+      {error && <p className="mb-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
+      <button
+        className="w-full rounded-lg bg-zinc-900 py-2 text-sm font-medium text-white disabled:opacity-50"
+        disabled={busy}
+      >
+        {busy ? "…" : label}
+      </button>
+    </>
+  );
+}
+
+export function Setup({ onDone }: { onDone: () => void }) {
+  const [token, setToken] = useState("");
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const { error, busy, submit } = useSubmit(() => client.setup(token, email, name, password), onDone);
+  return (
+    <Card title="Welcome to Hargent" subtitle="Create the first admin account.">
+      <form onSubmit={submit}>
+        <Field label="Setup token" value={token} onChange={setToken} hint="Printed in the server logs." />
+        <Field label="Name" value={name} onChange={setName} />
+        <Field label="Email" type="email" value={email} onChange={setEmail} />
+        <Field label="Password" type="password" value={password} onChange={setPassword} hint="At least 10 characters." />
+        <Submit busy={busy} label="Create admin" error={error} />
+      </form>
+    </Card>
+  );
+}
+
+export function Login({ onDone }: { onDone: () => void }) {
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const { error, busy, submit } = useSubmit(() => client.login(email, password), onDone);
+  return (
+    <Card title="Sign in" subtitle="Use your Hargent account.">
+      <form onSubmit={submit}>
+        <Field label="Email" type="email" value={email} onChange={setEmail} />
+        <Field label="Password" type="password" value={password} onChange={setPassword} />
+        <Submit busy={busy} label="Sign in" error={error} />
+      </form>
+    </Card>
+  );
+}

@@ -1,0 +1,233 @@
+"""`Hargent(...)`: wires every layer and exposes the FastAPI app (ARCHITECTURE 6, 17)."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from langchain_core.language_models import BaseChatModel
+
+from hargent.api import errors
+from hargent.api.auth import build_auth_router
+from hargent.api.v1 import router as v1_router
+from hargent.auth.local import LocalLogin
+from hargent.auth.policy import DefaultPolicy
+from hargent.auth.service import AuthService
+from hargent.auth.sessions import SessionManager
+from hargent.config.settings import Settings
+from hargent.domain.agent import Agent
+from hargent.domain.ids import utcnow
+from hargent.domain.mcp import McpServer
+from hargent.domain.model_provider import ModelProviderConfig
+from hargent.events.bus import InMemoryEventBus
+from hargent.events.log import EventLog
+from hargent.execution.local import LocalExecutor
+from hargent.execution.runs import RunRunner, RunService
+from hargent.inbox.service import InboxService
+from hargent.interfaces.agent_runtime import RuntimeDeps
+from hargent.interfaces.checkpoint_store import CheckpointStore
+from hargent.interfaces.event_bus import EventBus
+from hargent.interfaces.login_method import LoginMethod
+from hargent.interfaces.model_provider import ModelProvider
+from hargent.interfaces.policy_provider import PolicyProvider
+from hargent.interfaces.repositories import Repositories
+from hargent.mcp.pool import SessionPool
+from hargent.mcp.provider import McpToolProvider
+from hargent.runtime.models import DefaultModelProvider
+from hargent.runtime.registry import AgentRegistry
+from hargent.storage.checkpoints import SqliteCheckpointStore
+from hargent.storage.sql import SqlRepositories
+
+log = logging.getLogger("hargent")
+
+STATIC_DIR = Path(__file__).parent / "static"
+
+
+@dataclass
+class Services:
+    settings: Settings
+    repos: Repositories
+    bus: EventBus
+    events: EventLog
+    checkpoints: CheckpointStore
+    models: ModelProvider
+    mcp_pool: SessionPool
+    tools: McpToolProvider
+    policy: PolicyProvider
+    agents: AgentRegistry
+    inbox: InboxService
+    runs: RunService
+    executor: LocalExecutor
+    sessions: SessionManager
+    auth: AuthService
+
+
+class Hargent:
+    """Builds a ready-to-run agent harness.
+
+    Every layer has a default; pass an implementation to replace it. Values passed in code
+    override environment settings.
+    """
+
+    def __init__(
+        self,
+        *,
+        agents: list[Agent] | None = None,
+        mcp_servers: list[McpServer] | None = None,
+        login: list[LoginMethod] | None = None,
+        model_providers: list[ModelProviderConfig] | None = None,
+        models: ModelProvider | dict[str, str | BaseChatModel] | None = None,
+        policy: PolicyProvider | None = None,
+        repositories: Repositories | None = None,
+        event_bus: EventBus | None = None,
+        checkpoints: CheckpointStore | None = None,
+        settings: Settings | None = None,
+    ) -> None:
+        self.settings = settings or Settings()
+        s = self.settings
+        agents = agents if agents is not None else [Agent(name="assistant", title="Assistant")]
+
+        repos = repositories or SqlRepositories(s.resolved_database_url)
+        bus = event_bus or InMemoryEventBus()
+        events = EventLog(repos, bus)
+        checkpoint_store = checkpoints or SqliteCheckpointStore(s.checkpoint_path)
+        if models is not None and not isinstance(models, dict):
+            model_provider: ModelProvider = models
+        else:
+            model_provider = DefaultModelProvider(model_providers, models)
+        pool = SessionPool()
+        tool_provider = McpToolProvider(_collect_servers(agents, mcp_servers or []), pool)
+        policy_provider = policy or DefaultPolicy()
+        deps = RuntimeDeps(
+            models=model_provider,
+            tools=tool_provider,
+            policy=policy_provider,
+            checkpoints=checkpoint_store,
+            default_model=s.default_model,
+        )
+        registry = AgentRegistry(agents, deps)
+        inbox = InboxService(repos, events)
+        runs = RunService(repos, events, inbox, registry, policy_provider, s.default_model)
+        executor = LocalExecutor(RunRunner(repos, events, inbox, registry))
+        runs.executor = executor
+        sessions = SessionManager(repos, s.resolved_secret_key, secure=s.secure_cookies)
+        auth = AuthService(repos, sessions, login if login is not None else [LocalLogin(repos)])
+
+        self.services = Services(
+            settings=s,
+            repos=repos,
+            bus=bus,
+            events=events,
+            checkpoints=checkpoint_store,
+            models=model_provider,
+            mcp_pool=pool,
+            tools=tool_provider,
+            policy=policy_provider,
+            agents=registry,
+            inbox=inbox,
+            runs=runs,
+            executor=executor,
+            sessions=sessions,
+            auth=auth,
+        )
+        self._app: FastAPI | None = None
+
+    @property
+    def app(self) -> FastAPI:
+        if self._app is None:
+            self._app = self._build_app()
+        return self._app
+
+    def _build_app(self) -> FastAPI:
+        svc = self.services
+
+        @asynccontextmanager
+        async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+            await svc.repos.migrate()
+            await svc.checkpoints.open()
+            await _recover_interrupted_runs(svc)
+            await svc.auth.prepare_setup()
+            await svc.executor.start()
+            try:
+                yield
+            finally:
+                await svc.executor.stop(drain=False)
+                await svc.mcp_pool.close()
+                await svc.checkpoints.close()
+                await svc.repos.close()
+
+        app = FastAPI(title="Hargent", lifespan=lifespan)
+        app.state.hargent = svc
+        errors.install(app)
+        app.include_router(build_auth_router(svc))
+        app.include_router(v1_router)
+
+        @app.get("/healthz", include_in_schema=False)
+        async def healthz() -> dict[str, str]:
+            return {"status": "ok"}
+
+        _mount_ui(app)
+        return app
+
+
+def _collect_servers(agents: list[Agent], servers: list[McpServer]) -> list[McpServer]:
+    by_name: dict[str, McpServer] = {}
+    for server in [*servers, *(srv for a in agents for srv in a.mcp_servers())]:
+        existing = by_name.get(server.name)
+        if existing is not None and existing.url != server.url:
+            raise ValueError(f"Two MCP servers named '{server.name}' with different URLs")
+        by_name[server.name] = server
+    return list(by_name.values())
+
+
+async def _recover_interrupted_runs(svc: Services) -> None:
+    """Runs left pending/running by a previous process (local executor) are marked failed."""
+    from hargent.domain.policy import QueryFilter
+
+    for thread in await svc.repos.threads.list(QueryFilter(), limit=10_000):
+        if thread.status != "busy":
+            continue
+        active = await svc.repos.runs.get_active(thread.id)
+        async with svc.repos.transaction():
+            if active is not None:
+                await svc.repos.runs.transition(
+                    active.id,
+                    ["pending", "running"],
+                    "failed",
+                    error="Server restarted during the run",
+                    ended_at=utcnow(),
+                )
+            await svc.repos.threads.update(thread.id, status="idle")
+        if active is not None:
+            await svc.events.append(
+                thread.id, "run.failed", {"error": "Server restarted during the run"}, run_id=active.id
+            )
+
+
+def _mount_ui(app: FastAPI) -> None:
+    """Serve the built chat app (single container), with SPA fallback."""
+    index = STATIC_DIR / "index.html"
+    if not index.exists():
+
+        @app.get("/", include_in_schema=False)
+        async def no_ui() -> JSONResponse:
+            return JSONResponse(
+                {"name": "Hargent", "ui": "not built (run `pnpm --dir ui build`)", "api": "/docs"}
+            )
+
+        return
+
+    app.mount("/assets", StaticFiles(directory=STATIC_DIR / "assets"), name="assets")
+
+    @app.get("/{path:path}", include_in_schema=False)
+    async def spa(path: str, request: Request) -> FileResponse:
+        candidate = (STATIC_DIR / path).resolve()
+        if path and candidate.is_file() and STATIC_DIR.resolve() in candidate.parents:
+            return FileResponse(candidate)
+        return FileResponse(index)

@@ -1,0 +1,62 @@
+"""One active run per thread, cancellation, model selection."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+from typing import Any
+
+from langchain_core.outputs import ChatGenerationChunk
+
+from hargent import Agent
+from hargent.testing.models import EchoChatModel
+from tests.conftest import running
+from tests.helpers import run_ended
+
+
+class SlowEcho(EchoChatModel):
+    delay: float = 0.3
+
+    async def _astream(
+        self, messages, stop=None, run_manager=None, **kwargs: Any
+    ) -> AsyncIterator[ChatGenerationChunk]:
+        async for chunk in super()._astream(messages, stop, run_manager, **kwargs):
+            await asyncio.sleep(self.delay)
+            yield chunk
+
+
+async def test_second_run_is_rejected_while_busy_and_cancel_works(make_app):
+    h = make_app([Agent(name="assistant", model="slow")], models={"slow": SlowEcho()})
+    async with running(h) as (api, _):
+        r = await api.post("/api/v1/threads", {"agent": "assistant", "message": "a b c d e f g h"})
+        thread_id = r.json()["thread"]["id"]
+        run_id = r.json()["run"]["id"]
+
+        busy = await api.post(f"/api/v1/threads/{thread_id}/runs", {"message": "again"})
+        assert busy.status_code == 409 and busy.json()["error"]["code"] == "thread_busy"
+
+        await api.events(thread_id, lambda e: e["type"] == "message.delta")
+        r = await api.post(f"/api/v1/runs/{run_id}/cancel")
+        assert r.status_code == 200
+        events = await api.events(thread_id, run_ended)
+        assert events[-1]["type"] == "run.cancelled"
+        run = (await api.get(f"/api/v1/runs/{run_id}")).json()["run"]
+        assert run["status"] == "cancelled"
+
+        ok = await api.post(f"/api/v1/threads/{thread_id}/runs", {"message": "after cancel"})
+        assert ok.status_code == 202
+
+
+async def test_model_alias_is_used_for_the_agent(make_app):
+    h = make_app([Agent(name="assistant", model="slow")], models={"slow": SlowEcho(delay=0)})
+    async with running(h) as (api, _):
+        r = await api.post("/api/v1/threads", {"agent": "assistant", "message": "x"})
+        events = await api.events(r.json()["thread"]["id"], run_ended)
+        assert next(e for e in events if e["type"] == "run.started")["data"]["model"] == "slow"
+        assert events[-1]["type"] == "run.completed"
+
+
+async def test_unknown_agent_is_404(demo):
+    api, _ = demo
+    r = await api.post("/api/v1/threads", {"agent": "nope"})
+    assert r.status_code == 404 and r.json()["error"]["code"] == "agent_not_found"

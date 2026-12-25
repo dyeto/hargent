@@ -1,0 +1,65 @@
+# Hargent
+
+Open-source agent harness: a ready-to-run chat UI and API around LangGraph agents, with MCP tools,
+approvals and pluggable layers. Design: [IDEA.md](IDEA.md), [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## Quick start (development)
+
+```bash
+uv sync
+pnpm --dir ui install && pnpm --dir ui build   # builds the chat UI into src/hargent/static
+uv run hargent dev --demo-mcp                  # http://127.0.0.1:8000
+```
+
+The first start prints a one-time **setup token** in the logs; open the app and create the admin account.
+
+The default model is `fake` (no API key). In the chat:
+
+- `/tools` lists the agent's tools;
+- `/tool demo__get_time` runs a read-only tool;
+- `/tool demo__create_ticket {"title": "VPN down"}` asks for approval first.
+
+## Models
+
+A model is referenced as `<provider>:<model id>`. Declare named providers; `openai_compatible` is the
+default type and covers OpenRouter, LiteLLM, vLLM, Ollama, Groq, Together, ...:
+
+```python
+from hargent import Agent, Hargent, ModelProviderConfig
+
+app = Hargent(
+    model_providers=[
+        ModelProviderConfig(name="openrouter", base_url="https://openrouter.ai/api/v1", api_key="sk-or-..."),
+        ModelProviderConfig(name="ollama", base_url="http://localhost:11434/v1"),
+        ModelProviderConfig(name="anthropic", type="anthropic", api_key="sk-ant-..."),  # native API
+    ],
+    agents=[Agent(name="assistant", model="openrouter:anthropic/claude-sonnet-5-6")],
+).app
+```
+
+`HARGENT_DEFAULT_MODEL` sets the model of agents that do not name one (default `fake`).
+
+## Your own app
+
+```python
+# main.py
+from hargent import Agent, Hargent
+from hargent.tools import mcp
+
+app = Hargent(
+    agents=[Agent(name="assistant", instructions="Help the team.", tools=[mcp("http://localhost:9000/mcp")])],
+).app
+```
+
+```bash
+uv run hargent serve --app main:app
+```
+
+## Development
+
+```bash
+uv run pytest                  # backend: end-to-end over HTTP with a real MCP server
+uv run ruff check src tests
+pnpm --dir ui typecheck && pnpm --dir ui test
+pnpm --dir ui dev              # UI with hot reload, proxied to the API on :8000
+```

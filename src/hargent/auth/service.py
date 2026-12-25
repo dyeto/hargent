@@ -1,0 +1,75 @@
+"""AuthService: login methods → user → Hargent session; first-run setup (ARCHITECTURE 13.1, 13.2)."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import secrets
+
+from fastapi import Response
+
+from hargent.auth.passwords import hash_password
+from hargent.auth.sessions import SessionManager
+from hargent.domain.errors import Conflict, Forbidden, Unauthenticated
+from hargent.domain.models import ExternalIdentity, User
+from hargent.interfaces.login_method import LoginMethod
+from hargent.interfaces.repositories import Repositories
+
+log = logging.getLogger("hargent.setup")
+
+MIN_PASSWORD_LENGTH = 10
+
+
+class AuthService:
+    def __init__(self, repos: Repositories, sessions: SessionManager, methods: list[LoginMethod]) -> None:
+        names = [m.name for m in methods]
+        if len(names) != len(set(names)):
+            raise ValueError(f"Duplicate login method names: {names}")
+        self.repos = repos
+        self.sessions = sessions
+        self.methods = {m.name: m for m in methods}
+        self.setup_token: str | None = None
+        self._setup_lock = asyncio.Lock()
+
+    async def sign_in(self, identity: ExternalIdentity, response: Response) -> User:
+        user = await self.repos.users.get_by_email(identity.email)
+        if user is None or user.disabled:
+            raise Unauthenticated("Unknown or disabled user")
+        await self.sessions.issue(response, user, identity.method)
+        return user
+
+    # --- first-run setup -------------------------------------------------------------------
+
+    async def setup_required(self) -> bool:
+        return await self.repos.users.count() == 0
+
+    async def prepare_setup(self) -> None:
+        """Generate the one-time setup token and print it in the logs while no user exists."""
+        if await self.setup_required():
+            self.setup_token = secrets.token_urlsafe(18)
+            banner = "=" * 64
+            log.warning(
+                "\n%s\n  Hargent first-run setup\n  Open /setup and enter this setup token:\n\n      %s\n%s",
+                banner,
+                self.setup_token,
+                banner,
+            )
+
+    async def complete_setup(
+        self, token: str, email: str, name: str, password: str, response: Response
+    ) -> User:
+        async with self._setup_lock:
+            if not await self.setup_required():
+                raise Conflict("Setup is already complete", code="setup_complete")
+            if not self.setup_token or not secrets.compare_digest(token.strip(), self.setup_token):
+                raise Forbidden("Invalid setup token", code="invalid_setup_token")
+            if len(password) < MIN_PASSWORD_LENGTH:
+                raise Forbidden(
+                    f"Password must have at least {MIN_PASSWORD_LENGTH} characters", code="weak_password"
+                )
+            user = await self.repos.users.create(
+                email=email, name=name or email, roles=["admin"], password_hash=hash_password(password)
+            )
+            self.setup_token = None
+        await self.sessions.issue(response, user, "local")
+        return user

@@ -1,0 +1,12 @@
+{
+  "name": "hargent-ui",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.18.2",
+  "scripts": {
+    "dev": "pnpm --filter @hargent/chat dev",
+    "build": "pnpm --filter @hargent/chat build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test"
+  }
+}

@@ -1,0 +1,139 @@
+"""Domain records exchanged between layers (storage-agnostic)."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+ThreadStatus = Literal["idle", "busy", "interrupted", "error"]
+RunStatus = Literal["pending", "running", "interrupted", "completed", "failed", "cancelled"]
+InboxKind = Literal["tool_approval", "question", "client_tool", "mcp_auth", "custom"]
+InboxStatus = Literal["pending", "resolved", "cancelled", "expired"]
+
+
+class DomainModel(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+
+class Principal(DomainModel):
+    id: str
+    tenant_id: str
+    kind: Literal["user", "service", "api_key"] = "user"
+    roles: list[str] = Field(default_factory=list)
+    groups: list[str] = Field(default_factory=list)
+    claims: dict[str, Any] = Field(default_factory=dict)  # email, name, IdP claims
+
+    @property
+    def is_admin(self) -> bool:
+        return "admin" in self.roles
+
+
+class User(DomainModel):
+    id: str
+    tenant_id: str
+    email: str
+    name: str
+    roles: list[str]
+    password_hash: str | None = None
+    disabled: bool = False
+
+    def to_principal(self) -> Principal:
+        return Principal(
+            id=self.id,
+            tenant_id=self.tenant_id,
+            roles=self.roles,
+            claims={"email": self.email, "name": self.name},
+        )
+
+
+class AuthSession(DomainModel):
+    id: str
+    user_id: str
+    token_hash: str
+    login_method: str
+    expires_at: datetime
+    revoked_at: datetime | None = None
+
+
+class Thread(DomainModel):
+    id: str
+    tenant_id: str
+    agent_id: str
+    agent_version: int
+    owner_id: str
+    title: str
+    status: ThreadStatus
+    model_override: str | None = None
+    last_seq: int
+    archived: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class Run(DomainModel):
+    id: str
+    tenant_id: str
+    thread_id: str
+    agent_version: int
+    model: str | None = None
+    status: RunStatus
+    input: dict[str, Any] | None = None
+    resume: dict[str, Any] | None = None
+    parent_run_id: str | None = None
+    source: str = "user"
+    error: str | None = None
+    usage: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime
+    started_at: datetime | None = None
+    ended_at: datetime | None = None
+
+
+class Event(DomainModel):
+    """Envelope of every streamed event (ARCHITECTURE 9.1).
+
+    Durable events carry their own `seq`. Delta events (token streaming) reuse the `seq`
+    of the last durable event and add a `sub` index; they are not stored in the database.
+    """
+
+    id: str
+    thread_id: str
+    run_id: str | None = None
+    seq: int
+    sub: int = 0
+    type: str
+    ns: list[str] = Field(default_factory=list)
+    data: dict[str, Any] = Field(default_factory=dict)
+    ts: datetime
+
+    @property
+    def cursor(self) -> str:
+        return f"{self.seq}.{self.sub}" if self.sub else str(self.seq)
+
+
+class InboxItem(DomainModel):
+    id: str
+    tenant_id: str
+    thread_id: str
+    run_id: str
+    interrupt_id: str
+    action_index: int
+    kind: InboxKind
+    payload: dict[str, Any]
+    allowed_decisions: list[str]
+    status: InboxStatus
+    response: dict[str, Any] | None = None
+    responded_by: str | None = None
+    created_at: datetime
+
+
+class ExternalIdentity(DomainModel):
+    """What a LoginMethod returns after a successful login."""
+
+    method: str
+    subject: str
+    email: str
+    name: str = ""
+    groups: list[str] = Field(default_factory=list)
+    claims: dict[str, Any] = Field(default_factory=dict)

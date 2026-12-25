@@ -1,0 +1,168 @@
+"""Translate a LangGraph stream into Hargent events (ARCHITECTURE 9.2).
+
+Consumes `graph.astream(..., stream_mode=STREAM_MODES, subgraphs=True)` output.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from typing import Any
+
+from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
+from langgraph.types import Interrupt
+
+from hargent.events.log import EventLog
+from hargent.events.messages import reasoning_of, serialize_message, text_of
+
+STREAM_MODES = ["messages", "updates", "tasks", "custom"]
+DELTA_FLUSH_S = 0.05
+
+
+def _ns(raw: tuple[str, ...]) -> list[str]:
+    return [part.split(":", 1)[0] for part in raw]
+
+
+class LangGraphTranslator:
+    def __init__(self, log: EventLog, thread_id: str, run_id: str) -> None:
+        self.log = log
+        self.thread_id = thread_id
+        self.run_id = run_id
+        self.last_seq = 0
+        self._sub = 0
+        self._started: set[str] = set()
+        self._completed: dict[str, str] = {}
+        self._tools_started: set[str] = set()
+        self._pending: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self._last_flush = time.monotonic()
+        self.interrupts: dict[str, Interrupt] = {}
+        self.usage: dict[str, int] = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+
+    async def emit(self, type: str, data: dict[str, Any], ns: list[str] | None = None) -> None:
+        await self.flush()
+        event = await self.log.append(self.thread_id, type, data, run_id=self.run_id, ns=ns)
+        self.last_seq = event.seq
+        self._sub = 0
+
+    async def flush(self) -> None:
+        pending, self._pending = self._pending, {}
+        for (type, _, _), data in pending.items():
+            self._sub += 1
+            await self.log.delta(
+                self.thread_id,
+                self.run_id,
+                type,
+                data["data"],
+                seq=self.last_seq,
+                sub=self._sub,
+                ns=data["ns"],
+            )
+        self._last_flush = time.monotonic()
+
+    async def feed(self, chunk: tuple[tuple[str, ...], str, Any]) -> None:
+        raw_ns, mode, data = chunk
+        ns = _ns(raw_ns)
+        if mode == "messages":
+            await self._on_message_chunk(data[0], ns)
+        elif mode == "updates":
+            await self._on_updates(data, ns)
+        elif mode == "tasks":
+            await self._on_task(data, ns)
+        elif mode == "custom":
+            name = data.get("name", "event") if isinstance(data, dict) else "event"
+            await self.emit(f"custom.{name}", data if isinstance(data, dict) else {"value": data}, ns)
+        if self._pending and time.monotonic() - self._last_flush >= DELTA_FLUSH_S:
+            await self.flush()
+
+    async def _on_message_chunk(self, message: Any, ns: list[str]) -> None:
+        if not isinstance(message, AIMessage | AIMessageChunk) or not message.id:
+            return
+        if message.id not in self._started:
+            self._started.add(message.id)
+            await self.emit("message.started", {"message_id": message.id, "role": "assistant"}, ns)
+        if text := text_of(message.content):
+            self._append_delta("message.delta", message.id, "", {"message_id": message.id, "delta": text}, ns)
+        if reasoning := reasoning_of(message.content):
+            self._append_delta(
+                "reasoning.delta", message.id, "", {"message_id": message.id, "delta": reasoning}, ns
+            )
+        for tc in getattr(message, "tool_call_chunks", None) or []:
+            if tc.get("args"):
+                key = str(tc.get("index") if tc.get("index") is not None else tc.get("id"))
+                payload = {
+                    "message_id": message.id,
+                    "index": tc.get("index"),
+                    "tool_call_id": tc.get("id"),
+                    "name": tc.get("name"),
+                    "delta": tc["args"],
+                }
+                self._append_delta("tool.args.delta", message.id, key, payload, ns)
+
+    def _append_delta(
+        self, type: str, message_id: str, key: str, data: dict[str, Any], ns: list[str]
+    ) -> None:
+        slot = self._pending.get((type, message_id, key))
+        if slot is None:
+            self._pending[(type, message_id, key)] = {"data": data, "ns": ns}
+        else:
+            slot["data"]["delta"] += data["delta"]
+
+    async def _on_updates(self, data: dict[str, Any], ns: list[str]) -> None:
+        for node, update in data.items():
+            if node == "__interrupt__":
+                for intr in update:
+                    self.interrupts[intr.id] = intr
+                continue
+            if not isinstance(update, dict):
+                continue
+            for message in update.get("messages") or []:
+                if isinstance(message, AIMessage):
+                    await self._on_ai_message(message, ns)
+                elif isinstance(message, ToolMessage):
+                    await self._on_tool_message(message, ns)
+            if "todos" in update:
+                await self.emit("state.todos", {"todos": update["todos"]}, ns)
+
+    async def _on_ai_message(self, message: AIMessage, ns: list[str]) -> None:
+        serialized = serialize_message(message)
+        fingerprint = json.dumps(serialized, sort_keys=True, default=str)
+        if self._completed.get(message.id) == fingerprint:
+            return
+        first_time = message.id not in self._completed
+        self._completed[message.id] = fingerprint
+        if first_time and message.id in self._started and message.usage_metadata:
+            for key in self.usage:
+                self.usage[key] += int(message.usage_metadata.get(key, 0) or 0)
+            await self.emit("usage.updated", dict(self.usage), ns)
+        await self.emit("message.completed", {"message": serialized}, ns)
+
+    async def _on_tool_message(self, message: ToolMessage, ns: list[str]) -> None:
+        payload = {
+            "tool_call_id": message.tool_call_id,
+            "name": message.name,
+            "message": serialize_message(message),
+        }
+        await self.emit("tool.failed" if message.status == "error" else "tool.completed", payload, ns)
+
+    async def _on_task(self, data: dict[str, Any], ns: list[str]) -> None:
+        if data.get("name") != "tools" or "result" in data:
+            return
+        for call in _tool_calls_in(data.get("input")):
+            if call.get("id") and call["id"] not in self._tools_started:
+                self._tools_started.add(call["id"])
+                await self.emit(
+                    "tool.started",
+                    {"tool_call_id": call["id"], "name": call.get("name"), "args": call.get("args", {})},
+                    ns,
+                )
+
+
+def _tool_calls_in(value: Any) -> list[dict[str, Any]]:
+    if isinstance(value, list):
+        return [c for v in value for c in _tool_calls_in(v)]
+    if isinstance(value, dict):
+        if "tool_call" in value:
+            return _tool_calls_in(value["tool_call"])
+        if "name" in value and "id" in value:
+            return [value]
+    return []

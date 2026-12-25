@@ -1,0 +1,89 @@
+"""Default ModelProvider (ARCHITECTURE 6.2).
+
+A model reference is `<provider>:<model id>`; the provider part is everything before the first
+colon. Resolution order:
+
+1. an alias passed in code (a reference or a ready chat model instance);
+2. `fake`: development model, no API key needed (see `EchoChatModel`);
+3. a configured provider (`ModelProviderConfig`), e.g. `openrouter:anthropic/claude-sonnet-5-6`;
+4. any provider known to LangChain `init_chat_model`, e.g. `anthropic:claude-sonnet-5-6`
+   (API key from the provider's usual environment variable).
+"""
+
+from __future__ import annotations
+
+from langchain.chat_models import init_chat_model
+from langchain_core.language_models import BaseChatModel
+
+from hargent.domain.context import RunContext
+from hargent.domain.errors import HargentError
+from hargent.domain.model_provider import ModelProviderConfig
+from hargent.interfaces.model_provider import ModelInfo
+from hargent.testing.models import EchoChatModel
+
+# OpenAI-compatible servers without authentication (e.g. Ollama) still need a non-empty key.
+NO_KEY = "not-needed"
+
+
+class DefaultModelProvider:
+    def __init__(
+        self,
+        providers: list[ModelProviderConfig] | None = None,
+        aliases: dict[str, str | BaseChatModel] | None = None,
+    ) -> None:
+        providers = providers or []
+        names = [p.name for p in providers]
+        if len(names) != len(set(names)):
+            raise ValueError(f"Duplicate model provider names: {names}")
+        self.providers = {p.name: p for p in providers}
+        self.aliases = dict(aliases or {})
+        self._cache: dict[str, BaseChatModel] = {}
+
+    async def chat_model(self, ref: str, ctx: RunContext | None = None) -> BaseChatModel:
+        if ref not in self._cache:
+            self._cache[ref] = self._build(ref)
+        return self._cache[ref]
+
+    def _build(self, ref: str) -> BaseChatModel:
+        target = self.aliases.get(ref, ref)
+        if isinstance(target, BaseChatModel):
+            return target
+        if target == "fake":
+            return EchoChatModel()
+        provider_name, sep, model = target.partition(":")
+        if sep and provider_name in self.providers:
+            if not model:
+                raise HargentError(f"Model reference '{ref}' has no model id", code="invalid_model_ref")
+            return build_client(self.providers[provider_name], model)
+        return init_chat_model(target)
+
+    async def list_models(self) -> list[ModelInfo]:
+        infos = [ModelInfo(ref="fake", provider="fake", name="fake")]
+        infos += [ModelInfo(ref=a, provider="alias", name=a) for a in self.aliases]
+        for p in self.providers.values():
+            infos += [ModelInfo(ref=f"{p.name}:{m}", provider=p.name, name=m) for m in p.models]
+        return infos
+
+
+def build_client(provider: ModelProviderConfig, model: str) -> BaseChatModel:
+    key = provider.api_key.get_secret_value() if provider.api_key else None
+    if provider.type == "openai_compatible":
+        from langchain_openai import ChatOpenAI
+
+        return ChatOpenAI(
+            model=model,
+            base_url=provider.base_url,
+            api_key=key or NO_KEY,
+            default_headers=provider.headers or None,
+            stream_usage=True,
+        )
+    if provider.type == "anthropic":
+        from langchain_anthropic import ChatAnthropic
+
+        kwargs = {"base_url": provider.base_url} if provider.base_url else {}
+        return ChatAnthropic(model=model, api_key=key, default_headers=provider.headers or None, **kwargs)
+    if provider.type == "google":
+        from langchain_google_genai import ChatGoogleGenerativeAI
+
+        return ChatGoogleGenerativeAI(model=model, google_api_key=key)
+    raise ValueError(f"Unknown provider type {provider.type}")

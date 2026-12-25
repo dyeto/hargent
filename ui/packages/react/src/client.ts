@@ -1,0 +1,77 @@
+import type { AgentInfo, Answer, ApiMessage, InboxItem, Run, Thread } from "./types";
+
+export class HargentApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+    readonly details: Record<string, unknown> = {},
+  ) {
+    super(message);
+  }
+}
+
+function readCookie(name: string): string | undefined {
+  if (typeof document === "undefined") return undefined;
+  const match = document.cookie.split("; ").find((c) => c.startsWith(`${name}=`));
+  return match ? decodeURIComponent(match.slice(name.length + 1)) : undefined;
+}
+
+/** Hargent API client (cookie session + CSRF header, same origin by default). */
+export class HargentClient {
+  constructor(readonly baseUrl = "") {}
+
+  async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const headers: Record<string, string> = { accept: "application/json" };
+    if (body !== undefined) headers["content-type"] = "application/json";
+    const csrf = readCookie("hargent_csrf");
+    if (csrf && method !== "GET") headers["x-csrf-token"] = csrf;
+    const res = await fetch(this.baseUrl + path, {
+      method,
+      headers,
+      credentials: "include",
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    if (res.status === 204) return undefined as T;
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err = json?.error ?? {};
+      throw new HargentApiError(res.status, err.code ?? "http_error", err.message ?? res.statusText, err.details);
+    }
+    return json as T;
+  }
+
+  // auth and setup
+  authMethods = () =>
+    this.request<{ setup_required: boolean; methods: { name: string; kind: string }[] }>("GET", "/auth/methods");
+  login = (email: string, password: string) => this.request("POST", "/auth/local/login", { email, password });
+  logout = () => this.request("POST", "/auth/logout");
+  setup = (token: string, email: string, name: string, password: string) =>
+    this.request("POST", "/setup", { token, email, name, password });
+  me = () => this.request<{ id: string; email: string; name: string; roles: string[] }>("GET", "/api/v1/me");
+
+  // agents and threads
+  agents = async () => (await this.request<{ agents: AgentInfo[] }>("GET", "/api/v1/agents")).agents;
+  threads = async () => (await this.request<{ threads: Thread[] }>("GET", "/api/v1/threads")).threads;
+  thread = (id: string) =>
+    this.request<{ thread: Thread; inbox: InboxItem[]; active_run: Run | null; latest_agent_version: number }>(
+      "GET",
+      `/api/v1/threads/${id}`,
+    );
+  createThread = (agent: string, message?: string) =>
+    this.request<{ thread: Thread; run?: Run }>("POST", "/api/v1/threads", { agent, message });
+  renameThread = (id: string, title: string) => this.request("PATCH", `/api/v1/threads/${id}`, { title });
+  deleteThread = (id: string) => this.request("DELETE", `/api/v1/threads/${id}`);
+  messages = (id: string) =>
+    this.request<{ messages: ApiMessage[]; last_seq: number }>("GET", `/api/v1/threads/${id}/messages`);
+
+  // runs and inbox
+  send = (threadId: string, message: string) =>
+    this.request<{ run: Run }>("POST", `/api/v1/threads/${threadId}/runs`, { message });
+  cancel = (runId: string) => this.request<{ run: Run }>("POST", `/api/v1/runs/${runId}/cancel`);
+  answer = (threadId: string, itemId: string, answer: Answer) =>
+    this.request<{ resumed_run: Run | null }>("POST", `/api/v1/threads/${threadId}/inbox/${itemId}`, answer);
+  cancelInbox = (threadId: string) => this.request("POST", `/api/v1/threads/${threadId}/inbox/cancel`);
+
+  streamUrl = (threadId: string, since: number) => `${this.baseUrl}/api/v1/threads/${threadId}/stream?since=${since}`;
+}

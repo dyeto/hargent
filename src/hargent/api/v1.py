@@ -1,0 +1,259 @@
+"""Chat API `/api/v1` (ARCHITECTURE 14.1)."""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Literal
+
+from fastapi import APIRouter, Header, Query, Request
+from pydantic import BaseModel, Field
+from sse_starlette.sse import EventSourceResponse, ServerSentEvent
+
+from hargent.api.deps import CurrentPrincipal, services
+from hargent.domain.errors import HargentError, NotFound
+from hargent.domain.models import InboxItem, Run, Thread
+from hargent.events.envelope import CHANNELS, parse_cursor
+from hargent.events.messages import serialize_message
+from hargent.inbox.service import Answer
+
+router = APIRouter(prefix="/api/v1")
+
+HEARTBEAT_S = 15
+
+
+class CreateThread(BaseModel):
+    agent: str
+    title: str | None = None
+    message: str | None = None
+
+
+class UpdateThread(BaseModel):
+    title: str | None = Field(default=None, max_length=300)
+    archived: bool | None = None
+
+
+class CreateRun(BaseModel):
+    message: str = Field(min_length=1, max_length=100_000)
+    multitask: Literal["reject"] = "reject"
+    client_capabilities: list[str] = Field(default_factory=list)
+
+
+class AnswerItem(Answer):
+    item_id: str
+
+
+class AnswerBatch(BaseModel):
+    answers: list[AnswerItem]
+
+
+def _thread(t: Thread) -> dict[str, Any]:
+    return t.model_dump(mode="json")
+
+
+def _run(r: Run) -> dict[str, Any]:
+    return r.model_dump(mode="json")
+
+
+def _item(i: InboxItem) -> dict[str, Any]:
+    return {
+        "item_id": i.id,
+        "thread_id": i.thread_id,
+        "run_id": i.run_id,
+        "status": i.status,
+        **i.payload,
+        "created_at": i.created_at.isoformat(),
+    }
+
+
+# --- agents and profile ------------------------------------------------------------------------
+
+
+@router.get("/me")
+async def me(p: CurrentPrincipal) -> dict[str, Any]:
+    return {"id": p.id, "roles": p.roles, "email": p.claims.get("email"), "name": p.claims.get("name")}
+
+
+@router.get("/agents")
+async def agents(request: Request, p: CurrentPrincipal) -> dict[str, Any]:
+    svc = services(request)
+    return {
+        "agents": [
+            {
+                "name": a.name,
+                "title": a.title or a.name,
+                "description": a.description,
+                "kind": a.kind,
+                "version": a.version,
+            }
+            for a in svc.agents.agents.values()
+        ]
+    }
+
+
+# --- threads -----------------------------------------------------------------------------------
+
+
+@router.post("/threads", status_code=201)
+async def create_thread(body: CreateThread, request: Request, p: CurrentPrincipal) -> dict[str, Any]:
+    svc = services(request)
+    thread = await svc.runs.create_thread(p, body.agent, body.title)
+    out: dict[str, Any] = {"thread": _thread(thread)}
+    if body.message:
+        out["run"] = _run(await svc.runs.start_run(p, thread.id, body.message))
+    return out
+
+
+@router.get("/threads")
+async def list_threads(request: Request, p: CurrentPrincipal, archived: bool = False) -> dict[str, Any]:
+    svc = services(request)
+    where = await svc.policy.filter(p, "thread", "read")
+    return {"threads": [_thread(t) for t in await svc.repos.threads.list(where, archived=archived)]}
+
+
+@router.get("/threads/{thread_id}")
+async def get_thread(thread_id: str, request: Request, p: CurrentPrincipal) -> dict[str, Any]:
+    svc = services(request)
+    thread = await svc.runs.thread_for(p, thread_id)
+    pending = await svc.repos.inbox.list_pending(
+        await svc.policy.filter(p, "inbox", "read"), thread_id=thread.id
+    )
+    active = await svc.repos.runs.get_active(thread.id)
+    agent = svc.agents.agents.get(thread.agent_id)
+    return {
+        "thread": _thread(thread),
+        "inbox": [_item(i) for i in pending],
+        "active_run": _run(active) if active else None,
+        "latest_agent_version": agent.version if agent else None,
+    }
+
+
+@router.patch("/threads/{thread_id}")
+async def update_thread(thread_id: str, body: UpdateThread, request: Request, p: CurrentPrincipal) -> dict:
+    svc = services(request)
+    thread = await svc.runs.thread_for(p, thread_id, "update")
+    fields = body.model_dump(exclude_none=True)
+    if fields:
+        await svc.repos.threads.update(thread.id, **fields)
+        await svc.events.append(thread.id, "thread.updated", fields)
+    return {"thread": _thread(await svc.runs.thread_for(p, thread_id))}
+
+
+@router.delete("/threads/{thread_id}", status_code=204)
+async def delete_thread(thread_id: str, request: Request, p: CurrentPrincipal) -> None:
+    svc = services(request)
+    thread = await svc.runs.thread_for(p, thread_id, "delete")
+    if thread.status == "busy":
+        raise HargentError("Cancel the active run first", code="thread_busy")
+    await svc.repos.threads.delete(thread.id)
+    await svc.checkpoints.checkpointer().adelete_thread(thread.id)
+
+
+@router.post("/threads/{thread_id}/upgrade")
+async def upgrade_thread(thread_id: str, request: Request, p: CurrentPrincipal) -> dict[str, Any]:
+    return {"thread": _thread(await services(request).runs.upgrade_thread(p, thread_id))}
+
+
+@router.get("/threads/{thread_id}/messages")
+async def messages(thread_id: str, request: Request, p: CurrentPrincipal) -> dict[str, Any]:
+    svc = services(request)
+    thread = await svc.runs.thread_for(p, thread_id)
+    try:
+        graph = await svc.agents.graph(thread.agent_id, thread.agent_version)
+    except NotFound:
+        return {"messages": [], "last_seq": thread.last_seq}
+    state = await graph.aget_state({"configurable": {"thread_id": thread.id}})
+    values = state.values or {}
+    items = [serialize_message(m) for m in values.get("messages", []) if m.type != "system"]
+    return {"messages": items, "todos": values.get("todos", []), "last_seq": thread.last_seq}
+
+
+# --- runs --------------------------------------------------------------------------------------
+
+
+@router.post("/threads/{thread_id}/runs", status_code=202)
+async def create_run(
+    thread_id: str, body: CreateRun, request: Request, p: CurrentPrincipal
+) -> dict[str, Any]:
+    run = await services(request).runs.start_run(p, thread_id, body.message, body.client_capabilities)
+    return {"run": _run(run)}
+
+
+@router.get("/threads/{thread_id}/runs")
+async def list_runs(thread_id: str, request: Request, p: CurrentPrincipal) -> dict[str, Any]:
+    svc = services(request)
+    thread = await svc.runs.thread_for(p, thread_id)
+    return {"runs": [_run(r) for r in await svc.repos.runs.list_for_thread(thread.id)]}
+
+
+@router.get("/runs/{run_id}")
+async def get_run(run_id: str, request: Request, p: CurrentPrincipal) -> dict[str, Any]:
+    return {"run": _run(await services(request).runs.run_for(p, run_id))}
+
+
+@router.post("/runs/{run_id}/cancel")
+async def cancel_run(run_id: str, request: Request, p: CurrentPrincipal) -> dict[str, Any]:
+    return {"run": _run(await services(request).runs.cancel_run(p, run_id))}
+
+
+# --- events ------------------------------------------------------------------------------------
+
+
+@router.get("/threads/{thread_id}/stream")
+async def stream(
+    thread_id: str,
+    request: Request,
+    p: CurrentPrincipal,
+    since: str | None = Query(default=None, description="Cursor `seq` or `seq.sub`"),
+    channels: str | None = Query(default=None, description="Comma-separated channels"),
+    last_event_id: str | None = Header(default=None),
+) -> EventSourceResponse:
+    svc = services(request)
+    thread = await svc.runs.thread_for(p, thread_id)
+    cursor = parse_cursor(last_event_id) or parse_cursor(since)
+    wanted = {c.strip() for c in channels.split(",") if c.strip()} if channels else None
+    if wanted and not wanted <= CHANNELS:
+        raise HargentError("Unknown channel", code="unknown_channel", details={"allowed": sorted(CHANNELS)})
+
+    async def events():
+        async for event in svc.events.stream(thread.id, cursor, wanted):
+            if await request.is_disconnected():
+                break
+            yield ServerSentEvent(id=event.cursor, data=json.dumps(event.model_dump(mode="json")))
+
+    return EventSourceResponse(events(), ping=HEARTBEAT_S, send_timeout=30)
+
+
+# --- inbox -------------------------------------------------------------------------------------
+
+
+@router.get("/inbox")
+async def inbox(request: Request, p: CurrentPrincipal) -> dict[str, Any]:
+    svc = services(request)
+    return {
+        "items": [
+            _item(i) for i in await svc.repos.inbox.list_pending(await svc.policy.filter(p, "inbox", "read"))
+        ]
+    }
+
+
+@router.post("/threads/{thread_id}/inbox")
+async def answer_batch(
+    thread_id: str, body: AnswerBatch, request: Request, p: CurrentPrincipal
+) -> dict[str, Any]:
+    answers = {a.item_id: Answer.model_validate(a.model_dump(exclude={"item_id"})) for a in body.answers}
+    run = await services(request).runs.answer_inbox(p, thread_id, answers)
+    return {"resumed_run": _run(run) if run else None}
+
+
+@router.post("/threads/{thread_id}/inbox/cancel")
+async def cancel_inbox(thread_id: str, request: Request, p: CurrentPrincipal) -> dict[str, str]:
+    await services(request).runs.cancel_inbox(p, thread_id)
+    return {"status": "ok"}
+
+
+@router.post("/threads/{thread_id}/inbox/{item_id}")
+async def answer_one(
+    thread_id: str, item_id: str, body: Answer, request: Request, p: CurrentPrincipal
+) -> dict:
+    run = await services(request).runs.answer_inbox(p, thread_id, {item_id: body})
+    return {"resumed_run": _run(run) if run else None}

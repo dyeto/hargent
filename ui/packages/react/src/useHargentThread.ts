@@ -1,0 +1,62 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { HargentClient } from "./client";
+import { emptyState, fromHistory, reduce, type ThreadState } from "./store";
+import { subscribeThread } from "./stream";
+import type { Answer } from "./types";
+
+/** Load a thread (history from checkpoints + pending inbox) and follow its event stream. */
+export function useHargentThread(client: HargentClient, threadId: string | null) {
+  const [state, setState] = useState<ThreadState>(emptyState);
+  const [connection, setConnection] = useState<"open" | "reconnecting" | "idle">("idle");
+  const stateRef = useRef(state);
+  stateRef.current = state;
+
+  useEffect(() => {
+    if (!threadId) {
+      setState(emptyState);
+      return;
+    }
+    let closed = false;
+    let unsubscribe = () => {};
+    (async () => {
+      const [detail, history] = await Promise.all([client.thread(threadId), client.messages(threadId)]);
+      if (closed) return;
+      const initial = fromHistory(detail.thread, history.messages, detail.inbox);
+      setState({ ...initial, running: detail.active_run !== null, activeRunId: detail.active_run?.id ?? null });
+      unsubscribe = subscribeThread(
+        client.streamUrl(threadId, history.last_seq),
+        (event) => setState((s) => reduce(s, event)),
+        setConnection,
+      );
+    })().catch((err) => setState((s) => ({ ...s, error: String(err?.message ?? err) })));
+    return () => {
+      closed = true;
+      unsubscribe();
+    };
+  }, [client, threadId]);
+
+  const send = useCallback(
+    async (text: string) => {
+      if (!threadId) throw new Error("No thread");
+      await client.send(threadId, text);
+    },
+    [client, threadId],
+  );
+  const cancel = useCallback(async () => {
+    const runId = stateRef.current.activeRunId;
+    if (runId) await client.cancel(runId);
+  }, [client]);
+  const answer = useCallback(
+    async (itemId: string, value: Answer) => {
+      if (threadId) await client.answer(threadId, itemId, value);
+    },
+    [client, threadId],
+  );
+  const cancelInbox = useCallback(async () => {
+    if (threadId) await client.cancelInbox(threadId);
+  }, [client, threadId]);
+
+  return { state, connection, send, cancel, answer, cancelInbox };
+}
+
+export type HargentThread = ReturnType<typeof useHargentThread>;

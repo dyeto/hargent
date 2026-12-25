@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+.hargent/
+.pytest_cache/
+.ruff_cache/
+node_modules/
+ui/**/dist/
+src/hargent/static/
+.env

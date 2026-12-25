@@ -1,0 +1,50 @@
+"""Deployment settings, read from environment variables (and `.env`)."""
+
+from __future__ import annotations
+
+import secrets
+from functools import cached_property
+from pathlib import Path
+from typing import Literal
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="HARGENT_", env_file=".env", extra="ignore")
+
+    env: Literal["development", "production"] = "development"
+    public_url: str = "http://localhost:8000"
+    data_dir: Path = Path("./.hargent")
+    database_url: str | None = None
+    secret_key: str | None = None
+    default_model: str = "fake"
+    log_level: str = "info"
+
+    @cached_property
+    def resolved_database_url(self) -> str:
+        if self.database_url:
+            return self.database_url
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        return f"sqlite+aiosqlite:///{(self.data_dir / 'hargent.db').resolve()}"
+
+    @cached_property
+    def checkpoint_path(self) -> Path:
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        return (self.data_dir / "checkpoints.db").resolve()
+
+    @cached_property
+    def resolved_secret_key(self) -> str:
+        """Secret from env, or generated once and stored in the data directory."""
+        if self.secret_key:
+            return self.secret_key
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        path = self.data_dir / "secret.key"
+        if not path.exists():
+            path.write_text(secrets.token_urlsafe(48))
+            path.chmod(0o600)
+        return path.read_text().strip()
+
+    @property
+    def secure_cookies(self) -> bool:
+        return self.public_url.startswith("https://")
