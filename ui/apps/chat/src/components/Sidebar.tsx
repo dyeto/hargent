@@ -50,6 +50,7 @@ export function Sidebar(props: Props) {
         <button className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200" aria-label="Close sidebar" onClick={props.onCollapse}>
           <PanelLeft className="size-5" />
         </button>
+        <span className="font-semibold">Hargent</span>
         <button className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200" aria-label="New chat" onClick={() => props.onSelect(null)}>
           <SquarePen className="size-5" />
         </button>
