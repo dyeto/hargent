@@ -1,0 +1,26 @@
+# docker compose --profile lite up
+#   lite: one container (API + UI + in-process executor + SQLite), with the demo MCP server.
+# Secrets and deployment values come from .env (optional); the configuration from HARGENT_YAML
+# (default deploy/hargent.yaml).
+
+services:
+  hargent:
+    profiles: [lite]
+    build: {context: ., dockerfile: deploy/Dockerfile}
+    image: hargent:dev
+    ports: ["8000:8000"]
+    env_file: [{path: .env, required: false}]
+    environment:
+      HARGENT_PUBLIC_URL: ${HARGENT_PUBLIC_URL:-http://localhost:8000}
+    volumes:
+      - hargent-data:/data
+      - ${HARGENT_YAML:-./deploy/hargent.yaml}:/app/hargent.yaml:ro
+    depends_on: [demo-mcp]
+
+  demo-mcp:
+    profiles: [lite]
+    image: hargent:dev
+    command: ["hargent", "demo-mcp", "--host", "0.0.0.0", "--port", "9100"]
+
+volumes:
+  hargent-data:

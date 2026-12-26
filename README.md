@@ -19,6 +19,17 @@ The default model is `fake` (no API key). In the chat:
 - `/tool demo__get_time` runs a read-only tool;
 - `/tool demo__create_ticket {"title": "VPN down"}` asks for approval first.
 
+## Docker
+
+```bash
+docker compose --profile lite up --build      # http://localhost:8000, setup token in the logs
+```
+
+`lite` runs one container (API, UI, in-process executor, SQLite in the `hargent-data` volume) and the
+demo MCP server. The configuration is `deploy/hargent.yaml`; point `HARGENT_YAML` at your own file.
+Secrets and deployment values go in `.env` (optional). Commands run inside the container:
+`docker compose exec hargent hargent admin create-user --email you@example.com --admin`.
+
 ## Models
 
 A model is referenced as `<provider>:<model id>`. Declare named providers; `openai_compatible` is the

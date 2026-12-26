@@ -84,6 +84,7 @@ def main(argv: list[str] | None = None) -> None:
     user.add_argument("--admin", action="store_true", help="Give the admin role")
     user.add_argument("--password-stdin", action="store_true", help="Read the password from standard input")
     demo = sub.add_parser("demo-mcp", help="Run the demo MCP server")
+    demo.add_argument("--host", default="127.0.0.1")
     demo.add_argument("--port", type=int, default=9100)
     demo.add_argument("--transport", choices=["http", "sse", "stdio"], default="http")
     args = parser.parse_args(argv)
@@ -98,8 +99,8 @@ def main(argv: list[str] | None = None) -> None:
         if args.transport == "stdio":
             build_demo_server().run("stdio")
         else:
-            app = demo_sse_app() if args.transport == "sse" else demo_app()
-            uvicorn.run(app, host="127.0.0.1", port=args.port)
+            app = demo_sse_app(args.host) if args.transport == "sse" else demo_app(args.host)
+            uvicorn.run(app, host=args.host, port=args.port)
         return
     demo_port = args.demo_mcp_port if getattr(args, "demo_mcp", False) else None
     if args.config:

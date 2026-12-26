@@ -8,8 +8,9 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
 
-def build_demo_server() -> FastMCP:
-    server = FastMCP("hargent-demo", stateless_http=False)
+def build_demo_server(host: str = "127.0.0.1") -> FastMCP:
+    """`host` is where it listens: on a local address the SDK only accepts local Host headers."""
+    server = FastMCP("hargent-demo", host=host, stateless_http=False)
     tickets: list[dict[str, str]] = []
 
     @server.tool(title="Get the time", annotations=ToolAnnotations(readOnlyHint=True))
@@ -39,14 +40,14 @@ def build_demo_server() -> FastMCP:
     return server
 
 
-def demo_app():
+def demo_app(host: str = "127.0.0.1"):
     """ASGI app serving the demo server at `/mcp`."""
-    return build_demo_server().streamable_http_app()
+    return build_demo_server(host).streamable_http_app()
 
 
-def demo_sse_app():
+def demo_sse_app(host: str = "127.0.0.1"):
     """ASGI app serving the demo server over SSE at `/sse`."""
-    return build_demo_server().sse_app()
+    return build_demo_server(host).sse_app()
 
 
 if __name__ == "__main__":  # stdio: `python -m hargent.testing.mcp_server`
