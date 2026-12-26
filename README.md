@@ -205,6 +205,7 @@ in code only.
   your machine.
 - [ubenia-mcp](examples/ubenia-mcp): an agent with a Python tool, an MCP server and a model selector.
 - [langgraph-agent](examples/langgraph-agent): a hand-written LangGraph graph with a question and an approval.
+- [create-agent](examples/create-agent): a LangChain `create_agent` graph with approvals and a model selector.
 
 ## Commands
 
