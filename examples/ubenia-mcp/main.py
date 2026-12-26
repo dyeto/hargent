@@ -24,7 +24,7 @@ UBENIA_MCP = os.environ.get("UBENIA_MCP_URL", "http://127.0.0.1:8787/mcp")
 
 def get_datetime() -> str:
     """Return the current date and time as an ISO 8601 string."""
-    return datetime.now().isoformat()
+    return datetime.now().astimezone().isoformat()
 
 
 app = Hargent(
