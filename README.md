@@ -27,6 +27,7 @@ docker compose --profile lite up --build      # http://localhost:8000, setup tok
 
 `lite` runs one container (API, UI, in-process executor, SQLite in the `hargent-data` volume) and the
 demo MCP server. The configuration is `deploy/hargent.yaml`; point `HARGENT_YAML` at your own file.
+`HARGENT_PORT` changes the published port (default 8000).
 Secrets and deployment values go in `.env` (optional). Commands run inside the container:
 `docker compose exec hargent hargent admin create-user --email you@example.com --admin`.
 

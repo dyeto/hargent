@@ -11,16 +11,21 @@ RUN pnpm install --frozen-lockfile
 COPY ui/ ./
 RUN pnpm build                       # writes /src/src/hargent/static
 
-FROM ghcr.io/astral-sh/uv:python3.13-bookworm-slim AS app
+# Installs Hargent and its dependencies into /app/.venv; uv's cache stays out of the image.
+FROM ghcr.io/astral-sh/uv:python3.13-bookworm-slim AS build
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
 WORKDIR /app
 COPY pyproject.toml uv.lock README.md ./
-RUN uv sync --frozen --no-dev --no-install-project
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --no-install-project
 COPY src/ src/
 COPY --from=ui /src/src/hargent/static/ src/hargent/static/
-RUN uv sync --frozen --no-dev --no-editable
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --no-editable
 
+# Runs from the virtual environment only, on the same Python and Debian as the build stage.
+FROM python:3.13-slim-bookworm
 RUN useradd --create-home --uid 1000 hargent && mkdir /data && chown hargent /data
+COPY --from=build /app/.venv /app/.venv
+WORKDIR /app
 USER hargent
 ENV PATH="/app/.venv/bin:$PATH" HARGENT_DATA_DIR=/data
 VOLUME /data
