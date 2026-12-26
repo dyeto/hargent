@@ -1,4 +1,4 @@
-"""PolicyProvider: authorization decisions (ARCHITECTURE 6.2, 13.3)."""
+"""PolicyProvider: authorization decisions."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Repositories: one repository per aggregate (ARCHITECTURE 6.2).
+"""Repositories: one repository per aggregate.
 
 Calls made inside `async with repos.transaction():` share one unit of work (commit on success,
 rollback on error). Calls made outside a transaction run in their own short transaction.

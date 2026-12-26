@@ -1,4 +1,4 @@
-"""CheckpointStore implementations (ARCHITECTURE 6.2)."""
+"""CheckpointStore implementations: SQLite file for persistence, memory for tests."""
 
 from __future__ import annotations
 

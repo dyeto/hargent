@@ -1,4 +1,4 @@
-"""McpConnectionPool: persistent MCP client sessions (ARCHITECTURE 6.2, 11.2)."""
+"""McpConnectionPool: persistent MCP client sessions."""
 
 from __future__ import annotations
 

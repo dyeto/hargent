@@ -1,4 +1,4 @@
-"""`/auth/*` and `/setup` routes (ARCHITECTURE 13.1, 13.2, 14.3)."""
+"""`/auth/*` routes (login methods, logout) and `/setup` (first-run admin creation)."""
 
 from __future__ import annotations
 

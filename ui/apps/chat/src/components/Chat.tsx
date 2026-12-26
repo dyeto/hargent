@@ -18,14 +18,17 @@ export function Chat({ onSignOut }: { onSignOut: () => void }) {
       setAgent((a) => a || list[0]?.name || "");
     });
     void reload();
-    const timer = setInterval(() => void reload(), 5000);
-    return () => clearInterval(timer);
   }, [reload]);
 
-  const select = (id: string | null) => {
+  const select = (id: string | null) => setCurrent(id);
+  const created = (id: string) => {
     setCurrent(id);
     void reload();
   };
+  const changed = useCallback(
+    (thread: Thread) => setThreads((list) => list.map((t) => (t.id === thread.id ? { ...t, ...thread } : t))),
+    [],
+  );
 
   return (
     <div className="flex h-full">
@@ -87,7 +90,13 @@ export function Chat({ onSignOut }: { onSignOut: () => void }) {
         </button>
       </aside>
       <main className="min-w-0 flex-1">
-        <ThreadView key={current ?? "new"} threadId={current} agent={agent} onCreated={select} />
+        <ThreadView
+          key={current ?? "new"}
+          threadId={current}
+          agent={agent}
+          onCreated={created}
+          onThreadChange={changed}
+        />
       </main>
     </div>
   );

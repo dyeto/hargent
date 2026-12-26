@@ -1,4 +1,4 @@
-"""MCP server definitions (ARCHITECTURE 5.3, 11)."""
+"""MCP server definitions."""
 
 from __future__ import annotations
 

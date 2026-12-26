@@ -1,4 +1,4 @@
-"""Authorization value types (ARCHITECTURE 6.2, 13.3)."""
+"""Authorization value types."""
 
 from __future__ import annotations
 

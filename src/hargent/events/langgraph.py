@@ -1,4 +1,4 @@
-"""Translate a LangGraph stream into Hargent events (ARCHITECTURE 9.2).
+"""Translate a LangGraph stream into Hargent events.
 
 Consumes `graph.astream(..., stream_mode=STREAM_MODES, subgraphs=True)` output.
 """

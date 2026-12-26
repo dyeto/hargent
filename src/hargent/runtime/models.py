@@ -1,4 +1,4 @@
-"""Default ModelProvider (ARCHITECTURE 6.2).
+"""Default ModelProvider.
 
 A model reference is `<provider>:<model id>`; the provider part is everything before the first
 colon. Resolution order:

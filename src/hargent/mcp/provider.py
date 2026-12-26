@@ -1,4 +1,4 @@
-"""McpToolProvider: AgentSpec MCP references → McpTool list (ARCHITECTURE 6.2, 11.3)."""
+"""McpToolProvider: AgentSpec MCP references → McpTool list."""
 
 from __future__ import annotations
 

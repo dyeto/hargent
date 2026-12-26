@@ -1,4 +1,4 @@
-"""`Hargent(...)`: wires every layer and exposes the FastAPI app (ARCHITECTURE 6, 17)."""
+"""`Hargent(...)`: wires every layer and exposes the FastAPI app."""
 
 from __future__ import annotations
 

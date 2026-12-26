@@ -1,5 +1,4 @@
-"""EventLog: stores durable events with an atomic per-thread `seq` and publishes every event
-(ARCHITECTURE 9.3)."""
+"""EventLog: stores durable events with an atomic per-thread `seq` and publishes every event."""
 
 from __future__ import annotations
 

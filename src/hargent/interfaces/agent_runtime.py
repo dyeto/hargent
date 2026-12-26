@@ -1,4 +1,4 @@
-"""AgentRuntime: builds the LangGraph graph for one agent version (ARCHITECTURE 6.3)."""
+"""AgentRuntime: builds the LangGraph graph for one agent version."""
 
 from __future__ import annotations
 

@@ -45,4 +45,14 @@ describe("thread store", () => {
     const s = reduce(fromHistory(thread, [], []), ev("thread.updated", { title: "Hi" }));
     expect(s.thread?.title).toBe("Hi");
   });
+
+  it("follows the thread status from run events", () => {
+    let s = fromHistory(thread, [], []);
+    s = reduce(s, ev("run.started", {}));
+    expect(s.thread?.status).toBe("busy");
+    s = reduce(s, ev("run.interrupted", {}));
+    expect(s.thread?.status).toBe("interrupted");
+    s = reduce(s, ev("run.completed", {}));
+    expect(s.thread?.status).toBe("idle");
+  });
 });

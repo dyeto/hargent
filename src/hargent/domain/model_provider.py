@@ -1,4 +1,4 @@
-"""Model provider configuration (ARCHITECTURE 5.3 ModelProviderConfig)."""
+"""A named model provider: endpoint, credentials and client type, referenced as `<provider>:<model id>`."""
 
 from __future__ import annotations
 

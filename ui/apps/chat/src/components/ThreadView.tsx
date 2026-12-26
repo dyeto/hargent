@@ -5,17 +5,27 @@ import {
   ThreadPrimitive,
 } from "@assistant-ui/react";
 import { MarkdownTextPrimitive } from "@assistant-ui/react-markdown";
-import { HargentApiError, useHargentRuntime, useHargentThread } from "@hargent/react";
+import { HargentApiError, type Thread, useHargentRuntime, useHargentThread } from "@hargent/react";
 import { ArrowUp, Square } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { client } from "../client";
 import { ThreadContext } from "./threadContext";
 import { ToolCard } from "./ToolCard";
 
-type Props = { threadId: string | null; agent: string; onCreated: (id: string) => void };
+type Props = {
+  threadId: string | null;
+  agent: string;
+  onCreated: (id: string) => void;
+  /** Title or status of the open thread changed (pushed by its event stream). */
+  onThreadChange: (thread: Thread) => void;
+};
 
-export function ThreadView({ threadId, agent, onCreated }: Props) {
+export function ThreadView({ threadId, agent, onCreated, onThreadChange }: Props) {
   const thread = useHargentThread(client, threadId);
+  const current = thread.state.thread;
+  useEffect(() => {
+    if (current) onThreadChange(current);
+  }, [current?.id, current?.title, current?.status]);
   const [sendError, setSendError] = useState<string | null>(null);
   const runtime = useHargentRuntime(thread.state, {
     onSend: async (text) => {

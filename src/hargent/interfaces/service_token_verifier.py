@@ -1,4 +1,4 @@
-"""ServiceTokenVerifier: accept tokens issued by an external IdP (ARCHITECTURE 13.1)."""
+"""ServiceTokenVerifier: accept tokens issued by an external IdP."""
 
 from __future__ import annotations
 

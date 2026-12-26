@@ -1,4 +1,4 @@
-"""Hargent sessions: issued after any login, checked on every request (ARCHITECTURE 13.1)."""
+"""Hargent sessions: issued after any login, checked on every request."""
 
 from __future__ import annotations
 

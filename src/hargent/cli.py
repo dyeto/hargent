@@ -1,4 +1,4 @@
-"""`hargent` command line (ARCHITECTURE 17)."""
+"""`hargent` command line."""
 
 from __future__ import annotations
 

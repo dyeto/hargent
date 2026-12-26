@@ -1,4 +1,4 @@
-"""Hargent middleware for built-in agents (ARCHITECTURE 7.3)."""
+"""Hargent middleware for built-in agents."""
 
 from __future__ import annotations
 

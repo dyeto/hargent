@@ -1,4 +1,4 @@
-"""Chat API `/api/v1` (ARCHITECTURE 14.1)."""
+"""Chat API `/api/v1`."""
 
 from __future__ import annotations
 

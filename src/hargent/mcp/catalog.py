@@ -1,4 +1,4 @@
-"""McpToolCatalog: tool schemas per server version (ARCHITECTURE 11.3)."""
+"""McpToolCatalog: tool schemas per server version."""
 
 from __future__ import annotations
 

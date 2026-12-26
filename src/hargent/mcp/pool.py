@@ -1,4 +1,4 @@
-"""Persistent MCP client sessions, keyed by server version and scope (ARCHITECTURE 11.2)."""
+"""Persistent MCP client sessions, keyed by server version and scope."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Run lifecycle: create, resume, cancel (RunService) and execute (RunRunner) (ARCHITECTURE 8)."""
+"""Run lifecycle: create, resume, cancel (RunService) and execute (RunRunner)."""
 
 from __future__ import annotations
 

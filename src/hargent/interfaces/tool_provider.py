@@ -1,4 +1,4 @@
-"""ToolProvider: the tools of an agent (ARCHITECTURE 6.2, 11.3)."""
+"""ToolProvider: the tools of an agent."""
 
 from __future__ import annotations
 

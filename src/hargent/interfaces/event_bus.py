@@ -1,4 +1,4 @@
-"""EventBus: live fan-out with a short replay buffer (ARCHITECTURE 6.2, 9.3)."""
+"""EventBus: live fan-out with a short replay buffer."""
 
 from __future__ import annotations
 

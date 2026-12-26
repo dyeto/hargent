@@ -1,4 +1,4 @@
-"""Event channels and cursors (ARCHITECTURE 9.1, 9.2)."""
+"""Event channels and cursors."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""BuiltinRuntime: AgentSpec → deepagents graph + Hargent middleware (ARCHITECTURE 6.3, 7.2)."""
+"""BuiltinRuntime: AgentSpec → deepagents graph + Hargent middleware."""
 
 from __future__ import annotations
 

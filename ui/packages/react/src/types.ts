@@ -1,4 +1,4 @@
-/** Wire types of the Hargent API (ARCHITECTURE 9, 14). */
+/** Wire types of the Hargent API. */
 
 export type HargentEvent = {
   id: string;

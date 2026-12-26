@@ -1,4 +1,4 @@
-"""Tool references for agents declared in code (ARCHITECTURE 17)."""
+"""Tool references for agents declared in code."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""ModelProvider: model reference → chat model client (ARCHITECTURE 6.2)."""
+"""ModelProvider: model reference → chat model client."""
 
 from __future__ import annotations
 

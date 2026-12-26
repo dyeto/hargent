@@ -76,6 +76,10 @@ export function fromHistory(thread: Thread, messages: ApiMessage[], inbox: Inbox
   return state;
 }
 
+function withStatus(state: ThreadState, status: Thread["status"]): ThreadState {
+  return state.thread ? { ...state, thread: { ...state.thread, status } } : state;
+}
+
 /** Apply one streamed event. Events already reflected in the state are harmless (upserts by id). */
 export function reduce(state: ThreadState, event: HargentEvent): ThreadState {
   const d = event.data;
@@ -84,13 +88,14 @@ export function reduce(state: ThreadState, event: HargentEvent): ThreadState {
   switch (event.type) {
     case "run.created":
     case "run.started":
-      return { ...s, running: true, activeRunId: event.run_id, error: null };
+      return { ...withStatus(s, "busy"), running: true, activeRunId: event.run_id, error: null };
     case "run.completed":
     case "run.cancelled":
+      return { ...withStatus(s, "idle"), running: false, activeRunId: null };
     case "run.interrupted":
-      return { ...s, running: false, activeRunId: null };
+      return { ...withStatus(s, "interrupted"), running: false, activeRunId: null };
     case "run.failed":
-      return { ...s, running: false, activeRunId: null, error: String(d.error ?? "Run failed") };
+      return { ...withStatus(s, "error"), running: false, activeRunId: null, error: String(d.error ?? "Run failed") };
     case "thread.updated":
       return s.thread ? { ...s, thread: { ...s.thread, ...d } } : s;
     case "message.started": {

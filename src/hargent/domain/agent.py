@@ -1,4 +1,4 @@
-"""Agents, agent versions and AgentSpec (ARCHITECTURE 5.1, 5.2)."""
+"""Agents, agent versions and AgentSpec."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ class AgentSpec(BaseModel):
 
 
 class Agent(BaseModel):
-    """A built-in agent declared in code (ARCHITECTURE 17):
+    """A built-in agent declared in code:
 
     `Agent(name="assistant", model="anthropic:...", instructions="...", tools=[mcp("http://...")])`
     """

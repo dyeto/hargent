@@ -1,4 +1,4 @@
-"""MCP errors (ARCHITECTURE 11.4)."""
+"""Errors raised while connecting to or calling MCP servers."""
 
 from __future__ import annotations
 

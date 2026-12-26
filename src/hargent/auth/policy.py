@@ -1,4 +1,4 @@
-"""Default PolicyProvider (ARCHITECTURE 13.3, 11.5)."""
+"""Default PolicyProvider: owners and admins only, default deny; approval for write and destructive tools."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Executor: runs agent runs (ARCHITECTURE 6.2, 8.3)."""
+"""Executor: runs agent runs."""
 
 from __future__ import annotations
 

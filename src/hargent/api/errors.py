@@ -1,4 +1,4 @@
-"""One error envelope: `{"error": {"code", "message", "details"}}` (ARCHITECTURE 14.3)."""
+"""One error envelope: `{"error": {"code", "message", "details"}}`."""
 
 from __future__ import annotations
 

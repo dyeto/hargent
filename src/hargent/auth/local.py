@@ -1,4 +1,4 @@
-"""`local` login: email and password stored in Hargent (ARCHITECTURE 13.1)."""
+"""`local` login: email and password stored in Hargent."""
 
 from __future__ import annotations
 
