@@ -1,4 +1,4 @@
-"""Demo MCP server (streamable HTTP) used by tests and `hargent dev --demo-mcp`."""
+"""Demo MCP server used by tests and `hargent dev --demo-mcp` (streamable HTTP, SSE or stdio)."""
 
 from __future__ import annotations
 
@@ -42,3 +42,12 @@ def build_demo_server() -> FastMCP:
 def demo_app():
     """ASGI app serving the demo server at `/mcp`."""
     return build_demo_server().streamable_http_app()
+
+
+def demo_sse_app():
+    """ASGI app serving the demo server over SSE at `/sse`."""
+    return build_demo_server().sse_app()
+
+
+if __name__ == "__main__":  # stdio: `python -m hargent.testing.mcp_server`
+    build_demo_server().run("stdio")

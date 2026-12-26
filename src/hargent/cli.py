@@ -58,13 +58,18 @@ def main(argv: list[str] | None = None) -> None:
             p.add_argument("--demo-mcp-port", type=int, default=9100)
     demo = sub.add_parser("demo-mcp", help="Run the demo MCP server")
     demo.add_argument("--port", type=int, default=9100)
+    demo.add_argument("--transport", choices=["http", "sse", "stdio"], default="http")
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     if args.command == "demo-mcp":
-        from hargent.testing.mcp_server import demo_app
+        from hargent.testing.mcp_server import build_demo_server, demo_app, demo_sse_app
 
-        uvicorn.run(demo_app(), host="127.0.0.1", port=args.port)
+        if args.transport == "stdio":
+            build_demo_server().run("stdio")
+        else:
+            app = demo_sse_app() if args.transport == "sse" else demo_app()
+            uvicorn.run(app, host="127.0.0.1", port=args.port)
         return
     demo_port = args.demo_mcp_port if getattr(args, "demo_mcp", False) else None
     if args.app:
