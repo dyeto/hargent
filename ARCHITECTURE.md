@@ -860,7 +860,7 @@ Deployment values and secrets come from environment variables at run time.
 
 **Sandbox runner**: a separate service owns the Docker socket and exposes a small authenticated API (create, exec, upload, download, destroy) to workers. Workers never mount the Docker socket. Sandboxes run with no network by default, resource limits, a read-only root filesystem and a per-thread workspace volume. The runner can use a hardened runtime (gVisor) when available.
 
-Startup checks: migrations applied (or auto-run with flag), secret key present, auth configured (or first-run setup, 13.2), providers loaded.
+Startup checks: migrations applied (auto-run unless `HARGENT_AUTO_MIGRATE=false`; then pending migrations stop startup), secret key present (warning when generated), auth configured (or first-run setup, 13.2), every agent's model can be built.
 
 ---
 

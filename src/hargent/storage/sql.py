@@ -365,15 +365,30 @@ class SqlRepositories:
                 await conn.exec_driver_sql("PRAGMA journal_mode=WAL")
         await asyncio.to_thread(upgrade_to_head, self.url)
 
+    async def pending_migrations(self) -> bool:
+        """True when the database is behind the code's latest migration."""
+        from alembic.runtime.migration import MigrationContext
+        from alembic.script import ScriptDirectory
+
+        head = ScriptDirectory.from_config(_alembic_config(self.url)).get_current_head()
+        async with self._uow.engine.connect() as conn:
+            current = await conn.run_sync(lambda c: MigrationContext.configure(c).get_current_revision())
+        return current != head
+
     async def close(self) -> None:
         await self._uow.engine.dispose()
 
 
-def upgrade_to_head(url: str) -> None:
-    from alembic import command
+def _alembic_config(url: str):
     from alembic.config import Config
 
     cfg = Config()
     cfg.set_main_option("script_location", str(MIGRATIONS_DIR))
     cfg.set_main_option("sqlalchemy.url", url)
-    command.upgrade(cfg, "head")
+    return cfg
+
+
+def upgrade_to_head(url: str) -> None:
+    from alembic import command
+
+    command.upgrade(_alembic_config(url), "head")

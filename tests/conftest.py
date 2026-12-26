@@ -27,7 +27,9 @@ async def mcp_url() -> AsyncIterator[str]:
 @pytest.fixture
 def make_app(tmp_path: Path) -> Callable[..., Hargent]:
     def factory(agents: list[Agent] | None = None, **kwargs: Any) -> Hargent:
-        settings = Settings(data_dir=tmp_path / "data", default_model="fake", _env_file=None)
+        settings = kwargs.pop("settings", None) or Settings(
+            data_dir=tmp_path / "data", default_model="fake", _env_file=None
+        )
         return Hargent(agents=agents, settings=settings, **kwargs)
 
     return factory

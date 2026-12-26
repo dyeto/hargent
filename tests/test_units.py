@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
+from hargent import Agent
 from hargent.auth.policy import DefaultPolicy
 from hargent.domain.ids import utcnow
 from hargent.domain.models import Event, InboxItem
@@ -104,3 +107,35 @@ def test_approval_rules_default_and_explicit():
     assert set(rules.interrupt_on(catalog)) == {"write_file", "create_invoice", "s__read"}
     label = policy.interrupt_on([mcp("write", ["@write"])])["s__write"]["description"]
     assert label == "s: write"
+
+
+def started(h):
+    """The app's startup and shutdown, without serving."""
+    return h.app.router.lifespan_context(h.app)
+
+
+async def test_startup_fails_on_a_model_it_cannot_build(make_app):
+    h = make_app([Agent(name="assistant", model="nosuchprovider:some-model")])
+    with pytest.raises(RuntimeError, match="Agent 'assistant' cannot use model 'nosuchprovider:some-model'"):
+        async with started(h):
+            pass
+
+
+async def test_startup_without_auto_migrate_needs_an_upgraded_database(make_app, tmp_path):
+    from hargent.commands import db_upgrade
+    from hargent.config.settings import Settings
+
+    settings = Settings(data_dir=tmp_path / "fresh", auto_migrate=False, _env_file=None)
+    with pytest.raises(RuntimeError, match="hargent db upgrade"):
+        async with started(make_app(settings=settings)):
+            pass
+    await db_upgrade(settings)
+    async with started(make_app(settings=settings)):
+        pass
+
+
+async def test_generated_secret_key_is_reported(make_app, caplog):
+    with caplog.at_level("WARNING", logger="hargent"):
+        async with started(make_app()):
+            pass
+    assert "HARGENT_SECRET_KEY is not set" in caplog.text

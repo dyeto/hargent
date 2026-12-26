@@ -165,7 +165,7 @@ class Hargent:
 
         @asynccontextmanager
         async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-            await svc.repos.migrate()
+            await _startup_checks(svc)
             await svc.checkpoints.open()
             await _recover_interrupted_runs(svc)
             await svc.auth.prepare_setup()
@@ -214,6 +214,30 @@ def _check_servers(agents: list[Agent], servers: list[McpServer]) -> list[McpSer
                     f"Hargent(mcp_servers=[...]) or hargent.yaml; declared: {names}"
                 )
     return servers
+
+
+async def _startup_checks(svc: Services) -> None:
+    """Database schema, secret key and the models agents use; fails before serving anything."""
+    s = svc.settings
+    if s.auto_migrate:
+        await svc.repos.migrate()
+    elif await svc.repos.pending_migrations():
+        raise RuntimeError(
+            "The database has pending migrations: run `hargent db upgrade` (HARGENT_AUTO_MIGRATE=false)"
+        )
+    if not s.secret_key:
+        log.warning(
+            "HARGENT_SECRET_KEY is not set: using the key generated in %s. Set HARGENT_SECRET_KEY "
+            "(or use a secret manager) so sessions survive losing the data directory.",
+            s.data_dir / "secret.key",
+        )
+    for agent in svc.agents.agents.values():
+        ref = agent.spec.model or s.default_model
+        try:
+            await svc.models.chat_model(ref)
+        except Exception as exc:
+            raise RuntimeError(f"Agent '{agent.name}' cannot use model '{ref}': {exc}") from exc
+    log.info("Hargent ready: agents %s", list(svc.agents.agents))
 
 
 async def _recover_interrupted_runs(svc: Services) -> None:
