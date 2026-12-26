@@ -2,7 +2,8 @@ import type { ModelChoice } from "@hargent/react";
 import { Check, ChevronDown } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
-export type PickerOption = { value: string; label: string; description?: string };
+/** `tag`: a short badge next to the label in the menu, e.g. "Default". */
+export type PickerOption = { value: string; label: string; description?: string; tag?: string };
 
 /** A compact dropdown for the composer: the current choice, and a menu that opens above it. */
 export function Picker(props: {
@@ -59,7 +60,12 @@ export function Picker(props: {
               }}
             >
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-sm">{o.label}</span>
+                <span className="flex items-center gap-2 text-sm">
+                  <span className="truncate">{o.label}</span>
+                  {o.tag && (
+                    <span className="shrink-0 rounded bg-zinc-100 px-1.5 py-0.5 text-xs text-zinc-500">{o.tag}</span>
+                  )}
+                </span>
                 {o.description && <span className="mt-0.5 line-clamp-2 block text-xs text-zinc-500">{o.description}</span>}
               </span>
               {o.value === props.value && <Check className="mt-0.5 size-4 shrink-0" />}
@@ -75,5 +81,6 @@ export function modelOptions(defaultModel: ModelChoice, allowed: ModelChoice[]):
   return [defaultModel, ...allowed.filter((m) => m.ref !== defaultModel.ref)].map((m) => ({
     value: m.ref,
     label: m.title,
+    tag: m.ref === defaultModel.ref ? "Default" : undefined,
   }));
 }
