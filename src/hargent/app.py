@@ -20,6 +20,7 @@ from hargent.auth.local import LocalLogin
 from hargent.auth.policy import DefaultPolicy
 from hargent.auth.service import AuthService
 from hargent.auth.sessions import SessionManager
+from hargent.config.loader import HargentConfig, load_config
 from hargent.config.settings import Settings
 from hargent.domain.agent import Agent
 from hargent.domain.ids import utcnow
@@ -72,13 +73,16 @@ class Services:
 class Hargent:
     """Builds a ready-to-run agent harness.
 
-    Every layer has a default; pass an implementation to replace it. Values passed in code
-    override environment settings.
+    Every layer has a default; pass an implementation to replace it. `config` (or
+    `HARGENT_CONFIG`) names a `hargent.yaml`. Precedence for one setting: code > environment
+    variables > `hargent.yaml` > defaults. Named resources (agents, MCP servers, model providers)
+    from code and `hargent.yaml` are merged; a name defined in both fails at startup.
     """
 
     def __init__(
         self,
         *,
+        config: str | Path | None = None,
         agents: list[Agent] | None = None,
         mcp_servers: list[McpServer] | None = None,
         login: list[LoginMethod] | None = None,
@@ -92,7 +96,18 @@ class Hargent:
     ) -> None:
         self.settings = settings or Settings()
         s = self.settings
-        agents = agents if agents is not None else [Agent(name="assistant", title="Assistant")]
+        config = config if config is not None else s.config
+        file = load_config(config) if config is not None else HargentConfig()
+        if file.default_model and "default_model" not in s.model_fields_set:
+            s.default_model = file.default_model
+        agents = _merge("agent", agents or [], file.build_agents())
+        if not agents:
+            agents = [Agent(name="assistant", title="Assistant")]
+        mcp_servers = _merge("MCP server", mcp_servers or [], file.mcp_servers)
+        model_providers = _merge("model provider", model_providers or [], file.models)
+        # `login` in hargent.yaml picks providers by name; `local`, the default, is the only one so far.
+        if policy is None and file.default_approval is not None:
+            policy = DefaultPolicy(default_ask=file.default_approval)
 
         repos = repositories or SqlRepositories(s.resolved_database_url)
         bus = event_bus or InMemoryEventBus()
@@ -103,7 +118,7 @@ class Hargent:
         else:
             model_provider = DefaultModelProvider(model_providers, models)
         pool = SessionPool()
-        tool_provider = DefaultToolProvider(McpToolProvider(_check_servers(agents, mcp_servers or []), pool))
+        tool_provider = DefaultToolProvider(McpToolProvider(_check_servers(agents, mcp_servers), pool))
         policy_provider = policy or DefaultPolicy()
         deps = RuntimeDeps(
             models=model_provider,
@@ -177,6 +192,14 @@ class Hargent:
         return app
 
 
+def _merge(kind: str, from_code: list, from_file: list) -> list:
+    """Resources from code and `hargent.yaml`; one name in both fails."""
+    both = sorted({r.name for r in from_code} & {r.name for r in from_file})
+    if both:
+        raise ValueError(f"{kind} {both} defined both in code and in hargent.yaml")
+    return [*from_code, *from_file]
+
+
 def _check_servers(agents: list[Agent], servers: list[McpServer]) -> list[McpServer]:
     """Server names are unique, and agents only reference declared servers."""
     names = [s.name for s in servers]
@@ -188,7 +211,7 @@ def _check_servers(agents: list[Agent], servers: list[McpServer]) -> list[McpSer
             if ref.server not in names:
                 raise ValueError(
                     f"Agent '{agent.name}' uses MCP server '{ref.server}', which is not in "
-                    f"Hargent(mcp_servers=[...]); declared: {names}"
+                    f"Hargent(mcp_servers=[...]) or hargent.yaml; declared: {names}"
                 )
     return servers
 

@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     database_url: str | None = None
     secret_key: str | None = None
     default_model: str = "fake"
+    config: Path | None = None  # hargent.yaml to load
     log_level: str = "info"
 
     @cached_property

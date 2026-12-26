@@ -39,6 +39,27 @@ app = Hargent(
 
 `HARGENT_DEFAULT_MODEL` sets the model of agents that do not name one (default `fake`).
 
+## Configuration file
+
+`hargent.yaml` declares models, MCP servers and agents without code; secrets are referenced as
+`${NAME}` (environment or `.env`):
+
+```yaml
+models:
+  - {name: openrouter, base_url: https://openrouter.ai/api/v1, api_key: "${OPENROUTER_API_KEY}"}
+mcp_servers:
+  - {name: tickets, url: http://localhost:9000/mcp}            # transport: http (default), sse, stdio
+agents:
+  - name: assistant
+    model: openrouter:anthropic/claude-sonnet-5-6
+    instructions: Help the team.
+    tools: {mcp: [{server: tickets, approval: ["@write"]}]}
+```
+
+`hargent serve` loads `./hargent.yaml`, or the file named by `--config` or `HARGENT_CONFIG`. In code,
+`Hargent(config="hargent.yaml", ...)` merges the file with what code declares. Full example:
+[examples/yaml-only](examples/yaml-only).
+
 ## Your own app
 
 ```python

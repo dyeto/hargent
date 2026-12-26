@@ -1,0 +1,33 @@
+# Hargent without code: an OpenRouter model, the demo MCP tools and one agent.
+# Secrets are referenced by name: ${OPENROUTER_API_KEY} comes from the environment or .env.
+
+default_model: openrouter:${OPENROUTER_MODEL:-openrouter/free}
+
+models:
+  - name: openrouter
+    base_url: https://openrouter.ai/api/v1
+    api_key: ${OPENROUTER_API_KEY}
+
+mcp_servers:
+  - name: demo
+    url: ${DEMO_MCP_URL:-http://127.0.0.1:9100/mcp}
+  # Other transports:
+  # - {name: files, transport: stdio, command: npx, args: ["-y", "@modelcontextprotocol/server-filesystem", "/data"]}
+  # - {name: legacy, transport: sse, url: https://example.com/sse}
+
+agents:
+  - name: assistant
+    title: Assistant
+    description: Answers questions and manages tickets.
+    instructions: You are a helpful assistant. Use available tools to assist users.
+    starters: ["What time is it?", "Create a ticket titled VPN down"]
+    tools:
+      mcp:
+        - server: demo
+          include: ["*"]
+          approval: ["@write"]          # tools that ask before running
+    builtin_tools:
+      todos: true
+      files: [ls, read_file, glob, grep]
+
+default_approval: ["@write", "@destructive"]   # for sources without their own `approval` list

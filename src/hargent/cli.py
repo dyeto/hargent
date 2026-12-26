@@ -11,6 +11,8 @@ import sys
 
 import uvicorn
 
+log = logging.getLogger("hargent")
+
 
 def _load_app(target: str):
     module_name, _, attr = target.partition(":")
@@ -51,6 +53,7 @@ def main(argv: list[str] | None = None) -> None:
     for name, help_ in (("dev", "Run locally (SQLite, in-process executor)"), ("serve", "Run the server")):
         p = sub.add_parser(name, help=help_)
         p.add_argument("--app", help="module:attribute of a Hargent instance or FastAPI app")
+        p.add_argument("--config", help="hargent.yaml to load (default: HARGENT_CONFIG, then ./hargent.yaml)")
         p.add_argument("--host", default="127.0.0.1" if name == "dev" else "0.0.0.0")
         p.add_argument("--port", type=int, default=8000)
         if name == "dev":
@@ -72,8 +75,17 @@ def main(argv: list[str] | None = None) -> None:
             uvicorn.run(app, host="127.0.0.1", port=args.port)
         return
     demo_port = args.demo_mcp_port if getattr(args, "demo_mcp", False) else None
+    if args.config:
+        os.environ["HARGENT_CONFIG"] = args.config
+    elif not demo_port and "HARGENT_CONFIG" not in os.environ and os.path.exists("hargent.yaml"):
+        os.environ["HARGENT_CONFIG"] = "hargent.yaml"
     if args.app:
         app = _load_app(args.app)
+    elif "HARGENT_CONFIG" in os.environ and not demo_port:
+        from hargent import Hargent
+
+        log.info("Loading %s", os.environ["HARGENT_CONFIG"])
+        app = Hargent().app
     else:
         app = _default_app(f"http://127.0.0.1:{demo_port}/mcp" if demo_port else None)
     asyncio.run(_serve(app, args.host, args.port, demo_port))
