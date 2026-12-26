@@ -41,6 +41,7 @@ from hargent.mcp.pool import SessionPool
 from hargent.mcp.provider import McpToolProvider
 from hargent.runtime.models import DefaultModelProvider
 from hargent.runtime.registry import AgentRegistry
+from hargent.runtime.tools import DefaultToolProvider
 from hargent.storage.checkpoints import SqliteCheckpointStore
 from hargent.storage.sql import SqlRepositories
 
@@ -58,7 +59,7 @@ class Services:
     checkpoints: CheckpointStore
     models: ModelProvider
     mcp_pool: SessionPool
-    tools: McpToolProvider
+    tools: DefaultToolProvider
     policy: PolicyProvider
     agents: AgentRegistry
     inbox: InboxService
@@ -102,7 +103,7 @@ class Hargent:
         else:
             model_provider = DefaultModelProvider(model_providers, models)
         pool = SessionPool()
-        tool_provider = McpToolProvider(_collect_servers(agents, mcp_servers or []), pool)
+        tool_provider = DefaultToolProvider(McpToolProvider(_check_servers(agents, mcp_servers or []), pool))
         policy_provider = policy or DefaultPolicy()
         deps = RuntimeDeps(
             models=model_provider,
@@ -176,14 +177,20 @@ class Hargent:
         return app
 
 
-def _collect_servers(agents: list[Agent], servers: list[McpServer]) -> list[McpServer]:
-    by_name: dict[str, McpServer] = {}
-    for server in [*servers, *(srv for a in agents for srv in a.mcp_servers())]:
-        existing = by_name.get(server.name)
-        if existing is not None and existing.url != server.url:
-            raise ValueError(f"Two MCP servers named '{server.name}' with different URLs")
-        by_name[server.name] = server
-    return list(by_name.values())
+def _check_servers(agents: list[Agent], servers: list[McpServer]) -> list[McpServer]:
+    """Server names are unique, and agents only reference declared servers."""
+    names = [s.name for s in servers]
+    duplicates = sorted({n for n in names if names.count(n) > 1})
+    if duplicates:
+        raise ValueError(f"Duplicate MCP server names {duplicates}")
+    for agent in agents:
+        for ref in agent.spec.tools.mcp:
+            if ref.server not in names:
+                raise ValueError(
+                    f"Agent '{agent.name}' uses MCP server '{ref.server}', which is not in "
+                    f"Hargent(mcp_servers=[...]); declared: {names}"
+                )
+    return servers
 
 
 async def _recover_interrupted_runs(svc: Services) -> None:

@@ -158,7 +158,7 @@ tools:                           # what the agent connects to
     - {name: open_record, description: "Open a record in the host app", schema: {...}}
 builtin_tools:                   # what Hargent provides; each entry: true | false | [tool names]
   todos: true                    # write_todos
-  files: [ls, read_file, glob, grep]   # all: ls, read_file, write_file, edit_file, glob, grep
+  files: [ls, read_file, glob, grep]   # all: ls, read_file, write_file, edit_file, delete, glob, grep
 skills: [{name: release-notes, always_apply: false}]
 subagents: [{name: researcher, description: "...", instructions: "...", tools: {...}, builtin_tools: {...}}]
 sandbox: {enabled: true, environment: default}
@@ -183,9 +183,10 @@ Agent(
 - `mcp_tools`, `native_tools`, `client_tools` mirror the spec keys `mcp`, `native`, `client`. Any other item in `tools` fails at startup.
 - `code_tools(tools, approval=None)` returns a `CodeTools` declaration. It takes plain functions and LangChain tools (`@tool`, `BaseTool`, toolkits). For a function, the name comes from the function, the description and argument descriptions from a Google-style docstring (`Args:`) or `Annotated[...]` hints, the schema from type hints; a malformed docstring fails at startup. A tool can take `runtime: ToolRuntime[RunContext]` (hidden from the model) to read the user and thread. Code tools need no approval unless listed in `approval`.
 - Code tools exist only in code: they belong to the agent (or subagent) that lists them and are not part of the serializable spec. Agents from yaml or the admin console reach custom code through an MCP server.
-- `builtin_tools`: an omitted entry takes its default — `todos` and `files` on; built-ins added in later Hargent versions off, so an upgrade never gives agents new tools silently. `true` includes tools added later to that entry; a list stays as written. Today the built-ins come from deepagents.
+- `builtin_tools`: an omitted entry takes its default — `todos` and `files` on; built-ins added in later Hargent versions off, so an upgrade never gives agents new tools silently. `true` includes tools added later to that entry; a list stays as written. Today `files` comes from deepagents and `todos` from LangChain's todo middleware.
 - The `task` tool exists when `subagents` is not empty. Subagents take the same `tools` and `builtin_tools` keys; in code, the same helpers.
-- Startup checks: skills and large-result offloading need `read_file` and `ls`; two tools with the same name (code, MCP `<server>__<tool>`, built-in, native, client) fail.
+- Startup checks: `files` always includes `read_file` (large tool results are stored as files and read back; skills are read the same way); two tools with the same name (code, MCP `<server>__<tool>`, built-in, native, client) fail.
+- Tools the agent framework adds for features not enabled (the `task` tool without subagents, `execute` without a sandbox) are hidden by `ToolFilterMiddleware`.
 
 ### 5.3 Tools, skills, plugins
 

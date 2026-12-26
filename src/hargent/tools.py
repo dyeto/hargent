@@ -1,44 +1,64 @@
-"""Tool references for agents declared in code."""
+"""Tool sources for agents declared in code: each helper returns one item of `Agent.tools`."""
 
 from __future__ import annotations
 
-import re
-from dataclasses import dataclass
-from urllib.parse import urlparse
+from collections.abc import Callable, Sequence
+from typing import Any
 
-from hargent.domain.agent import McpToolsRef
-from hargent.domain.mcp import McpServer
+from langchain_core.tools import BaseTool, tool
 
+from hargent.domain.agent import CodeTools, McpTools, McpToolsRef
 
-@dataclass(frozen=True)
-class McpReference:
-    server: McpServer
-    ref: McpToolsRef
+_GLOB_CHARS = set("*?[")
 
 
-def mcp(
-    url: str,
+def mcp_tools(
+    server: str,
     *,
-    name: str | None = None,
     include: list[str] | None = None,
     exclude: list[str] | None = None,
     approval: list[str] | None = None,
-    headers: dict[str, str] | None = None,
-    timeout_s: float = 30.0,
-) -> McpReference:
-    """Use the tools of an MCP server (streamable HTTP).
+) -> McpTools:
+    """Use the tools of an MCP server declared in `Hargent(mcp_servers=[...])`, by name.
 
     `include` / `exclude` / `approval` take tool names, globs or tags (`@read_only`, `@write`,
     `@destructive`). Without `approval`, tools that are not read-only ask for approval.
     """
-    server_name = name or _name_from(url)
-    server = McpServer(name=server_name, url=url, headers=headers or {}, timeout_s=timeout_s)
-    ref = McpToolsRef(server=server_name, include=include or ["*"], exclude=exclude or [], approval=approval)
-    return McpReference(server=server, ref=ref)
+    return McpTools(
+        McpToolsRef(server=server, include=include or ["*"], exclude=exclude or [], approval=approval)
+    )
 
 
-def _name_from(url: str) -> str:
-    parsed = urlparse(url)
-    host = (parsed.hostname or "mcp").split(".")[0]
-    base = f"{host}_{parsed.port}" if parsed.port else host
-    return re.sub(r"[^a-zA-Z0-9_-]", "_", base)
+def code_tools(
+    tools: Sequence[Callable[..., Any] | BaseTool], *, approval: list[str] | None = None
+) -> CodeTools:
+    """Use Python functions and LangChain tools (`@tool`, `BaseTool`, toolkit tools).
+
+    For a function, the tool name is the function name, the description and argument
+    descriptions come from a Google-style docstring (`Args:`) or `Annotated[...]` hints, and the
+    schema from the type hints. A parameter `runtime: ToolRuntime` is injected and hidden from
+    the model; `runtime.context` is the run's `RunContext` (user, thread, locale).
+    Code tools ask for approval only when listed in `approval` (names or globs).
+    """
+    converted = tuple(_as_tool(t) for t in tools)
+    names = [t.name for t in converted]
+    for selector in approval or []:
+        if not (_GLOB_CHARS & set(selector)) and selector not in names:
+            raise ValueError(f"code_tools approval: '{selector}' is not one of {names}")
+    return CodeTools(tools=converted, approval=tuple(approval) if approval is not None else None)
+
+
+def _as_tool(item: Callable[..., Any] | BaseTool) -> BaseTool:
+    if isinstance(item, BaseTool):
+        return item
+    if not callable(item):
+        raise TypeError(f"code_tools: expected a function or a LangChain tool, got {item!r}")
+    if not (item.__doc__ or "").strip():
+        raise ValueError(
+            f"code_tools: '{getattr(item, '__name__', item)}' needs a docstring (tool description)"
+        )
+    has_args = "Args:" in (item.__doc__ or "")
+    try:
+        return tool(item, parse_docstring=has_args, error_on_invalid_docstring=has_args)
+    except ValueError as err:
+        raise ValueError(f"code_tools: '{item.__name__}': {err}") from err

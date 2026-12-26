@@ -38,6 +38,7 @@ class McpToolSchema(BaseModel):
 
     server: str
     name: str
+    title: str = ""
     description: str = ""
     input_schema: dict[str, Any] = Field(default_factory=lambda: {"type": "object", "properties": {}})
     annotations: dict[str, Any] = Field(default_factory=dict)

@@ -1,19 +1,20 @@
 """Hargent with an OpenRouter model and the Ubenia MCP server.
 
-    export OPENROUTER_API_KEY=sk-or-...
-    # start the Ubenia MCP server (default http://127.0.0.1:8787/mcp)
-    uv run hargent serve --app main:app --port 8000  # from this folder
+export OPENROUTER_API_KEY=sk-or-...
+# start the Ubenia MCP server (default http://127.0.0.1:8787/mcp)
+uv run hargent serve --app main:app --port 8000  # from this folder
 """
 
 import os
 
-from hargent import Agent, Hargent, ModelProviderConfig
-from hargent.tools import mcp
+from hargent import Agent, Hargent, McpServer, ModelProviderConfig
+from hargent.tools import mcp_tools
 
 MODEL = os.environ.get("OPENROUTER_MODEL", "openrouter/free")
 UBENIA_MCP = os.environ.get("UBENIA_MCP_URL", "http://127.0.0.1:8787/mcp")
 
 app = Hargent(
+    mcp_servers=[McpServer(name="ubenia", url=UBENIA_MCP)],
     model_providers=[
         ModelProviderConfig(
             name="openrouter",
@@ -27,7 +28,7 @@ app = Hargent(
             title="Assistant",
             model=f"openrouter:{MODEL}",
             instructions="You are a helpful assistant. Use available tools to assist users.",
-            tools=[mcp(UBENIA_MCP, name="ubenia")],
+            tools=[mcp_tools("ubenia")],
         )
     ],
 ).app

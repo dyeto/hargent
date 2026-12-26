@@ -22,11 +22,12 @@ def _load_app(target: str):
 
 
 def _default_app(demo_mcp_url: str | None):
-    from hargent import Agent, Hargent
-    from hargent.tools import mcp
+    from hargent import Agent, Hargent, McpServer
+    from hargent.tools import mcp_tools
 
-    tools = [mcp(demo_mcp_url, name="demo")] if demo_mcp_url else []
-    return Hargent(agents=[Agent(name="assistant", title="Assistant", tools=tools)]).app
+    servers = [McpServer(name="demo", url=demo_mcp_url)] if demo_mcp_url else []
+    tools = [mcp_tools("demo")] if demo_mcp_url else []
+    return Hargent(mcp_servers=servers, agents=[Agent(name="assistant", title="Assistant", tools=tools)]).app
 
 
 async def _serve(app, host: str, port: int, demo_port: int | None) -> None:

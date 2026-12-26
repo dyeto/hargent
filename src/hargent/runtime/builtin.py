@@ -2,29 +2,49 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from deepagents import create_deep_agent
+from deepagents.middleware.filesystem import FilesystemMiddleware
+from langchain.agents.middleware import TodoListMiddleware
 from langgraph.graph.state import CompiledStateGraph
 
-from hargent.domain.agent import AgentVersion
+from hargent.domain.agent import AgentSpec, AgentVersion
 from hargent.domain.context import RunContext
+from hargent.domain.tools import BUILTIN_TOOLS, UNSUPPORTED_BUILTIN
 from hargent.interfaces.agent_runtime import RuntimeDeps
-from hargent.runtime.middleware import ModelSelectMiddleware
+from hargent.runtime.middleware import ModelSelectMiddleware, ToolFilterMiddleware
 
 
 class BuiltinRuntime:
     async def build(self, agent: AgentVersion, deps: RuntimeDeps) -> CompiledStateGraph:
         spec = agent.spec
         model_ref = spec.model or deps.default_model
-        tools = await deps.tools.tools_for(spec)
-        catalog = await deps.tools.catalog_for(spec)
+        tools = await deps.tools.tools_for(spec, agent.code)
+        catalog = await deps.tools.catalog_for(spec, agent.code)
         return create_deep_agent(
             model=await deps.models.chat_model(model_ref),
             tools=tools,
             system_prompt=spec.instructions,
-            interrupt_on=deps.policy.interrupt_on(spec, catalog),
-            middleware=[ModelSelectMiddleware(deps.models, model_ref)],
+            interrupt_on=deps.policy.interrupt_on(catalog),
+            middleware=[*builtin_middleware(spec), ModelSelectMiddleware(deps.models, model_ref)],
             context_schema=RunContext,
             checkpointer=deps.checkpoints.checkpointer(),
             store=deps.checkpoints.store(),
             name=agent.agent,
         )
+
+
+def builtin_middleware(spec: AgentSpec) -> list[Any]:
+    """Built-in tools per `spec.builtin_tools`: the todo list, the file tools (the agent framework's
+    own file middleware, narrowed to the enabled tools) and a filter for everything else."""
+    builtin = spec.builtin_tools
+    enabled = set(builtin.enabled())
+    middleware: list[Any] = []
+    if builtin.enabled_in("todos"):
+        middleware.append(TodoListMiddleware())
+    if builtin.files is not True:
+        middleware.append(FilesystemMiddleware(tools=builtin.enabled_in("files")))
+    known = {name for names in BUILTIN_TOOLS.values() for name in names} | set(UNSUPPORTED_BUILTIN)
+    middleware.append(ToolFilterMiddleware(known - enabled))
+    return middleware

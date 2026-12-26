@@ -1,17 +1,16 @@
-"""Default PolicyProvider: owners and admins only, default deny; approval for write and destructive tools."""
+"""Default PolicyProvider: owners and admins only, default deny; approval for write and destructive
+tools."""
 
 from __future__ import annotations
 
+from fnmatch import fnmatchcase
 from typing import Any
 
 from langchain.agents.middleware import InterruptOnConfig
 
-from hargent.domain.agent import AgentSpec
-from hargent.domain.mcp import McpToolSchema
 from hargent.domain.models import Principal
 from hargent.domain.policy import Decision, QueryFilter, ResourceRef, ToolDecision, ToolRef
-from hargent.mcp.provider import matches
-from hargent.mcp.tools import model_tool_name
+from hargent.domain.tools import ToolInfo
 
 DEFAULT_ASK = ["@write", "@destructive"]
 DECISIONS = ["approve", "edit", "reject", "respond"]
@@ -24,6 +23,7 @@ class DefaultPolicy:
     """
 
     def __init__(self, default_ask: list[str] | None = None) -> None:
+        """`default_ask`: rules for tools whose source has no `approval` list (see `rule_matches`)."""
         self.default_ask = default_ask if default_ask is not None else DEFAULT_ASK
 
     async def check(self, p: Principal, action: str, resource: ResourceRef) -> Decision:
@@ -44,15 +44,26 @@ class DefaultPolicy:
             return ToolDecision(action="ask", reason="write tool")
         return ToolDecision(action="allow")
 
-    def interrupt_on(self, spec: AgentSpec, catalog: list[McpToolSchema]) -> dict[str, InterruptOnConfig]:
-        refs = {ref.server: ref for ref in spec.tools.mcp}
+    def interrupt_on(self, catalog: list[ToolInfo]) -> dict[str, InterruptOnConfig]:
         out: dict[str, InterruptOnConfig] = {}
         for tool in catalog:
-            selectors = refs[tool.server].approval
-            if selectors is None:
-                selectors = self.default_ask
-            if any(matches(s, tool) for s in selectors):
-                out[model_tool_name(tool.server, tool.name)] = InterruptOnConfig(
-                    allowed_decisions=list(DECISIONS), description=f"{tool.server}: {tool.name}"
-                )
+            ask = tool.approval
+            if ask is None:
+                ask = any(rule_matches(rule, tool) for rule in self.default_ask)
+            if ask:
+                label = f"{tool.server}: {tool.tool}" if tool.server else tool.name
+                out[tool.name] = InterruptOnConfig(allowed_decisions=list(DECISIONS), description=label)
         return out
+
+
+def rule_matches(rule: str, tool: ToolInfo) -> bool:
+    """`@tag`, `mcp:<server>:<tool-glob>`, `code:<tool-glob>` or `builtin:<tool-glob>`."""
+    if rule.startswith("@"):
+        return rule in tool.tags
+    source, _, rest = rule.partition(":")
+    if source != tool.source:
+        return False
+    if source == "mcp":
+        server, _, pattern = rest.partition(":")
+        return fnmatchcase(tool.server or "", server) and fnmatchcase(tool.tool, pattern or "*")
+    return fnmatchcase(tool.name, rest or "*")

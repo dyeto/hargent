@@ -43,13 +43,40 @@ app = Hargent(
 
 ```python
 # main.py
-from hargent import Agent, Hargent
-from hargent.tools import mcp
+from hargent import Agent, Hargent, McpServer
+from hargent.tools import code_tools, mcp_tools
+
+
+def get_rate(currency: str) -> float:
+    """Current exchange rate to EUR.
+
+    Args:
+        currency: ISO code, e.g. USD.
+    """
+    return 0.9
+
 
 app = Hargent(
-    agents=[Agent(name="assistant", instructions="Help the team.", tools=[mcp("http://localhost:9000/mcp")])],
+    mcp_servers=[McpServer(name="tickets", url="http://localhost:9000/mcp")],
+    agents=[
+        Agent(
+            name="assistant",
+            instructions="Help the team.",
+            tools=[mcp_tools("tickets", approval=["@write"]), code_tools([get_rate])],
+        )
+    ],
 ).app
 ```
+
+- `mcp_tools("<server>")` uses an MCP server declared in `mcp_servers`, by name; `include`, `exclude` and
+  `approval` take tool names, globs or tags (`@read_only`, `@write`, `@destructive`). Without `approval`,
+  tools not annotated read-only ask for approval.
+- `code_tools([...])` takes Python functions (name, docstring and type hints become the tool) and LangChain
+  tools. A parameter `runtime: ToolRuntime` gives access to the run context (user, thread). They ask for
+  approval only when listed in `approval=[...]`.
+- `builtin_tools` turns built-in tools on or off: `todos` (todo list) and `files` (`ls`, `read_file`,
+  `write_file`, `edit_file`, `delete`, `glob`, `grep`), each `True` (default), or a list of tool names.
+  `read_file` is always kept: large tool results are stored as files.
 
 ```bash
 uv run hargent serve --app main:app

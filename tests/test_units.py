@@ -5,10 +5,9 @@ from __future__ import annotations
 import asyncio
 
 from hargent.auth.policy import DefaultPolicy
-from hargent.domain.agent import AgentSpec, McpToolsRef, ToolsSpec
 from hargent.domain.ids import utcnow
-from hargent.domain.mcp import McpToolSchema
 from hargent.domain.models import Event, InboxItem
+from hargent.domain.tools import ToolInfo
 from hargent.events.bus import InMemoryEventBus
 from hargent.events.envelope import channel_of, parse_cursor
 from hargent.inbox.service import _resume_map
@@ -82,17 +81,26 @@ def test_resume_map_orders_actions_and_rejects_cancelled():
 
 
 def test_approval_rules_default_and_explicit():
-    tools = [
-        McpToolSchema(server="s", name="read", annotations={"readOnlyHint": True}),
-        McpToolSchema(
-            server="s", name="write", annotations={"readOnlyHint": False, "destructiveHint": False}
-        ),
-        McpToolSchema(server="s", name="unknown"),
-    ]
+    def mcp(name: str, tags: list[str], approval: bool | None = None) -> ToolInfo:
+        return ToolInfo(name=f"s__{name}", source="mcp", server="s", tags=tags, approval=approval)
+
     policy = DefaultPolicy()
-    default = AgentSpec(tools=ToolsSpec(mcp=[McpToolsRef(server="s")]))
-    assert set(policy.interrupt_on(default, tools)) == {"s__write", "s__unknown"}
-    explicit = AgentSpec(tools=ToolsSpec(mcp=[McpToolsRef(server="s", approval=["read"])]))
-    assert set(policy.interrupt_on(explicit, tools)) == {"s__read"}
-    none = AgentSpec(tools=ToolsSpec(mcp=[McpToolsRef(server="s", approval=[])]))
-    assert policy.interrupt_on(none, tools) == {}
+    catalog = [
+        mcp("read", ["@read_only"]),
+        mcp("write", ["@write"]),
+        mcp("unknown", ["@write", "@destructive"]),
+        ToolInfo(name="get_rate", source="code"),
+        ToolInfo(name="write_file", source="builtin"),
+    ]
+    assert set(policy.interrupt_on(catalog)) == {"s__write", "s__unknown"}
+    explicit = [mcp("read", ["@read_only"], True), mcp("write", ["@write"], False)]
+    assert set(policy.interrupt_on(explicit)) == {"s__read"}
+    assert policy.interrupt_on([ToolInfo(name="get_rate", source="code", approval=True)]).keys() == {
+        "get_rate"
+    }
+
+    rules = DefaultPolicy(["builtin:write_*", "code:create_*", "mcp:s:read"])
+    catalog.append(ToolInfo(name="create_invoice", source="code"))
+    assert set(rules.interrupt_on(catalog)) == {"write_file", "create_invoice", "s__read"}
+    label = policy.interrupt_on([mcp("write", ["@write"])])["s__write"]["description"]
+    assert label == "s: write"

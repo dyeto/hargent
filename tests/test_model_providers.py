@@ -7,11 +7,11 @@ from langchain_anthropic import ChatAnthropic
 from langchain_openai import ChatOpenAI
 from pydantic import ValidationError
 
-from hargent import Agent, ModelProviderConfig
+from hargent import Agent, McpServer, ModelProviderConfig
 from hargent.runtime.models import DefaultModelProvider
 from hargent.testing.models import EchoChatModel
 from hargent.testing.servers import serve
-from hargent.tools import mcp
+from hargent.tools import mcp_tools
 from tests.conftest import running
 from tests.fake_openai import build_fake_openai
 from tests.helpers import run_ended
@@ -62,7 +62,8 @@ async def test_agent_runs_through_an_openai_compatible_endpoint(make_app, mcp_ur
     fake_app, requests = build_fake_openai()
     async with serve(fake_app) as base:
         h = make_app(
-            [Agent(name="assistant", model="gateway:some/model-x", tools=[mcp(mcp_url, name="demo")])],
+            [Agent(name="assistant", model="gateway:some/model-x", tools=[mcp_tools("demo")])],
+            mcp_servers=[McpServer(name="demo", url=mcp_url)],
             model_providers=[ModelProviderConfig(name="gateway", base_url=f"{base}/v1", api_key="sk-test")],
         )
         async with running(h) as (api, _):
