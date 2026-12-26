@@ -50,13 +50,14 @@ type Part = Exclude<ThreadMessageLike["content"], string>[number];
 export function toThreadMessages(state: ThreadState): ThreadMessageLike[] {
   const out: ThreadMessageLike[] = [];
   let turn: { id: string; content: Part[]; streaming: boolean; info: TurnInfo } | null = null;
-  const close = () => {
+  /** `active`: the run is still going, so the turn is unfinished even between its model messages. */
+  const close = (active = false) => {
     if (!turn) return;
     out.push({
       id: turn.id,
       role: "assistant",
       content: turn.content,
-      status: turn.streaming ? { type: "running" } : { type: "complete", reason: "stop" },
+      status: turn.streaming || active ? { type: "running" } : { type: "complete", reason: "stop" },
       metadata: { custom: turn.info },
     });
     turn = null;
@@ -87,6 +88,6 @@ export function toThreadMessages(state: ThreadState): ThreadMessageLike[] {
       });
     }
   }
-  close();
+  close(state.running);
   return out;
 }

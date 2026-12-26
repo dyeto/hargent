@@ -57,6 +57,24 @@ describe("thread store", () => {
     expect(s.thread?.status).toBe("idle");
   });
 
+  it("keeps the last turn running until the run ends, also while a tool runs", () => {
+    let s = fromHistory(thread, [], []);
+    s = reduce(s, ev("run.started", {}));
+    s = reduce(s, ev("message.completed", {
+      message: { id: "a1", role: "assistant", content: "", tool_calls: [{ id: "c1", name: "x", args: {} }] },
+    }));
+    const status = () => toThreadMessages(s).at(-1)?.status?.type;
+    expect(status()).toBe("running");
+    s = reduce(s, ev("tool.completed", {
+      tool_call_id: "c1", message: { id: "t1", role: "tool", content: "ok", tool_call_id: "c1" },
+    }));
+    expect(status()).toBe("running");
+    s = reduce(s, ev("message.completed", { message: { id: "a2", role: "assistant", content: "Done" } }));
+    expect(status()).toBe("running");
+    s = reduce(s, ev("run.completed", {}));
+    expect(status()).toBe("complete");
+  });
+
   it("merges a model turn and truncates on regenerate", () => {
     let s = fromHistory(thread, [
       { id: "u1", role: "user", content: "hi" },
