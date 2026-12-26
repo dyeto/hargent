@@ -290,12 +290,14 @@ function AssistantMessage() {
 function MessageActions() {
   const { state, rate } = useThread();
   const last = useAuiState((s) => s.message.isLast);
+  const writing = useAuiState((s) => s.message.status?.type === "running");
   const info = useAuiState((s) => s.message.metadata?.custom as TurnInfo | undefined);
   const rating = info ? state.feedback[info.messageId] : undefined;
-  if (last && Object.keys(state.inbox).length > 0) return null; // answer the approval first
+  // Always visible, except on the answer still being written or waiting for an approval.
+  if (writing || (last && Object.keys(state.inbox).length > 0)) return null;
   const btn = "rounded-md p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-900";
   return (
-    <ActionBarPrimitive.Root hideWhenRunning autohide="not-last" className="mt-1 flex gap-0.5">
+    <ActionBarPrimitive.Root autohide="never" className="mt-1 flex gap-0.5">
       <ActionBarPrimitive.Copy className={btn} aria-label="Copy">
         <MessagePrimitive.If copied>
           <Check className="size-4" />
