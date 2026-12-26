@@ -1,4 +1,4 @@
-"""McpTool: a user-agnostic LangChain tool for one MCP tool (ARCHITECTURE 11.3)."""
+"""McpTool: a user-agnostic LangChain tool for one MCP tool."""
 
 from __future__ import annotations
 

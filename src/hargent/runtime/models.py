@@ -1,4 +1,4 @@
-"""Default ModelProvider (ARCHITECTURE 6.2).
+"""Default ModelProvider.
 
 A model reference is `<provider>:<model id>`; the provider part is everything before the first
 colon. Resolution order:
@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from langchain.chat_models import init_chat_model
 from langchain_core.language_models import BaseChatModel
+from langchain_core.outputs import ChatGenerationChunk
+from langchain_openai import ChatOpenAI
 
 from hargent.domain.context import RunContext
 from hargent.domain.errors import HargentError
@@ -52,25 +54,33 @@ class DefaultModelProvider:
             return EchoChatModel()
         provider_name, sep, model = target.partition(":")
         if sep and provider_name in self.providers:
+            provider = self.providers[provider_name]
             if not model:
                 raise HargentError(f"Model reference '{ref}' has no model id", code="invalid_model_ref")
-            return build_client(self.providers[provider_name], model)
+            keys = [m.key for m in provider.models]
+            if keys and model not in keys:
+                raise HargentError(
+                    f"Model '{model}' is not in the models of provider '{provider_name}': {keys}",
+                    code="model_not_listed",
+                )
+            return build_client(provider, model)
         return init_chat_model(target)
 
     async def list_models(self) -> list[ModelInfo]:
-        infos = [ModelInfo(ref="fake", provider="fake", name="fake")]
-        infos += [ModelInfo(ref=a, provider="alias", name=a) for a in self.aliases]
+        infos = [ModelInfo(ref="fake", provider="fake", key="fake", title="fake")]
+        infos += [ModelInfo(ref=a, provider="alias", key=a, title=a) for a in self.aliases]
         for p in self.providers.values():
-            infos += [ModelInfo(ref=f"{p.name}:{m}", provider=p.name, name=m) for m in p.models]
+            infos += [
+                ModelInfo(ref=f"{p.name}:{m.key}", provider=p.name, key=m.key, title=m.label)
+                for m in p.models
+            ]
         return infos
 
 
 def build_client(provider: ModelProviderConfig, model: str) -> BaseChatModel:
     key = provider.api_key.get_secret_value() if provider.api_key else None
     if provider.type == "openai_compatible":
-        from langchain_openai import ChatOpenAI
-
-        return ChatOpenAI(
+        return OpenAICompatibleChat(
             model=model,
             base_url=provider.base_url,
             api_key=key or NO_KEY,
@@ -87,3 +97,22 @@ def build_client(provider: ModelProviderConfig, model: str) -> BaseChatModel:
 
         return ChatGoogleGenerativeAI(model=model, google_api_key=key)
     raise ValueError(f"Unknown provider type {provider.type}")
+
+
+class OpenAICompatibleChat(ChatOpenAI):
+    """ChatOpenAI that also keeps the reasoning deltas OpenAI-compatible providers send
+    (`reasoning` on OpenRouter, `reasoning_content` on vLLM and DeepSeek)."""
+
+    def _convert_chunk_to_generation_chunk(
+        self, chunk: dict, default_chunk_class: type, base_generation_info: dict | None
+    ) -> ChatGenerationChunk | None:
+        generation = super()._convert_chunk_to_generation_chunk(
+            chunk, default_chunk_class, base_generation_info
+        )
+        choices = chunk.get("choices") or []
+        if generation is not None and choices:
+            delta = choices[0].get("delta") or {}
+            reasoning = delta.get("reasoning") or delta.get("reasoning_content")
+            if isinstance(reasoning, str) and reasoning:
+                generation.message.additional_kwargs["reasoning_content"] = reasoning
+        return generation

@@ -1,4 +1,4 @@
-"""LocalExecutor: runs in asyncio tasks of the API process (ARCHITECTURE 8.3)."""
+"""LocalExecutor: runs in asyncio tasks of the API process."""
 
 from __future__ import annotations
 

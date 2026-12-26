@@ -1,4 +1,4 @@
-"""Repositories: one repository per aggregate (ARCHITECTURE 6.2).
+"""Repositories: one repository per aggregate.
 
 Calls made inside `async with repos.transaction():` share one unit of work (commit on success,
 rollback on error). Calls made outside a transaction run in their own short transaction.
@@ -35,7 +35,15 @@ class SessionRepo(Protocol):
 
 
 class ThreadRepo(Protocol):
-    async def create(self, *, agent_id: str, agent_version: int, owner_id: str, title: str) -> Thread: ...
+    async def create(
+        self,
+        *,
+        agent_id: str,
+        agent_version: int,
+        owner_id: str,
+        title: str,
+        model_override: str | None = None,
+    ) -> Thread: ...
     async def get(self, thread_id: str, *, for_update: bool = False) -> Thread | None: ...
     async def list(self, where: QueryFilter, *, archived: bool = False, limit: int = 100) -> list[Thread]: ...
     async def update(self, thread_id: str, **fields: Any) -> None: ...
@@ -76,6 +84,18 @@ class InboxRepo(Protocol):
     async def update(self, item_id: str, **fields: Any) -> None: ...
 
 
+class FeedbackRepo(Protocol):
+    async def set(
+        self, *, thread_id: str, message_id: str, user_id: str, rating: str | None, comment: str
+    ) -> None:
+        """Store or replace the user's rating of a message; `rating=None` removes it."""
+        ...
+
+    async def for_thread(self, thread_id: str, user_id: str) -> dict[str, str]:
+        """message id → rating, for one user."""
+        ...
+
+
 class Repositories(Protocol):
     users: UserRepo
     sessions: SessionRepo
@@ -83,7 +103,9 @@ class Repositories(Protocol):
     runs: RunRepo
     events: EventRepo
     inbox: InboxRepo
+    feedback: FeedbackRepo
 
     def transaction(self) -> AbstractAsyncContextManager[None]: ...
     async def migrate(self) -> None: ...
+    async def pending_migrations(self) -> bool: ...
     async def close(self) -> None: ...

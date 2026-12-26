@@ -19,6 +19,8 @@ class Settings(BaseSettings):
     database_url: str | None = None
     secret_key: str | None = None
     default_model: str = "fake"
+    config: Path | None = None  # hargent.yaml to load
+    auto_migrate: bool = True  # false: startup fails while migrations are pending (`hargent db upgrade`)
     log_level: str = "info"
 
     @cached_property

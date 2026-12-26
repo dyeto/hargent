@@ -1,4 +1,4 @@
-"""Run lifecycle: create, resume, cancel (RunService) and execute (RunRunner) (ARCHITECTURE 8)."""
+"""Run lifecycle: create, resume, cancel (RunService) and execute (RunRunner)."""
 
 from __future__ import annotations
 
@@ -6,18 +6,21 @@ import asyncio
 import logging
 from typing import Any
 
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.types import Command
 
+from hargent.domain.agent import Agent
 from hargent.domain.context import RunContext
-from hargent.domain.errors import Conflict, Forbidden, NotFound
+from hargent.domain.errors import Conflict, Forbidden, HargentError, NotFound
 from hargent.domain.ids import new_id, utcnow
 from hargent.domain.models import Principal, Run, Thread
 from hargent.domain.policy import ResourceRef
 from hargent.events.langgraph import STREAM_MODES, LangGraphTranslator
 from hargent.events.log import EventLog
+from hargent.events.messages import text_of
 from hargent.inbox.service import Answer, InboxService
 from hargent.interfaces.executor import Executor, RunJob
+from hargent.interfaces.model_provider import ModelProvider
 from hargent.interfaces.policy_provider import PolicyProvider
 from hargent.interfaces.repositories import ActiveRunExists, Repositories
 from hargent.runtime.registry import AgentRegistry
@@ -27,6 +30,12 @@ log = logging.getLogger(__name__)
 DEFAULT_TITLE = "New conversation"
 TITLE_LENGTH = 60
 RECURSION_LIMIT = 200
+TITLE_INPUT_CHARS = 1000
+TITLE_TIMEOUT_S = 30
+TITLE_PROMPT = (
+    "Write a short title (at most 6 words) for a conversation that starts with the user's message below, "
+    "in the language of that message. Reply with the title only, without quotes."
+)
 
 
 class RunService:
@@ -38,8 +47,11 @@ class RunService:
         agents: AgentRegistry,
         policy: PolicyProvider,
         default_model: str,
+        models: ModelProvider | None = None,
     ) -> None:
         self.repos = repos
+        self.models = models
+        self._background: set[asyncio.Task[None]] = set()
         self.events = events
         self.inbox = inbox
         self.agents = agents
@@ -69,7 +81,9 @@ class RunService:
 
     # --- threads ---------------------------------------------------------------------------
 
-    async def create_thread(self, principal: Principal, agent_name: str, title: str | None = None) -> Thread:
+    async def create_thread(
+        self, principal: Principal, agent_name: str, title: str | None = None, model: str | None = None
+    ) -> Thread:
         agent = self.agents.get(agent_name)
         decision = await self.policy.check(principal, "use", ResourceRef(type="agent", id=agent.name))
         if not decision.allowed:
@@ -79,7 +93,28 @@ class RunService:
             agent_version=agent.version,
             owner_id=principal.id,
             title=title or DEFAULT_TITLE,
+            model_override=self.model_override(agent, model),
         )
+
+    def default_model_of(self, agent: Agent) -> str:
+        return agent.spec.model or self.default_model
+
+    def model_override(self, agent: Agent, model: str | None) -> str | None:
+        """What a thread stores for the model a user picked: None for the agent's default model."""
+        if model is None or model == self.default_model_of(agent):
+            return None
+        if model not in agent.spec.allowed_models:
+            raise HargentError(
+                f"Agent '{agent.name}' does not offer model '{model}'", code="model_not_allowed"
+            )
+        return model
+
+    async def set_model(self, principal: Principal, thread_id: str, model: str | None) -> None:
+        """The model of the thread's next runs (None: the agent's default)."""
+        thread = await self.thread_for(principal, thread_id, "update")
+        override = self.model_override(self.agents.get(thread.agent_id), model)
+        await self.repos.threads.update(thread.id, model_override=override)
+        await self.events.append(thread.id, "thread.updated", {"model_override": override})
 
     async def upgrade_thread(self, principal: Principal, thread_id: str) -> Thread:
         thread = await self.thread_for(principal, thread_id, "update")
@@ -104,7 +139,57 @@ class RunService:
         )
         await self.events.append(thread.id, "message.completed", {"message": message}, run_id=run.id)
         await self._submit(run)
+        if thread.title == DEFAULT_TITLE and self.models is not None:
+            task = asyncio.create_task(self._generate_title(thread.id, text, run.model or self.default_model))
+            self._background.add(task)
+            task.add_done_callback(self._background.discard)
         return run
+
+    async def regenerate(self, principal: Principal, thread_id: str) -> Run:
+        """Replace the last answer: a new run from the checkpoint holding the last user message."""
+        thread = await self.thread_for(principal, thread_id, "update")
+        if thread.status in ("busy", "interrupted"):
+            raise Conflict("Finish or cancel the current run first", code="thread_busy")
+        graph = await self.agents.graph(thread.agent_id, thread.agent_version)
+        config = {"configurable": {"thread_id": thread.id}}
+        messages = (await graph.aget_state(config)).values.get("messages", [])
+        last_user = next((m for m in reversed(messages) if m.type == "human"), None)
+        if last_user is None:
+            raise Conflict("There is no answer to regenerate", code="nothing_to_regenerate")
+        checkpoint_id: str | None = None
+        async for snapshot in graph.aget_state_history(config):  # newest first
+            values = snapshot.values.get("messages", [])
+            if values and values[-1].id == last_user.id:
+                checkpoint_id = snapshot.config["configurable"]["checkpoint_id"]  # keep the oldest
+            elif checkpoint_id is not None:
+                break
+        if checkpoint_id is None:
+            raise Conflict("There is no answer to regenerate", code="nothing_to_regenerate")
+        run = await self._create_run(
+            thread, input={"regenerate_from": checkpoint_id, "message_id": last_user.id}, regenerate=True
+        )
+        await self._submit(run)
+        return run
+
+    async def _generate_title(self, thread_id: str, text: str, model_ref: str) -> None:
+        """Title from the first user message, by the thread's model; the first line stays on failure."""
+        assert self.models is not None
+        try:
+            model = await self.models.chat_model(model_ref)
+            if not getattr(model, "generates_titles", True):
+                return
+            reply = await asyncio.wait_for(
+                model.ainvoke([SystemMessage(TITLE_PROMPT), HumanMessage(text[:TITLE_INPUT_CHARS])]),
+                TITLE_TIMEOUT_S,
+            )
+            title = _clean_title(text_of(reply.content))
+            current = await self.repos.threads.get(thread_id)
+            if not title or current is None or current.title not in (DEFAULT_TITLE, _title_from(text)):
+                return
+            await self.repos.threads.update(thread_id, title=title)
+            await self.events.append(thread_id, "thread.updated", {"title": title})
+        except Exception:
+            log.warning("Title generation failed for thread %s", thread_id, exc_info=True)
 
     async def answer_inbox(
         self, principal: Principal, thread_id: str, answers: dict[str, Answer]
@@ -148,9 +233,12 @@ class RunService:
         resume: dict[str, Any] | None = None,
         parent_run_id: str | None = None,
         from_interrupted: bool = False,
+        regenerate: bool = False,
     ) -> Run:
         agent = self.agents.get(thread.agent_id)
-        model = thread.model_override or agent.spec.model or self.default_model
+        # A model the agent no longer offers falls back to its default.
+        allowed = thread.model_override in agent.spec.allowed_models
+        model = thread.model_override if allowed else self.default_model_of(agent)
         try:
             async with self.repos.transaction():
                 locked = await self.repos.threads.get(thread.id, for_update=True)
@@ -173,9 +261,10 @@ class RunService:
                 await self.repos.threads.update(thread.id, status="busy")
         except ActiveRunExists as exc:
             raise Conflict("The thread already has an active run", code="thread_busy") from exc
-        await self.events.append(
-            thread.id, "run.created", {"run_id": run.id, "parent_run_id": parent_run_id}, run_id=run.id
-        )
+        data: dict[str, Any] = {"run_id": run.id, "parent_run_id": parent_run_id}
+        if regenerate:
+            data["regenerate"] = {"message_id": (input or {}).get("message_id")}
+        await self.events.append(thread.id, "run.created", data, run_id=run.id)
         return run
 
     async def _submit(self, run: Run) -> None:
@@ -240,10 +329,14 @@ class RunRunner:
             "recursion_limit": RECURSION_LIMIT,
             "metadata": {"run_id": run.id, "user_id": owner.id},
         }
+        run_input = run.input or {}
         if run.resume:
             graph_input: Any = Command(resume=run.resume)
+        elif "regenerate_from" in run_input:
+            graph_input = None  # replay from the checkpoint holding the last user message
+            config["configurable"]["checkpoint_id"] = run_input["regenerate_from"]
         else:
-            graph_input = {"messages": [run.input["message"]]}
+            graph_input = {"messages": [run_input["message"]]}
         async for chunk in graph.astream(
             graph_input, config, context=ctx, stream_mode=STREAM_MODES, subgraphs=True
         ):
@@ -290,12 +383,21 @@ class RunRunner:
         if not changed:
             return
         await translator.emit(event, data)
-        if status == "completed" and thread.title == DEFAULT_TITLE and run.input:
-            title = _title_from(run.input["message"]["content"])
-            await self.repos.threads.update(thread.id, title=title)
-            await self.events.append(thread.id, "thread.updated", {"title": title}, run_id=run.id)
+        message = (run.input or {}).get("message")
+        if status == "completed" and message:
+            current = await self.repos.threads.get(thread.id)
+            if current is not None and current.title == DEFAULT_TITLE:
+                title = _title_from(message["content"])
+                await self.repos.threads.update(thread.id, title=title)
+                await self.events.append(thread.id, "thread.updated", {"title": title}, run_id=run.id)
 
 
 def _title_from(text: str) -> str:
     line = " ".join(text.split())
+    return line if len(line) <= TITLE_LENGTH else line[: TITLE_LENGTH - 1].rstrip() + "…"
+
+
+def _clean_title(text: str) -> str:
+    line = next((ln for ln in text.strip().splitlines() if ln.strip()), "")
+    line = line.strip().strip("\"'*#`").strip()
     return line if len(line) <= TITLE_LENGTH else line[: TITLE_LENGTH - 1].rstrip() + "…"

@@ -1,4 +1,4 @@
-"""Persistent MCP client sessions, keyed by server version and scope (ARCHITECTURE 11.2)."""
+"""Persistent MCP client sessions, keyed by server version and scope."""
 
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 
 import httpx
 from mcp import ClientSession
+from mcp.client.sse import sse_client
+from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.client.streamable_http import streamable_http_client
 
 from hargent.domain.mcp import ConnectionScope, McpServer
@@ -72,12 +74,9 @@ class SessionPool:
 
         async def hold() -> None:
             try:
-                timeout = httpx.Timeout(server.timeout_s, read=300)
-                async with (
-                    httpx.AsyncClient(headers=server.headers, timeout=timeout, follow_redirects=True) as http,
-                    streamable_http_client(server.url, http_client=http) as (read, write, _),
-                    ClientSession(read, write) as session,
-                ):
+                async with contextlib.AsyncExitStack() as stack:
+                    read, write = await stack.enter_async_context(_streams(server))
+                    session = await stack.enter_async_context(ClientSession(read, write))
                     await session.initialize()
                     ready.set_result(session)
                     await stop.wait()
@@ -109,3 +108,29 @@ class SessionPool:
         for key, conn in list(self._conns.items()):
             if not conn.alive or now - conn.last_used > self.idle_timeout_s:
                 await self._close(key)
+
+
+@contextlib.asynccontextmanager
+async def _streams(server: McpServer):
+    """Read and write streams for the server's transport."""
+    if server.transport == "stdio":
+        params = StdioServerParameters(
+            command=server.command or "", args=server.args, env=server.env, cwd=server.cwd
+        )
+        async with stdio_client(params) as (read, write):
+            yield read, write
+    elif server.transport == "sse":
+        async with sse_client(
+            server.url or "",
+            headers=server.headers,
+            timeout=server.timeout_s,
+            sse_read_timeout=server.sse_read_timeout_s,
+        ) as (read, write):
+            yield read, write
+    else:
+        timeout = httpx.Timeout(server.timeout_s, read=server.sse_read_timeout_s)
+        async with (
+            httpx.AsyncClient(headers=server.headers, timeout=timeout, follow_redirects=True) as http,
+            streamable_http_client(server.url or "", http_client=http) as (read, write, _),
+        ):
+            yield read, write

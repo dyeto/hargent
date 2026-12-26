@@ -1,4 +1,4 @@
-"""`Hargent(...)`: wires every layer and exposes the FastAPI app (ARCHITECTURE 6, 17)."""
+"""`Hargent(...)`: wires every layer and exposes the FastAPI app."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from hargent.auth.local import LocalLogin
 from hargent.auth.policy import DefaultPolicy
 from hargent.auth.service import AuthService
 from hargent.auth.sessions import SessionManager
+from hargent.config.loader import HargentConfig, load_config
 from hargent.config.settings import Settings
 from hargent.domain.agent import Agent
 from hargent.domain.ids import utcnow
@@ -41,6 +42,7 @@ from hargent.mcp.pool import SessionPool
 from hargent.mcp.provider import McpToolProvider
 from hargent.runtime.models import DefaultModelProvider
 from hargent.runtime.registry import AgentRegistry
+from hargent.runtime.tools import DefaultToolProvider
 from hargent.storage.checkpoints import SqliteCheckpointStore
 from hargent.storage.sql import SqlRepositories
 
@@ -58,7 +60,7 @@ class Services:
     checkpoints: CheckpointStore
     models: ModelProvider
     mcp_pool: SessionPool
-    tools: McpToolProvider
+    tools: DefaultToolProvider
     policy: PolicyProvider
     agents: AgentRegistry
     inbox: InboxService
@@ -71,13 +73,16 @@ class Services:
 class Hargent:
     """Builds a ready-to-run agent harness.
 
-    Every layer has a default; pass an implementation to replace it. Values passed in code
-    override environment settings.
+    Every layer has a default; pass an implementation to replace it. `config` (or
+    `HARGENT_CONFIG`) names a `hargent.yaml`. Precedence for one setting: code > environment
+    variables > `hargent.yaml` > defaults. Named resources (agents, MCP servers, model providers)
+    from code and `hargent.yaml` are merged; a name defined in both fails at startup.
     """
 
     def __init__(
         self,
         *,
+        config: str | Path | None = None,
         agents: list[Agent] | None = None,
         mcp_servers: list[McpServer] | None = None,
         login: list[LoginMethod] | None = None,
@@ -91,7 +96,18 @@ class Hargent:
     ) -> None:
         self.settings = settings or Settings()
         s = self.settings
-        agents = agents if agents is not None else [Agent(name="assistant", title="Assistant")]
+        config = config if config is not None else s.config
+        file = load_config(config) if config is not None else HargentConfig()
+        if file.default_model and "default_model" not in s.model_fields_set:
+            s.default_model = file.default_model
+        agents = _merge("agent", agents or [], file.build_agents())
+        if not agents:
+            agents = [Agent(name="assistant", title="Assistant")]
+        mcp_servers = _merge("MCP server", mcp_servers or [], file.mcp_servers)
+        model_providers = _merge("model provider", model_providers or [], file.models)
+        # `login` in hargent.yaml picks providers by name; `local`, the default, is the only one so far.
+        if policy is None and file.default_approval is not None:
+            policy = DefaultPolicy(default_ask=file.default_approval)
 
         repos = repositories or SqlRepositories(s.resolved_database_url)
         bus = event_bus or InMemoryEventBus()
@@ -102,7 +118,7 @@ class Hargent:
         else:
             model_provider = DefaultModelProvider(model_providers, models)
         pool = SessionPool()
-        tool_provider = McpToolProvider(_collect_servers(agents, mcp_servers or []), pool)
+        tool_provider = DefaultToolProvider(McpToolProvider(_check_servers(agents, mcp_servers), pool))
         policy_provider = policy or DefaultPolicy()
         deps = RuntimeDeps(
             models=model_provider,
@@ -113,7 +129,7 @@ class Hargent:
         )
         registry = AgentRegistry(agents, deps)
         inbox = InboxService(repos, events)
-        runs = RunService(repos, events, inbox, registry, policy_provider, s.default_model)
+        runs = RunService(repos, events, inbox, registry, policy_provider, s.default_model, model_provider)
         executor = LocalExecutor(RunRunner(repos, events, inbox, registry))
         runs.executor = executor
         sessions = SessionManager(repos, s.resolved_secret_key, secure=s.secure_cookies)
@@ -149,7 +165,7 @@ class Hargent:
 
         @asynccontextmanager
         async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-            await svc.repos.migrate()
+            await _startup_checks(svc)
             await svc.checkpoints.open()
             await _recover_interrupted_runs(svc)
             await svc.auth.prepare_setup()
@@ -176,14 +192,52 @@ class Hargent:
         return app
 
 
-def _collect_servers(agents: list[Agent], servers: list[McpServer]) -> list[McpServer]:
-    by_name: dict[str, McpServer] = {}
-    for server in [*servers, *(srv for a in agents for srv in a.mcp_servers())]:
-        existing = by_name.get(server.name)
-        if existing is not None and existing.url != server.url:
-            raise ValueError(f"Two MCP servers named '{server.name}' with different URLs")
-        by_name[server.name] = server
-    return list(by_name.values())
+def _merge(kind: str, from_code: list, from_file: list) -> list:
+    """Resources from code and `hargent.yaml`; one name in both fails."""
+    both = sorted({r.name for r in from_code} & {r.name for r in from_file})
+    if both:
+        raise ValueError(f"{kind} {both} defined both in code and in hargent.yaml")
+    return [*from_code, *from_file]
+
+
+def _check_servers(agents: list[Agent], servers: list[McpServer]) -> list[McpServer]:
+    """Server names are unique, and agents only reference declared servers."""
+    names = [s.name for s in servers]
+    duplicates = sorted({n for n in names if names.count(n) > 1})
+    if duplicates:
+        raise ValueError(f"Duplicate MCP server names {duplicates}")
+    for agent in agents:
+        for ref in agent.spec.tools.mcp:
+            if ref.server not in names:
+                raise ValueError(
+                    f"Agent '{agent.name}' uses MCP server '{ref.server}', which is not in "
+                    f"Hargent(mcp_servers=[...]) or hargent.yaml; declared: {names}"
+                )
+    return servers
+
+
+async def _startup_checks(svc: Services) -> None:
+    """Database schema, secret key and the models agents use; fails before serving anything."""
+    s = svc.settings
+    if s.auto_migrate:
+        await svc.repos.migrate()
+    elif await svc.repos.pending_migrations():
+        raise RuntimeError(
+            "The database has pending migrations: run `hargent db upgrade` (HARGENT_AUTO_MIGRATE=false)"
+        )
+    if not s.secret_key:
+        log.warning(
+            "HARGENT_SECRET_KEY is not set: using the key generated in %s. Set HARGENT_SECRET_KEY "
+            "(or use a secret manager) so sessions survive losing the data directory.",
+            s.data_dir / "secret.key",
+        )
+    for agent in svc.agents.agents.values():
+        for ref in [agent.spec.model or s.default_model, *agent.spec.allowed_models]:
+            try:
+                await svc.models.chat_model(ref)
+            except Exception as exc:
+                raise RuntimeError(f"Agent '{agent.name}' cannot use model '{ref}': {exc}") from exc
+    log.info("Hargent ready: agents %s", list(svc.agents.agents))
 
 
 async def _recover_interrupted_runs(svc: Services) -> None:

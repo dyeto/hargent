@@ -1,93 +1,117 @@
-import type { AgentInfo, Thread } from "@hargent/react";
-import { LogOut, MessageSquare, Plus, Trash2 } from "lucide-react";
+import type { AgentInfo, Me, Thread } from "@hargent/react";
+import { PanelLeft, SquarePen } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { client } from "../client";
+import { useThreadRoute } from "../lib/router";
+import { Sidebar } from "./Sidebar";
 import { ThreadView } from "./ThreadView";
+
+const isNarrow = () => window.matchMedia("(max-width: 767px)").matches;
 
 export function Chat({ onSignOut }: { onSignOut: () => void }) {
   const [agents, setAgents] = useState<AgentInfo[]>([]);
   const [agent, setAgent] = useState<string>("");
   const [threads, setThreads] = useState<Thread[]>([]);
-  const [current, setCurrent] = useState<string | null>(null);
+  const [showArchived, setShowArchived] = useState(false);
+  const [current, navigate] = useThreadRoute();
+  const [me, setMe] = useState<Me | null>(null);
+  const [pending, setPending] = useState<string[]>([]);
+  const [sidebar, setSidebar] = useState(() => !isNarrow());
 
-  const reload = useCallback(async () => setThreads(await client.threads()), []);
+  const reload = useCallback(async () => setThreads(await client.threads(showArchived)), [showArchived]);
+  const reloadInbox = useCallback(async () => {
+    const items = await client.inbox();
+    setPending([...new Set(items.map((i) => i.thread_id))]);
+  }, []);
 
   useEffect(() => {
     void client.agents().then((list) => {
       setAgents(list);
       setAgent((a) => a || list[0]?.name || "");
     });
+    void client.me().then(setMe);
+    void reloadInbox();
+  }, [reloadInbox]);
+
+  useEffect(() => {
     void reload();
-    const timer = setInterval(() => void reload(), 5000);
-    return () => clearInterval(timer);
   }, [reload]);
 
   const select = (id: string | null) => {
-    setCurrent(id);
+    navigate(id);
+    if (isNarrow()) setSidebar(false);
+  };
+  const created = (id: string) => {
+    navigate(id);
     void reload();
   };
+  const changed = useCallback(
+    (thread: Thread) => {
+      setThreads((list) => list.map((t) => (t.id === thread.id ? { ...t, ...thread } : t)));
+      void reloadInbox();
+    },
+    [reloadInbox],
+  );
 
   return (
-    <div className="flex h-full">
-      <aside className="flex w-64 shrink-0 flex-col border-r border-zinc-200 bg-zinc-50">
-        <div className="flex items-center justify-between p-3">
-          <span className="font-semibold">Hargent</span>
-          <button className="rounded-lg p-1.5 hover:bg-zinc-200" title="New chat" onClick={() => select(null)}>
-            <Plus className="size-4" />
-          </button>
-        </div>
-        {agents.length > 1 && (
-          <select
-            className="mx-3 mb-2 rounded-lg border border-zinc-300 bg-white px-2 py-1 text-sm"
-            value={agent}
-            onChange={(e) => setAgent(e.target.value)}
-          >
-            {agents.map((a) => (
-              <option key={a.name} value={a.name}>
-                {a.title}
-              </option>
-            ))}
-          </select>
+    <div className="relative flex h-full">
+      {sidebar && (
+        <>
+          <div className="fixed inset-0 z-30 bg-black/20 md:hidden" onClick={() => setSidebar(false)} aria-hidden />
+          <div className="fixed inset-y-0 left-0 z-40 md:static md:z-auto">
+            <Sidebar
+              threads={threads}
+              showArchived={showArchived}
+              current={current}
+              me={me}
+              pending={pending.length}
+              onSelect={select}
+              onOpenPending={() => pending[0] && select(pending[0])}
+              onRename={async (id, title) => {
+                await client.renameThread(id, title);
+                void reload();
+              }}
+              onArchive={async (id, archived) => {
+                await client.archiveThread(id, archived);
+                if (id === current) navigate(null);
+                void reload();
+              }}
+              onDelete={async (id) => {
+                await client.deleteThread(id);
+                if (id === current) navigate(null);
+                void reload();
+                void reloadInbox();
+              }}
+              onToggleArchived={() => setShowArchived(!showArchived)}
+              onCollapse={() => setSidebar(false)}
+              onSignOut={async () => {
+                await client.logout();
+                onSignOut();
+              }}
+            />
+          </div>
+        </>
+      )}
+      <main className="relative flex min-w-0 flex-1 flex-col">
+        {!sidebar && (
+          <div className="absolute top-3 left-3 z-10 flex gap-1">
+            <button className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-100" aria-label="Open sidebar" onClick={() => setSidebar(true)}>
+              <PanelLeft className="size-5" />
+            </button>
+            <button className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-100" aria-label="New chat" onClick={() => select(null)}>
+              <SquarePen className="size-5" />
+            </button>
+          </div>
         )}
-        <nav className="flex-1 overflow-y-auto px-2">
-          {threads.map((t) => (
-            <div
-              key={t.id}
-              className={`group flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-sm ${
-                t.id === current ? "bg-zinc-200" : "hover:bg-zinc-100"
-              }`}
-              onClick={() => select(t.id)}
-            >
-              <MessageSquare className="size-3.5 shrink-0 text-zinc-400" />
-              <span className="flex-1 truncate">{t.title}</span>
-              {t.status === "interrupted" && <span className="size-2 rounded-full bg-amber-500" title="Needs approval" />}
-              <button
-                className="hidden text-zinc-400 group-hover:block hover:text-red-600"
-                title="Delete"
-                onClick={async (e) => {
-                  e.stopPropagation();
-                  await client.deleteThread(t.id);
-                  if (t.id === current) setCurrent(null);
-                  void reload();
-                }}
-              >
-                <Trash2 className="size-3.5" />
-              </button>
-            </div>
-          ))}
-        </nav>
-        <button
-          className="flex items-center gap-2 border-t border-zinc-200 p-3 text-sm text-zinc-500 hover:text-zinc-900"
-          onClick={async () => {
-            await client.logout();
-            onSignOut();
-          }}
-        >
-          <LogOut className="size-4" /> Sign out
-        </button>
-      </aside>
-      <main className="min-w-0 flex-1">
-        <ThreadView key={current ?? "new"} threadId={current} agent={agent} onCreated={select} />
+        <ThreadView
+          key={current ?? "new"}
+          threadId={current}
+          agents={agents}
+          agent={agent}
+          onAgentChange={setAgent}
+          onCreated={created}
+          onThreadChange={changed}
+        />
       </main>
     </div>
   );

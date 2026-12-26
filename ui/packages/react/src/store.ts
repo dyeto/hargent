@@ -1,4 +1,4 @@
-import type { ApiMessage, HargentEvent, InboxItem, Thread, ToolCall } from "./types";
+import type { ApiMessage, HargentEvent, InboxItem, Rating, Thread, ToolCall } from "./types";
 
 export type ToolState = {
   status: "pending" | "running" | "done" | "error";
@@ -12,6 +12,9 @@ export type UiMessage = {
   reasoning: string;
   toolCalls: ToolCall[];
   status: "streaming" | "complete";
+  /** Reasoning duration measured while streaming (absent for history). */
+  reasoningMs?: number;
+  reasoningStartedAt?: number;
 };
 
 export type ThreadState = {
@@ -24,6 +27,7 @@ export type ThreadState = {
   activeRunId: string | null;
   error: string | null;
   cursor: string | null;
+  feedback: Record<string, Rating>;
 };
 
 export const emptyState: ThreadState = {
@@ -36,6 +40,7 @@ export const emptyState: ThreadState = {
   activeRunId: null,
   error: null,
   cursor: null,
+  feedback: {},
 };
 
 function upsert(state: ThreadState, msg: UiMessage): ThreadState {
@@ -69,11 +74,20 @@ function applyApiMessage(state: ThreadState, m: ApiMessage): ThreadState {
 }
 
 /** Initial state from the history endpoint (checkpoints) and pending inbox items. */
-export function fromHistory(thread: Thread, messages: ApiMessage[], inbox: InboxItem[]): ThreadState {
-  let state: ThreadState = { ...emptyState, thread, running: thread.status === "busy" };
+export function fromHistory(
+  thread: Thread,
+  messages: ApiMessage[],
+  inbox: InboxItem[],
+  feedback: Record<string, Rating> = {},
+): ThreadState {
+  let state: ThreadState = { ...emptyState, thread, running: thread.status === "busy", feedback };
   for (const m of messages) state = applyApiMessage(state, m);
   for (const item of inbox) state = { ...state, inbox: { ...state.inbox, [item.item_id]: item } };
   return state;
+}
+
+function withStatus(state: ThreadState, status: Thread["status"]): ThreadState {
+  return state.thread ? { ...state, thread: { ...state.thread, status } } : state;
 }
 
 /** Apply one streamed event. Events already reflected in the state are harmless (upserts by id). */
@@ -82,15 +96,19 @@ export function reduce(state: ThreadState, event: HargentEvent): ThreadState {
   const cursor = event.sub ? `${event.seq}.${event.sub}` : String(event.seq);
   const s = { ...state, cursor };
   switch (event.type) {
-    case "run.created":
+    case "run.created": {
+      const base = d.regenerate ? truncateAfter(s, d.regenerate.message_id) : s;
+      return { ...withStatus(base, "busy"), running: true, activeRunId: event.run_id, error: null };
+    }
     case "run.started":
-      return { ...s, running: true, activeRunId: event.run_id, error: null };
+      return { ...withStatus(s, "busy"), running: true, activeRunId: event.run_id, error: null };
     case "run.completed":
     case "run.cancelled":
+      return { ...withStatus(s, "idle"), running: false, activeRunId: null };
     case "run.interrupted":
-      return { ...s, running: false, activeRunId: null };
+      return { ...withStatus(s, "interrupted"), running: false, activeRunId: null };
     case "run.failed":
-      return { ...s, running: false, activeRunId: null, error: String(d.error ?? "Run failed") };
+      return { ...withStatus(s, "error"), running: false, activeRunId: null, error: String(d.error ?? "Run failed") };
     case "thread.updated":
       return s.thread ? { ...s, thread: { ...s.thread, ...d } } : s;
     case "message.started": {
@@ -103,11 +121,23 @@ export function reduce(state: ThreadState, event: HargentEvent): ThreadState {
     case "reasoning.delta": {
       const msg = s.messages[d.message_id];
       if (!msg || msg.status === "complete") return s;
-      const field = event.type === "message.delta" ? "text" : "reasoning";
-      return upsert(s, { ...msg, [field]: msg[field] + d.delta });
+      if (event.type === "reasoning.delta") {
+        return upsert(s, {
+          ...msg,
+          reasoning: msg.reasoning + d.delta,
+          reasoningStartedAt: msg.reasoningStartedAt ?? Date.parse(event.ts),
+        });
+      }
+      return upsert(s, { ...endReasoning(msg, event.ts), text: msg.text + d.delta });
     }
-    case "message.completed":
-      return applyApiMessage(s, d.message as ApiMessage);
+    case "message.completed": {
+      const prev = s.messages[(d.message as ApiMessage).id];
+      const next = applyApiMessage(s, d.message as ApiMessage);
+      const done = next.messages[(d.message as ApiMessage).id];
+      if (!prev || !done) return next;
+      const timed = endReasoning(prev, event.ts);
+      return upsert(next, { ...done, reasoningMs: timed.reasoningMs });
+    }
     case "tool.started":
       return { ...s, tools: { ...s.tools, [d.tool_call_id]: { status: "running" } } };
     case "tool.completed":
@@ -123,6 +153,21 @@ export function reduce(state: ThreadState, event: HargentEvent): ThreadState {
     default:
       return s;
   }
+}
+
+function endReasoning(msg: UiMessage, ts: string): UiMessage {
+  if (msg.reasoningStartedAt === undefined || msg.reasoningMs !== undefined) return msg;
+  return { ...msg, reasoningMs: Math.max(0, Date.parse(ts) - msg.reasoningStartedAt) };
+}
+
+/** Drop everything after a user message (regenerate replaces the answer). */
+function truncateAfter(state: ThreadState, messageId: string | undefined): ThreadState {
+  const index = messageId ? state.order.indexOf(messageId) : -1;
+  if (index < 0) return state;
+  const order = state.order.slice(0, index + 1);
+  const messages: Record<string, UiMessage> = {};
+  for (const id of order) if (state.messages[id]) messages[id] = state.messages[id];
+  return { ...state, order, messages };
 }
 
 export function pendingFor(state: ThreadState, toolCallId: string): InboxItem | undefined {

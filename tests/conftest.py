@@ -8,11 +8,11 @@ from typing import Any
 import httpx
 import pytest
 
-from hargent import Agent, Hargent
+from hargent import Agent, Hargent, McpServer
 from hargent.config.settings import Settings
 from hargent.testing.mcp_server import demo_app
 from hargent.testing.servers import serve
-from hargent.tools import mcp
+from hargent.tools import mcp_tools
 from tests.helpers import Api
 
 PASSWORD = "correct-horse-battery"
@@ -27,7 +27,9 @@ async def mcp_url() -> AsyncIterator[str]:
 @pytest.fixture
 def make_app(tmp_path: Path) -> Callable[..., Hargent]:
     def factory(agents: list[Agent] | None = None, **kwargs: Any) -> Hargent:
-        settings = Settings(data_dir=tmp_path / "data", default_model="fake", _env_file=None)
+        settings = kwargs.pop("settings", None) or Settings(
+            data_dir=tmp_path / "data", default_model="fake", _env_file=None
+        )
         return Hargent(agents=agents, settings=settings, **kwargs)
 
     return factory
@@ -54,6 +56,9 @@ async def running(h: Hargent, *, setup: bool = True) -> AsyncIterator[tuple[Api,
 @pytest.fixture
 async def demo(make_app, mcp_url) -> AsyncIterator[tuple[Api, Hargent]]:
     """Signed-in admin, agent `assistant` with the demo MCP server as `demo`."""
-    h = make_app([Agent(name="assistant", tools=[mcp(mcp_url, name="demo")])])
+    h = make_app(
+        [Agent(name="assistant", tools=[mcp_tools("demo")])],
+        mcp_servers=[McpServer(name="demo", url=mcp_url)],
+    )
     async with running(h) as pair:
         yield pair

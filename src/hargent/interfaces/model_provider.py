@@ -1,4 +1,4 @@
-"""ModelProvider: model reference → chat model client (ARCHITECTURE 6.2)."""
+"""ModelProvider: model reference → chat model client."""
 
 from __future__ import annotations
 
@@ -11,9 +11,10 @@ from hargent.domain.context import RunContext
 
 
 class ModelInfo(BaseModel):
-    ref: str
+    ref: str  # `<provider>:<key>`, an alias, or `fake`
     provider: str
-    name: str
+    key: str
+    title: str
 
 
 class ModelProvider(Protocol):

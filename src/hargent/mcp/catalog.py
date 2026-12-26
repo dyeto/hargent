@@ -1,4 +1,4 @@
-"""McpToolCatalog: tool schemas per server version (ARCHITECTURE 11.3)."""
+"""McpToolCatalog: tool schemas per server version."""
 
 from __future__ import annotations
 
@@ -36,6 +36,7 @@ class McpToolCatalog:
                     McpToolSchema(
                         server=server.name,
                         name=tool.name,
+                        title=tool.title or annotations.get("title", ""),
                         description=tool.description or "",
                         input_schema=tool.inputSchema or {"type": "object", "properties": {}},
                         annotations=annotations,

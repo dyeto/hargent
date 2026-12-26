@@ -1,0 +1,139 @@
+"""`hargent.yaml`: models, MCP servers, agents, login and approval defaults, without code.
+
+String values may reference environment variables as `${NAME}` or `${NAME:-default}`; variables
+come from the process environment, then from `.env`. Unknown keys and unset variables fail at
+startup with the path of the value.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+from typing import Any
+
+import yaml
+from dotenv import dotenv_values
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from hargent.domain.agent import Agent, AgentSpec, McpTools
+from hargent.domain.mcp import McpServer
+from hargent.domain.model_provider import ModelProviderConfig
+
+_VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
+
+LOGIN_PROVIDERS = ["local"]
+
+
+class ConfigError(ValueError):
+    """`hargent.yaml` cannot be used; the message names the file and the value."""
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class LoginEntry(_Strict):
+    provider: str
+    options: dict[str, Any] = Field(default_factory=dict)
+
+
+class AgentEntry(AgentSpec):
+    """An agent in `hargent.yaml`: the AgentSpec keys plus what the chat shows."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    title: str = ""
+    description: str = ""
+    starters: list[str] = Field(default_factory=list)
+    version: int = 1
+
+    def to_agent(self) -> Agent:
+        if self.tools.native or self.tools.client:
+            raise ValueError(f"agent '{self.name}': tools.native and tools.client are not supported yet")
+        return Agent(
+            name=self.name,
+            title=self.title,
+            description=self.description,
+            starters=self.starters,
+            version=self.version,
+            model=self.model,
+            allowed_models=self.allowed_models,
+            instructions=self.instructions,
+            tools=[McpTools(ref) for ref in self.tools.mcp],
+            builtin_tools=self.builtin_tools,
+        )
+
+
+class HargentConfig(_Strict):
+    default_model: str | None = None
+    models: list[ModelProviderConfig] = Field(default_factory=list)
+    mcp_servers: list[McpServer] = Field(default_factory=list)
+    agents: list[AgentEntry] = Field(default_factory=list)
+    login: list[LoginEntry] | None = Field(default=None, min_length=1)
+    default_approval: list[str] | None = None  # rules for tools whose source has no `approval` list
+
+    def build_agents(self) -> list[Agent]:
+        return [a.to_agent() for a in self.agents]
+
+
+def load_config(path: str | Path, env_file: str | Path | None = ".env") -> HargentConfig:
+    path = Path(path)
+    try:
+        raw = yaml.safe_load(path.read_text()) or {}
+    except FileNotFoundError:
+        raise ConfigError(f"{path}: file not found") from None
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"{path}: invalid YAML: {exc}") from None
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{path}: expected a mapping at the top level")
+    env = {**_dotenv(env_file), **os.environ}
+    data = _expand(raw, env, path, "")
+    try:
+        config = HargentConfig.model_validate(data)
+        config.build_agents()
+    except ValidationError as exc:
+        raise ConfigError(f"{path}: {_describe(exc)}") from None
+    except ValueError as exc:
+        raise ConfigError(f"{path}: {exc}") from None
+    for entry in config.login or []:
+        if entry.provider not in LOGIN_PROVIDERS:
+            raise ConfigError(
+                f"{path}: unknown login provider '{entry.provider}'; available: {LOGIN_PROVIDERS}"
+            )
+    return config
+
+
+def _dotenv(env_file: str | Path | None) -> dict[str, str]:
+    if env_file is None or not Path(env_file).exists():
+        return {}
+    return {k: v for k, v in dotenv_values(env_file).items() if v is not None}
+
+
+def _expand(value: Any, env: dict[str, str], path: Path, where: str) -> Any:
+    if isinstance(value, dict):
+        return {k: _expand(v, env, path, f"{where}.{k}" if where else str(k)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_expand(v, env, path, f"{where}[{i}]") for i, v in enumerate(value)]
+    if not isinstance(value, str):
+        return value
+
+    def replace(match: re.Match[str]) -> str:
+        name, default = match.group(1), match.group(2)
+        if name in env:
+            return env[name]
+        if default is not None:
+            return default
+        raise ConfigError(f"{path}: {where} uses ${{{name}}}, which is not set")
+
+    return _VAR.sub(replace, value)
+
+
+def _describe(exc: ValidationError) -> str:
+    parts = []
+    for err in exc.errors():
+        loc = ".".join(str(p) for p in err["loc"])
+        msg = "unknown key" if err["type"] == "extra_forbidden" else err["msg"]
+        parts.append(f"{loc}: {msg}" if loc else msg)
+    return "; ".join(parts)

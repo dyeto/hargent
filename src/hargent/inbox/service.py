@@ -1,4 +1,4 @@
-"""Interrupts → inbox items → resume (ARCHITECTURE 9.2, 10).
+"""Interrupts → inbox items → resume.
 
 Interrupt shapes handled:
 - batch approval (`HumanInTheLoopMiddleware`, deepagents `interrupt_on`): `{action_requests, review_configs}`,

@@ -1,4 +1,4 @@
-"""LoginMethod: runs only at login; Hargent then issues its own session (ARCHITECTURE 13.1)."""
+"""LoginMethod: runs only at login; Hargent then issues its own session."""
 
 from __future__ import annotations
 

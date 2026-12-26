@@ -91,7 +91,7 @@ class Run(DomainModel):
 
 
 class Event(DomainModel):
-    """Envelope of every streamed event (ARCHITECTURE 9.1).
+    """Envelope of every streamed event.
 
     Durable events carry their own `seq`. Delta events (token streaming) reuse the `seq`
     of the last durable event and add a `sub` index; they are not stored in the database.

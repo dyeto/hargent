@@ -1,4 +1,4 @@
-"""AuthService: login methods → user → Hargent session; first-run setup (ARCHITECTURE 13.1, 13.2)."""
+"""AuthService: login methods → user → Hargent session; first-run setup."""
 
 from __future__ import annotations
 

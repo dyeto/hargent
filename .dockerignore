@@ -1,0 +1,15 @@
+# Never send secrets or local data to the build
+.env
+.env.*
+**/.hargent/
+night-shots/
+NIGHT_NOTES.md
+# Build outputs and caches
+.git/
+.venv/
+**/__pycache__/
+**/node_modules/
+**/dist/
+src/hargent/static/
+.pytest_cache/
+.ruff_cache/

@@ -1,4 +1,4 @@
-"""RunContext: LangGraph runtime context of one run (ARCHITECTURE 7.4)."""
+"""RunContext: LangGraph runtime context of one run."""
 
 from __future__ import annotations
 

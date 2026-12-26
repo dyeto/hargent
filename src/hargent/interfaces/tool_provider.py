@@ -1,20 +1,21 @@
-"""ToolProvider: the tools of an agent (ARCHITECTURE 6.2, 11.3)."""
+"""ToolProvider: the tools of an agent."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Protocol
 
 from langchain_core.tools import BaseTool
 
-from hargent.domain.agent import AgentSpec
-from hargent.domain.mcp import McpToolSchema
+from hargent.domain.agent import AgentSpec, CodeTools
+from hargent.domain.tools import ToolInfo
 
 
 class ToolProvider(Protocol):
-    async def tools_for(self, spec: AgentSpec) -> list[BaseTool]:
+    async def tools_for(self, spec: AgentSpec, code: Sequence[CodeTools] = ()) -> list[BaseTool]:
         """User-agnostic tools bound into the cached graph; the user is resolved at call time."""
         ...
 
-    async def catalog_for(self, spec: AgentSpec) -> list[McpToolSchema]:
-        """MCP tool schemas selected by the spec (used for approval rules)."""
+    async def catalog_for(self, spec: AgentSpec, code: Sequence[CodeTools] = ()) -> list[ToolInfo]:
+        """Every tool the model sees, from every source: approval rules and display info."""
         ...

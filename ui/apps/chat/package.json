@@ -13,10 +13,13 @@
     "@assistant-ui/react-markdown": "^0.14.31",
     "@hargent/react": "workspace:*",
     "lucide-react": "^1.96.0",
+    "prism-react-renderer": "^2.4.1",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "remark-gfm": "^4.0.1"
   },
   "devDependencies": {
+    "@tailwindcss/typography": "^0.5.20",
     "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.0",

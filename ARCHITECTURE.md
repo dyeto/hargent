@@ -128,9 +128,9 @@ All records carry `id` (UUIDv7), `tenant_id`, `created_at`, `updated_at`. Secret
 
 | Entity | Fields |
 |---|---|
-| **Agent** | `name` (slug, unique per tenant), `title`, `description`, `icon`, `kind` (`builtin` \| `graph`), `spec` (AgentSpec, versioned, `builtin` kind), `owner_id`, `enabled`. `graph` agents are registered from code at startup (`graph_agent(name, factory)`); their row stores name, title and permissions, and is read-only in the admin UI |
+| **Agent** | `name` (slug, unique per tenant), `title`, `description`, `icon`, `starters` (suggested first messages on the new-conversation screen), `kind` (`builtin` \| `graph`), `spec` (AgentSpec, versioned, `builtin` kind), `owner_id`, `enabled`. `graph` agents are registered from code at startup (`graph_agent(name, factory)`); their row stores name, title and permissions, and is read-only in the admin UI |
 | **AgentVersion** | `agent_id`, `version` (int), `spec` (frozen), `created_by` |
-| **Thread** | `agent_id`, `agent_version` (pinned), `owner_id`, `title` (generated after the first exchange, editable), `model_override` (optional), `status` (`idle` \| `busy` \| `interrupted` \| `error`), `metadata`, `last_seq`, `archived` |
+| **Thread** | `agent_id`, `agent_version` (pinned), `owner_id`, `title` (generated from the first user message by the thread's model when the run starts; first line of the message as fallback; editable), `model_override` (optional, one of the agent's `allowed_models`), `status` (`idle` \| `busy` \| `interrupted` \| `error`), `metadata`, `last_seq`, `archived` |
 | **Run** | `thread_id`, `agent_version`, `model` (resolved model ref), `status` (`pending` \| `running` \| `interrupted` \| `completed` \| `failed` \| `cancelled`), `input`, `resume` (map interrupt_id → value), `parent_run_id`, `claimed_by`, `lease_expires_at`, `attempt`, `error`, `usage` (tokens, cost), `source` (`user` \| `schedule` \| `api`), `started_at`, `ended_at` |
 | **Event** | `thread_id`, `run_id`, `seq` (per thread, monotonic), `type`, `data` (JSON), `namespace` (subgraph path), `created_at` |
 | **InboxItem** | `thread_id`, `run_id`, `interrupt_id`, `action_index`, `kind` (`tool_approval` \| `question` \| `client_tool` \| `mcp_auth` \| `custom`), `payload`, `allowed_decisions`, `status` (`pending` \| `resolved` \| `cancelled` \| `expired`), `response`, `responded_by`, `expires_at` |
@@ -144,9 +144,10 @@ Messages and graph state live in LangGraph checkpoints. The **Event** log is the
 ### 5.2 AgentSpec (for `builtin` agents)
 
 ```yaml
-model: openai:gpt-4.1            # or a ModelProvider alias
+model: openai:gpt-4.1            # default model (ref or alias); a thread may override it
+allowed_models: [openai:gpt-4.1-mini, anthropic:claude-sonnet]   # models users may pick per thread; empty = no picker
 instructions: "You are ..."
-tools:
+tools:                           # what the agent connects to
   mcp:
     - server: jira               # references McpServer by name — never secrets
       include: ["@read_only", "create_issue"]
@@ -155,13 +156,37 @@ tools:
   native: [web_search]
   client:                        # executed by the UI or host app (embed widget)
     - {name: open_record, description: "Open a record in the host app", schema: {...}}
+builtin_tools:                   # what Hargent provides; each entry: true | false | [tool names]
+  todos: true                    # write_todos
+  files: [ls, read_file, glob, grep]   # all: ls, read_file, write_file, edit_file, delete, glob, grep
 skills: [{name: release-notes, always_apply: false}]
-subagents: [{name: researcher, description: "...", instructions: "...", tools: {...}}]
+subagents: [{name: researcher, description: "...", instructions: "...", tools: {...}, builtin_tools: {...}}]
 sandbox: {enabled: true, environment: default}
 context: {compaction_trigger: 0.85, large_result_tokens: 6000}
 human_in_the_loop: {ask_user: true}
 limits: {max_steps: 200, timeout_s: 1800}
 ```
+
+Agents declared in code use the same keys; each item of `tools` comes from a helper:
+
+```python
+Agent(
+    name="billing",
+    tools=[
+        mcp_tools("crm", include=["@read_only", "create_customer"], approval=["@write"]),  # server by name (11.1)
+        code_tools([get_rate, create_invoice], approval=["create_invoice"]),
+    ],
+    builtin_tools={"files": ["ls", "read_file", "glob", "grep"]},
+)
+```
+
+- `mcp_tools`, `native_tools`, `client_tools` mirror the spec keys `mcp`, `native`, `client`. Any other item in `tools` fails at startup.
+- `code_tools(tools, approval=None)` returns a `CodeTools` declaration. It takes plain functions and LangChain tools (`@tool`, `BaseTool`, toolkits). For a function, the name comes from the function, the description and argument descriptions from a Google-style docstring (`Args:`) or `Annotated[...]` hints, the schema from type hints; a malformed docstring fails at startup. A tool can take `runtime: ToolRuntime[RunContext]` (hidden from the model) to read the user and thread. Code tools need no approval unless listed in `approval`.
+- Code tools exist only in code: they belong to the agent (or subagent) that lists them and are not part of the serializable spec. Agents from yaml or the admin console reach custom code through an MCP server.
+- `builtin_tools`: an omitted entry takes its default — `todos` and `files` on; built-ins added in later Hargent versions off, so an upgrade never gives agents new tools silently. `true` includes tools added later to that entry; a list stays as written. Today `files` comes from deepagents and `todos` from LangChain's todo middleware.
+- The `task` tool exists when `subagents` is not empty. Subagents take the same `tools` and `builtin_tools` keys; in code, the same helpers.
+- Startup checks: `files` always includes `read_file` (large tool results are stored as files and read back; skills are read the same way); two tools with the same name (code, MCP `<server>__<tool>`, built-in, native, client) fail.
+- Tools the agent framework adds for features not enabled (the `task` tool without subagents, `execute` without a sandbox) are hidden by `ToolFilterMiddleware`.
 
 ### 5.3 Tools, skills, plugins
 
@@ -174,7 +199,7 @@ limits: {max_steps: 200, timeout_s: 1800}
 | **SkillFile** | `skill_id`, `path`, `content` or `blob_key`, `mime_type`, `is_binary`, `is_executable` |
 | **SkillRevision** | `skill_id`, `version`, `body`, `files_digest`, `author_id` |
 | **Plugin** | `name`, `version`, `title`, `description`, `icon`, `mcp_servers[]`, `skills[]`, `approval_rules`, `source` (`catalog` \| `upload`), `installed_by`, `status` (`installed` \| `update_available` \| `disabled`) |
-| **ModelProviderConfig** | `name`, `type` (`openai_compatible` by default, covering OpenRouter, LiteLLM, vLLM, Ollama, ...; `anthropic` \| `google` \| `bedrock` for native APIs), `base_url`, `api_key` (secret), `headers`, `models[]` (`name`, `context_window`, `max_output`, `capabilities`). Models are referenced as `<provider name>:<model id>` (split at the first colon) |
+| **ModelProviderConfig** | `name`, `type` (`openai_compatible` by default, covering OpenRouter, LiteLLM, vLLM, Ollama, ...; `anthropic` \| `google` \| `bedrock` for native APIs), `base_url`, `api_key` (secret), `headers`, `models[]` (`key`, `title`, `context_window`, `max_output`, `capabilities`). Models are referenced as `<provider name>:<key>` (split at the first colon); when `models` is set, only its keys can be referenced, and model pickers show their `title` |
 
 ### 5.4 Identity and access
 
@@ -258,7 +283,7 @@ class PolicyProvider(Protocol):
     async def filter(self, p: Principal, resource_type: str, action: str) -> QueryFilter: ...
     async def tool_decision(self, p: Principal, tool: ToolRef, args: dict) -> ToolDecision:
         ...  # allow | ask | deny (+ reason) — used by ToolFilter (deny) and wrap_tools
-    def interrupt_on(self, spec: AgentSpec, catalog: list[McpToolSchema]) -> dict[str, InterruptOnConfig]:
+    def interrupt_on(self, catalog: list[ToolInfo]) -> dict[str, InterruptOnConfig]:
         ...  # "ask" rules (names, globs, annotation tags) → deepagents interrupt_on
 
 class Repositories(Protocol):                       # one repo per aggregate
@@ -288,9 +313,23 @@ class Executor(Protocol):
     async def start(self) -> None: ...
     async def stop(self, drain: bool = True) -> None: ...
 
+@dataclass
+class ToolInfo:                                    # one tool of an agent, from any source
+    name: str; title: str; description: str
+    source: Literal["mcp", "code", "builtin", "native", "client"]
+    server: str | None                             # MCP server name
+    tags: set[str]                                 # @read_only, @write, @destructive (MCP annotations)
+    approval: bool | None                          # from the source's `approval` list; None → policy default
+
+@dataclass
+class CodeTools:                                   # returned by code_tools(...)
+    tools: list[BaseTool]                          # plain functions converted at declaration
+    approval: list[str] | None                     # tool names or globs that ask
+
 class ToolProvider(Protocol):                       # tools are user-agnostic (11.3)
-    async def tools_for(self, spec: AgentSpec) -> list[BaseTool]: ...
-    async def catalog_for(self, spec: AgentSpec) -> list[McpToolSchema]: ...   # for approval rules
+    async def tools_for(self, spec: AgentSpec, code: Sequence[CodeTools] = ()) -> list[BaseTool]: ...
+    async def catalog_for(self, spec: AgentSpec, code: Sequence[CodeTools] = ()) -> list[ToolInfo]: ...
+    # catalog: approval rules (PolicyProvider.interrupt_on) and tool display info for the UI
 
 class McpConnectionPool(Protocol):
     async def session(self, server: McpServer, scope: ConnectionScope) -> ClientSession: ...
@@ -355,13 +394,13 @@ deepagents is used as a **graph factory**: `create_deep_agent(...)` returns a st
 
 `BuiltinRuntime.build` calls `create_deep_agent` with:
 - `model` from `ModelProvider` (the agent's default; `ModelSelectMiddleware` resolves the model per run)
-- `tools` from `ToolProvider` (MCP wrappers from 11.2 + native + client tools from the spec)
+- `tools` from `ToolProvider`: MCP wrappers (11.2), the agent's code tools, native and client tools from the spec; built-in tools are limited to the spec's `builtin_tools` by `ToolFilterMiddleware`
 - `backend` = `CompositeBackend`:
   - default → `ThreadSandboxBackend` (if sandbox enabled) or `StateBackend`
   - `/skills/` and `/memories/` → `StoreBackend` with a namespace factory `(tenant, user)`
 - `skills=["/skills/"]` (materialized by `SkillProvider`)
 - `subagents` from the spec
-- `interrupt_on` computed from approval rules (`PolicyProvider.interrupt_on(spec)`), see 10
+- `interrupt_on` computed from approval rules (`PolicyProvider.interrupt_on(catalog)`), see 10
 - `checkpointer`, `store` from `CheckpointStore`
 - `middleware` = Hargent middleware stack (7.3)
 
@@ -371,9 +410,9 @@ deepagents is used as a **graph factory**: `create_deep_agent(...)` returns a st
 
 | Middleware | Hook | Role |
 |---|---|---|
-| `ToolFilterMiddleware` | `wrap_model_call`, `wrap_tool_call` | Per-run tool allow-list (permissions, spec include/exclude); policy **deny** rules remove the tool here |
+| `ToolFilterMiddleware` | `wrap_model_call`, `wrap_tool_call` | Per-run tool allow-list (permissions, spec include/exclude); removes built-in tools not enabled in `builtin_tools`; policy **deny** rules remove the tool here |
 | `McpAuthMiddleware` | `wrap_tool_call` | `McpAuthRequired` from the pool → `interrupt()` with `kind=mcp_auth` + authorization URL; re-executes after resume |
-| `ModelSelectMiddleware` | `wrap_model_call` | Resolves the model per run (`thread.model_override` › agent default) through `ModelProvider` and calls `request.override(model=...)`; clients are cached per model ref |
+| `ModelSelectMiddleware` | `wrap_model_call` | Resolves the model per run (`thread.model_override` › agent `model` › `HARGENT_DEFAULT_MODEL`) through `ModelProvider` and calls `request.override(model=...)`; clients are cached per model ref |
 | `ClientToolMiddleware` | `wrap_tool_call` | Spec `client` tools → `interrupt()` with `kind=client_tool`; the UI executes the tool and answers through the inbox; the answer becomes the tool result |
 | `LargeResultMiddleware` | `wrap_tool_call` | Results over the limit → stored in the backend, preview (head/tail) + guidance returned |
 | `UsageMiddleware` | `wrap_model_call` | Token and cost accounting per run |
@@ -509,9 +548,12 @@ Approval interrupts come from LangChain's `HumanInTheLoopMiddleware`: **one inte
 
 ### 11.1 Sources
 
+- Code — `Hargent(mcp_servers=[McpServer(name="crm", url=...)])`; servers with secrets from env or custom auth that code agents and admin-built agents use.
 - `hargent.yaml` (`mcp_servers:`) — admin-defined, may use stdio and `${ENV}` expansion.
 - Admin console / API — stored in DB; **user-input schema**: `http`/`sse` only, URL scheme `https` (http allowed for localhost in dev), domain allow-list, no `${...}` expansion, server-managed fields stripped.
 - Plugins — install MCP servers + skills + approval rules from the catalog.
+
+All sources fill one server registry keyed by `name`. The name is required (tool names are `<server>__<tool>`) and unique across sources: a duplicate fails at startup. Agents reference servers by name only; an unknown name fails at startup (code, yaml) or on save (admin).
 
 ### 11.2 Connection scope and pool
 
@@ -544,7 +586,8 @@ Tools bound into a cached graph must not hold a session. Hargent therefore creat
 
 ### 11.5 Approval rules
 
-- Rule format: `mcp:<server>:<tool-glob>` → `allow` | `ask` | `deny`; plus tag rules from MCP tool annotations: `@read_only`, `@write`, `@destructive`.
+- Rule format: `mcp:<server>:<tool-glob>`, `code:<tool-glob>`, `builtin:<tool-glob>` → `allow` | `ask` | `deny`; plus tag rules from MCP tool annotations: `@read_only`, `@write`, `@destructive`.
+- The `approval` lists in the spec and in `code_tools` are shorthand for `ask` rules on that source.
 - Evaluation order: deny → ask → allow; default from settings (`ask` for `@write` and `@destructive`).
 - "Allow for this thread" decisions are stored on the thread and **invalidated when the server version changes**.
 
@@ -636,11 +679,12 @@ Base path `/api`. OpenAPI generated by FastAPI; TypeScript and Python clients ge
 
 | Method & path | Purpose |
 |---|---|
-| `GET /agents` | Agents visible to the user |
-| `POST /threads` | Create thread (optionally with first message → starts run) |
-| `GET /threads` · `GET/PATCH/DELETE /threads/{id}` | List (search, archived), get, rename/archive, delete |
+| `GET /agents` | Agents visible to the user, with their default `model` and `allowed_models` |
+| `POST /threads` | Create thread (optionally with first message → starts run; optional `model` from the agent's `allowed_models`) |
+| `GET /threads` · `GET/PATCH/DELETE /threads/{id}` | List (search, archived), get, rename/archive/change `model` (one of the agent's `allowed_models`; `null` → its default; other models are refused), delete |
 | `GET /threads/{id}/messages` | Message history (from checkpoints) |
 | `POST /threads/{id}/runs` | Send a message / start a run (`multitask`: reject \| enqueue; `attachments`; `client_capabilities`) |
+| `POST /threads/{id}/regenerate` | Replace the last answer: new run from the checkpoint before it (same message, optional `model_override`) |
 | `POST /threads/{id}/upgrade` | Move the thread to the agent's latest published version |
 | `GET /threads/{id}/stream` | SSE event stream (`since`, `channels`, `Last-Event-ID`) |
 | `GET /threads/{id}/runs` · `GET /runs/{id}` | Run list / detail |
@@ -735,7 +779,7 @@ executor: {provider: worker, workers: 4, jobs_per_worker: 10}
 sandbox: {provider: docker, image: hargent/sandbox:latest}
 models:
   - {name: default, type: openai_compatible, base_url: http://litellm:4000, api_key: ${LITELLM_API_KEY},
-     models: [gpt-4.1, claude-sonnet]}
+     models: [{key: gpt-4.1, title: GPT-4.1}, {key: claude-sonnet, title: Claude Sonnet}]}
 mcp_servers:
   - {name: gitlab, transport: http, url: https://gitlab.example.com/mcp, auth_type: oauth}
 observability:
@@ -754,12 +798,13 @@ Custom LangGraph agents are declared in code (`Hargent(agents=[graph_agent(...)]
 
 ```python
 # main.py — minimal
-from hargent import Hargent, Agent
-from hargent.tools import mcp
+from hargent import Hargent, Agent, McpServer
+from hargent.tools import mcp_tools
 
 app = Hargent(
+    mcp_servers=[McpServer(name="tickets", url="http://localhost:9000/mcp")],
     agents=[Agent(name="assistant", model="openai:gpt-4.1",
-                  instructions="Help the team.", tools=[mcp("http://localhost:9000/mcp")],
+                  instructions="Help the team.", tools=[mcp_tools("tickets")],
                   skills="./skills")],
 ).app
 ```
@@ -815,7 +860,7 @@ Deployment values and secrets come from environment variables at run time.
 
 **Sandbox runner**: a separate service owns the Docker socket and exposes a small authenticated API (create, exec, upload, download, destroy) to workers. Workers never mount the Docker socket. Sandboxes run with no network by default, resource limits, a read-only root filesystem and a per-thread workspace volume. The runner can use a hardened runtime (gVisor) when available.
 
-Startup checks: migrations applied (or auto-run with flag), secret key present, auth configured (or first-run setup, 13.2), providers loaded.
+Startup checks: migrations applied (auto-run unless `HARGENT_AUTO_MIGRATE=false`; then pending migrations stop startup), secret key present (warning when generated), auth configured (or first-run setup, 13.2), every agent's model can be built.
 
 ---
 

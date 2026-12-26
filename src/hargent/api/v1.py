@@ -1,8 +1,9 @@
-"""Chat API `/api/v1` (ARCHITECTURE 14.1)."""
+"""Chat API `/api/v1`."""
 
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any, Literal
 
 from fastapi import APIRouter, Header, Query, Request
@@ -17,6 +18,7 @@ from hargent.events.messages import serialize_message
 from hargent.inbox.service import Answer
 
 router = APIRouter(prefix="/api/v1")
+log = logging.getLogger(__name__)
 
 HEARTBEAT_S = 15
 
@@ -25,17 +27,24 @@ class CreateThread(BaseModel):
     agent: str
     title: str | None = None
     message: str | None = None
+    model: str | None = None  # one of the agent's `allowed_models`; None → its default model
 
 
 class UpdateThread(BaseModel):
     title: str | None = Field(default=None, max_length=300)
     archived: bool | None = None
+    model: str | None = None  # model of the next runs; null → the agent's default model
 
 
 class CreateRun(BaseModel):
     message: str = Field(min_length=1, max_length=100_000)
     multitask: Literal["reject"] = "reject"
     client_capabilities: list[str] = Field(default_factory=list)
+
+
+class SetFeedback(BaseModel):
+    rating: Literal["up", "down"] | None
+    comment: str = Field(default="", max_length=2000)
 
 
 class AnswerItem(Answer):
@@ -76,6 +85,11 @@ async def me(p: CurrentPrincipal) -> dict[str, Any]:
 @router.get("/agents")
 async def agents(request: Request, p: CurrentPrincipal) -> dict[str, Any]:
     svc = services(request)
+    titles = {m.ref: m.title for m in await svc.models.list_models()}
+
+    def choice(ref: str) -> dict[str, str]:
+        return {"ref": ref, "title": titles.get(ref, ref)}
+
     return {
         "agents": [
             {
@@ -84,10 +98,27 @@ async def agents(request: Request, p: CurrentPrincipal) -> dict[str, Any]:
                 "description": a.description,
                 "kind": a.kind,
                 "version": a.version,
+                "starters": a.starters,
+                "model": choice(svc.runs.default_model_of(a)),
+                "allowed_models": [choice(ref) for ref in a.allowed_models],
             }
             for a in svc.agents.agents.values()
         ]
     }
+
+
+@router.get("/agents/{name}/tools")
+async def agent_tools(name: str, request: Request, p: CurrentPrincipal) -> dict[str, Any]:
+    """Display info for the agent's tools (title, source, MCP server)."""
+    svc = services(request)
+    agent = svc.agents.get(name)
+    version = agent.current()
+    try:
+        catalog = await svc.tools.catalog_for(version.spec, version.code)
+    except Exception as exc:  # an unreachable MCP server must not break the chat
+        log.warning("Tool catalog for agent %s unavailable: %s", name, exc)
+        return {"tools": []}
+    return {"tools": [i.model_dump(include={"name", "title", "source", "server"}) for i in catalog]}
 
 
 # --- threads -----------------------------------------------------------------------------------
@@ -96,7 +127,7 @@ async def agents(request: Request, p: CurrentPrincipal) -> dict[str, Any]:
 @router.post("/threads", status_code=201)
 async def create_thread(body: CreateThread, request: Request, p: CurrentPrincipal) -> dict[str, Any]:
     svc = services(request)
-    thread = await svc.runs.create_thread(p, body.agent, body.title)
+    thread = await svc.runs.create_thread(p, body.agent, body.title, body.model)
     out: dict[str, Any] = {"thread": _thread(thread)}
     if body.message:
         out["run"] = _run(await svc.runs.start_run(p, thread.id, body.message))
@@ -131,7 +162,9 @@ async def get_thread(thread_id: str, request: Request, p: CurrentPrincipal) -> d
 async def update_thread(thread_id: str, body: UpdateThread, request: Request, p: CurrentPrincipal) -> dict:
     svc = services(request)
     thread = await svc.runs.thread_for(p, thread_id, "update")
-    fields = body.model_dump(exclude_none=True)
+    if "model" in body.model_fields_set:
+        await svc.runs.set_model(p, thread.id, body.model)
+    fields = body.model_dump(exclude_none=True, exclude={"model"})
     if fields:
         await svc.repos.threads.update(thread.id, **fields)
         await svc.events.append(thread.id, "thread.updated", fields)
@@ -164,7 +197,35 @@ async def messages(thread_id: str, request: Request, p: CurrentPrincipal) -> dic
     state = await graph.aget_state({"configurable": {"thread_id": thread.id}})
     values = state.values or {}
     items = [serialize_message(m) for m in values.get("messages", []) if m.type != "system"]
-    return {"messages": items, "todos": values.get("todos", []), "last_seq": thread.last_seq}
+    # The user message of a run that has not reached its first checkpoint yet: its event is
+    # older than `last_seq`, so the stream will not replay it.
+    active = await svc.repos.runs.get_active(thread.id)
+    pending = (active.input or {}).get("message") if active else None
+    if pending and all(m["id"] != pending["id"] for m in items):
+        items.append(pending)
+    return {
+        "messages": items,
+        "todos": values.get("todos", []),
+        "feedback": await svc.repos.feedback.for_thread(thread.id, p.id),
+        "last_seq": thread.last_seq,
+    }
+
+
+@router.post("/threads/{thread_id}/messages/{message_id}/feedback")
+async def set_feedback(
+    thread_id: str, message_id: str, body: SetFeedback, request: Request, p: CurrentPrincipal
+) -> dict[str, Any]:
+    svc = services(request)
+    thread = await svc.runs.thread_for(p, thread_id)
+    await svc.repos.feedback.set(
+        thread_id=thread.id, message_id=message_id, user_id=p.id, rating=body.rating, comment=body.comment
+    )
+    return {"message_id": message_id, "rating": body.rating}
+
+
+@router.post("/threads/{thread_id}/regenerate", status_code=202)
+async def regenerate(thread_id: str, request: Request, p: CurrentPrincipal) -> dict[str, Any]:
+    return {"run": _run(await services(request).runs.regenerate(p, thread_id))}
 
 
 # --- runs --------------------------------------------------------------------------------------

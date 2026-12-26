@@ -1,4 +1,4 @@
-/** Wire types of the Hargent API (ARCHITECTURE 9, 14). */
+/** Wire types of the Hargent API. */
 
 export type HargentEvent = {
   id: string;
@@ -48,6 +48,8 @@ export type Thread = {
   agent_version: number;
   title: string;
   status: "idle" | "busy" | "interrupted" | "error";
+  /** Model the user picked for this thread; null → the agent's default model. */
+  model_override: string | null;
   last_seq: number;
   archived: boolean;
   created_at: string;
@@ -56,6 +58,27 @@ export type Thread = {
 
 export type Run = { id: string; thread_id: string; status: string; parent_run_id: string | null };
 
-export type AgentInfo = { name: string; title: string; description: string; kind: string; version: number };
+export type AgentInfo = {
+  name: string;
+  title: string;
+  description: string;
+  kind: string;
+  version: number;
+  starters: string[];
+  /** Default model. */
+  model: ModelChoice;
+  /** Models users may pick per thread; empty → no model picker. */
+  allowed_models: ModelChoice[];
+};
+
+/** A model as users see it: its reference and its title. */
+export type ModelChoice = { ref: string; title: string };
+
+/** Display info of one agent tool. */
+export type ToolInfo = { name: string; title: string; source: "mcp" | "code" | "builtin"; server: string | null };
+
+export type Rating = "up" | "down";
+
+export type Me = { id: string; email: string; name: string; roles: string[] };
 
 export type Answer = { type: Decision; args?: Record<string, unknown>; message?: string; value?: unknown };

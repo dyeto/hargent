@@ -1,4 +1,4 @@
-"""`hargent` command line (ARCHITECTURE 17)."""
+"""`hargent` command line."""
 
 from __future__ import annotations
 
@@ -11,6 +11,8 @@ import sys
 
 import uvicorn
 
+log = logging.getLogger("hargent")
+
 
 def _load_app(target: str):
     module_name, _, attr = target.partition(":")
@@ -22,11 +24,31 @@ def _load_app(target: str):
 
 
 def _default_app(demo_mcp_url: str | None):
-    from hargent import Agent, Hargent
-    from hargent.tools import mcp
+    from hargent import Agent, Hargent, McpServer
+    from hargent.tools import mcp_tools
 
-    tools = [mcp(demo_mcp_url, name="demo")] if demo_mcp_url else []
-    return Hargent(agents=[Agent(name="assistant", title="Assistant", tools=tools)]).app
+    servers = [McpServer(name="demo", url=demo_mcp_url)] if demo_mcp_url else []
+    tools = [mcp_tools("demo")] if demo_mcp_url else []
+    starters = ["/tools", "/think Plan my day"]
+    if demo_mcp_url:
+        starters.append("/tool demo__get_time ; /tool demo__list_tickets")
+    agent = Agent(name="assistant", title="Assistant", tools=tools, starters=starters)
+    return Hargent(mcp_servers=servers, agents=[agent]).app
+
+
+def _admin_command(args: argparse.Namespace) -> str:
+    from pathlib import Path
+
+    from hargent import commands
+    from hargent.config.settings import Settings
+
+    if args.command == "init":
+        return "\n".join(commands.init(Path.cwd()))
+    settings = Settings()
+    if args.command == "db":
+        return asyncio.run(commands.db_upgrade(settings))
+    password = commands.read_password(args.password_stdin)
+    return asyncio.run(commands.create_user(settings, args.email, args.name, password, args.admin))
 
 
 async def _serve(app, host: str, port: int, demo_port: int | None) -> None:
@@ -46,24 +68,52 @@ def main(argv: list[str] | None = None) -> None:
     for name, help_ in (("dev", "Run locally (SQLite, in-process executor)"), ("serve", "Run the server")):
         p = sub.add_parser(name, help=help_)
         p.add_argument("--app", help="module:attribute of a Hargent instance or FastAPI app")
+        p.add_argument("--config", help="hargent.yaml to load (default: HARGENT_CONFIG, then ./hargent.yaml)")
         p.add_argument("--host", default="127.0.0.1" if name == "dev" else "0.0.0.0")
         p.add_argument("--port", type=int, default=8000)
         if name == "dev":
             p.add_argument("--demo-mcp", action="store_true", help="Start the demo MCP server and use it")
             p.add_argument("--demo-mcp-port", type=int, default=9100)
+    sub.add_parser("init", help="Write hargent.yaml and .env (with a secret key) in this folder")
+    db = sub.add_parser("db", help="Database").add_subparsers(dest="db_command", required=True)
+    db.add_parser("upgrade", help="Apply database migrations")
+    admin = sub.add_parser("admin", help="Administration").add_subparsers(dest="admin_command", required=True)
+    user = admin.add_parser("create-user", help="Create a user that signs in with a password")
+    user.add_argument("--email", required=True)
+    user.add_argument("--name", default="")
+    user.add_argument("--admin", action="store_true", help="Give the admin role")
+    user.add_argument("--password-stdin", action="store_true", help="Read the password from standard input")
     demo = sub.add_parser("demo-mcp", help="Run the demo MCP server")
+    demo.add_argument("--host", default="127.0.0.1")
     demo.add_argument("--port", type=int, default=9100)
+    demo.add_argument("--transport", choices=["http", "sse", "stdio"], default="http")
     args = parser.parse_args(argv)
 
+    if args.command in ("init", "db", "admin"):
+        print(_admin_command(args))
+        return
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     if args.command == "demo-mcp":
-        from hargent.testing.mcp_server import demo_app
+        from hargent.testing.mcp_server import build_demo_server, demo_app, demo_sse_app
 
-        uvicorn.run(demo_app(), host="127.0.0.1", port=args.port)
+        if args.transport == "stdio":
+            build_demo_server().run("stdio")
+        else:
+            app = demo_sse_app(args.host) if args.transport == "sse" else demo_app(args.host)
+            uvicorn.run(app, host=args.host, port=args.port)
         return
     demo_port = args.demo_mcp_port if getattr(args, "demo_mcp", False) else None
+    if args.config:
+        os.environ["HARGENT_CONFIG"] = args.config
+    elif not demo_port and "HARGENT_CONFIG" not in os.environ and os.path.exists("hargent.yaml"):
+        os.environ["HARGENT_CONFIG"] = "hargent.yaml"
     if args.app:
         app = _load_app(args.app)
+    elif "HARGENT_CONFIG" in os.environ and not demo_port:
+        from hargent import Hargent
+
+        log.info("Loading %s", os.environ["HARGENT_CONFIG"])
+        app = Hargent().app
     else:
         app = _default_app(f"http://127.0.0.1:{demo_port}/mcp" if demo_port else None)
     asyncio.run(_serve(app, args.host, args.port, demo_port))

@@ -122,7 +122,15 @@ class SqlSessionRepo(_Repo):
 
 
 class SqlThreadRepo(_Repo):
-    async def create(self, *, agent_id: str, agent_version: int, owner_id: str, title: str) -> d.Thread:
+    async def create(
+        self,
+        *,
+        agent_id: str,
+        agent_version: int,
+        owner_id: str,
+        title: str,
+        model_override: str | None = None,
+    ) -> d.Thread:
         async with self.uow.session() as s:
             row = t.Thread(
                 tenant_id=self.tenant_id,
@@ -130,6 +138,7 @@ class SqlThreadRepo(_Repo):
                 agent_version=agent_version,
                 owner_id=owner_id,
                 title=title,
+                model_override=model_override,
             )
             s.add(row)
             await s.flush()
@@ -309,6 +318,38 @@ class SqlInboxRepo(_Repo):
             )
 
 
+class SqlFeedbackRepo(_Repo):
+    async def set(
+        self, *, thread_id: str, message_id: str, user_id: str, rating: str | None, comment: str
+    ) -> None:
+        async with self.uow.session() as s:
+            await s.execute(
+                delete(t.Feedback).where(
+                    t.Feedback.thread_id == thread_id,
+                    t.Feedback.message_id == message_id,
+                    t.Feedback.user_id == user_id,
+                )
+            )
+            if rating is not None:
+                s.add(
+                    t.Feedback(
+                        tenant_id=self.tenant_id,
+                        thread_id=thread_id,
+                        message_id=message_id,
+                        user_id=user_id,
+                        rating=rating,
+                        comment=comment,
+                    )
+                )
+
+    async def for_thread(self, thread_id: str, user_id: str) -> dict[str, str]:
+        async with self.uow.session() as s:
+            rows = await s.scalars(
+                select(t.Feedback).where(t.Feedback.thread_id == thread_id, t.Feedback.user_id == user_id)
+            )
+            return {r.message_id: r.rating for r in rows}
+
+
 class SqlRepositories:
     """`Repositories` backed by SQLAlchemy async: SQLite (development) or PostgreSQL."""
 
@@ -321,6 +362,7 @@ class SqlRepositories:
         self.runs = SqlRunRepo(self._uow, tenant_id)
         self.events = SqlEventRepo(self._uow, tenant_id)
         self.inbox = SqlInboxRepo(self._uow, tenant_id)
+        self.feedback = SqlFeedbackRepo(self._uow, tenant_id)
 
     def transaction(self):  # -> AbstractAsyncContextManager[None]
         return self._uow.transaction()
@@ -332,15 +374,30 @@ class SqlRepositories:
                 await conn.exec_driver_sql("PRAGMA journal_mode=WAL")
         await asyncio.to_thread(upgrade_to_head, self.url)
 
+    async def pending_migrations(self) -> bool:
+        """True when the database is behind the code's latest migration."""
+        from alembic.runtime.migration import MigrationContext
+        from alembic.script import ScriptDirectory
+
+        head = ScriptDirectory.from_config(_alembic_config(self.url)).get_current_head()
+        async with self._uow.engine.connect() as conn:
+            current = await conn.run_sync(lambda c: MigrationContext.configure(c).get_current_revision())
+        return current != head
+
     async def close(self) -> None:
         await self._uow.engine.dispose()
 
 
-def upgrade_to_head(url: str) -> None:
-    from alembic import command
+def _alembic_config(url: str):
     from alembic.config import Config
 
     cfg = Config()
     cfg.set_main_option("script_location", str(MIGRATIONS_DIR))
     cfg.set_main_option("sqlalchemy.url", url)
-    command.upgrade(cfg, "head")
+    return cfg
+
+
+def upgrade_to_head(url: str) -> None:
+    from alembic import command
+
+    command.upgrade(_alembic_config(url), "head")

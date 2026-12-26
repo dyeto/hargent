@@ -76,6 +76,8 @@ def build_fake_openai() -> tuple[FastAPI, list[dict[str, Any]]]:
                 yield chunk({"tool_calls": [tool_call]})
                 yield chunk({}, "tool_calls")
             else:
+                yield chunk({"reasoning": "Thinking "})
+                yield chunk({"reasoning": "briefly."})
                 for word in content.split(" "):
                     yield chunk({"content": word + " "})
                 yield chunk({}, "stop")

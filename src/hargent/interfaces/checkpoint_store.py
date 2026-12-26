@@ -1,4 +1,4 @@
-"""CheckpointStore: LangGraph checkpointer and store (ARCHITECTURE 6.2)."""
+"""CheckpointStore: LangGraph checkpointer and store."""
 
 from __future__ import annotations
 

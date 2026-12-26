@@ -1,4 +1,4 @@
-"""McpToolProvider: AgentSpec MCP references → McpTool list (ARCHITECTURE 6.2, 11.3)."""
+"""MCP tools of an agent: references in the spec → catalog entries and `McpTool` objects."""
 
 from __future__ import annotations
 
@@ -6,29 +6,32 @@ from fnmatch import fnmatchcase
 
 from langchain_core.tools import BaseTool
 
-from hargent.domain.agent import AgentSpec, McpToolsRef
+from hargent.domain.agent import McpToolsRef
 from hargent.domain.mcp import McpServer, McpToolSchema
+from hargent.domain.tools import ToolInfo
 from hargent.interfaces.mcp_connection_pool import McpConnectionPool
 from hargent.mcp.catalog import McpToolCatalog
-from hargent.mcp.tools import McpTool
+from hargent.mcp.tools import McpTool, model_tool_name
 
 
-def matches(selector: str, tool: McpToolSchema) -> bool:
+def matches(selector: str, name: str, tags: list[str]) -> bool:
+    """A selector is a tag (`@write`) or a tool-name glob."""
     if selector.startswith("@"):
-        return selector in tool.tags
-    return fnmatchcase(tool.name, selector)
+        return selector in tags
+    return fnmatchcase(name, selector)
 
 
 def selected(ref: McpToolsRef, tools: list[McpToolSchema]) -> list[McpToolSchema]:
     return [
         t
         for t in tools
-        if any(matches(s, t) for s in ref.include) and not any(matches(s, t) for s in ref.exclude)
+        if any(matches(s, t.name, t.tags) for s in ref.include)
+        and not any(matches(s, t.name, t.tags) for s in ref.exclude)
     ]
 
 
 class McpToolProvider:
-    """`ToolProvider` for MCP servers registered with Hargent."""
+    """MCP servers registered with Hargent, by name."""
 
     def __init__(self, servers: list[McpServer], pool: McpConnectionPool) -> None:
         self.servers = {s.name: s for s in servers}
@@ -40,14 +43,28 @@ class McpToolProvider:
             raise KeyError(f"Unknown MCP server '{name}'")
         return self.servers[name]
 
-    async def catalog_for(self, spec: AgentSpec) -> list[McpToolSchema]:
-        out: list[McpToolSchema] = []
-        for ref in spec.tools.mcp:
-            out.extend(selected(ref, await self.catalog.tools(self.server(ref.server))))
+    async def schemas(self, refs: list[McpToolsRef]) -> list[tuple[McpToolsRef, McpToolSchema]]:
+        out: list[tuple[McpToolsRef, McpToolSchema]] = []
+        for ref in refs:
+            for schema in selected(ref, await self.catalog.tools(self.server(ref.server))):
+                out.append((ref, schema))
         return out
 
-    async def tools_for(self, spec: AgentSpec) -> list[BaseTool]:
-        tools: list[BaseTool] = []
-        for schema in await self.catalog_for(spec):
-            tools.append(McpTool(self.server(schema.server), schema, self.pool))
-        return tools
+    async def infos(self, refs: list[McpToolsRef]) -> list[ToolInfo]:
+        return [
+            ToolInfo(
+                name=model_tool_name(schema.server, schema.name),
+                title=schema.title,
+                description=schema.description,
+                source="mcp",
+                server=schema.server,
+                tags=schema.tags,
+                approval=None
+                if ref.approval is None
+                else any(matches(s, schema.name, schema.tags) for s in ref.approval),
+            )
+            for ref, schema in await self.schemas(refs)
+        ]
+
+    async def tools(self, refs: list[McpToolsRef]) -> list[BaseTool]:
+        return [McpTool(self.server(s.server), s, self.pool) for _, s in await self.schemas(refs)]
