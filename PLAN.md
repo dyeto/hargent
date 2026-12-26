@@ -46,9 +46,10 @@ Built so far: local login + setup (CSRF, setup token), threads and runs (one act
 - Done when: a 10-tool answer takes one line collapsed, and a browser check covers each item
 
 ## 3. Custom LangGraph agents (6.3, 7.3, 17)
-- `graph_agent(name, factory)` + `GraphRuntime`; the factory receives the RunContext
-- `hargent.runtime.middleware(spec)` and `wrap_tools(...)` so custom graphs get approvals now, and MCP auth and
-  audit when steps 6 and 10 land
+- `LangGraphAgent(name=..., graph=build)` + `LangGraphRuntime`; `build(deps)` is called once per agent version,
+  nodes get the RunContext at run time
+- `LangGraphDeps`: tools with approvals (MCP auth and audit when steps 6 and 10 land), default model, Hargent
+  middleware for `create_agent`, the run's model; questions from the graph answered in the chat
 - Example in `examples/`: a hand-written LangGraph graph with an approval and a question interrupt
 - Done when: a custom graph runs in the chat with streaming and inbox, like built-in agents
 
@@ -65,8 +66,9 @@ Built so far: local login + setup (CSRF, setup token), threads and runs (one act
 ## 5. Agent features (5.2, 7.3, 8.2, 10)
 - Middleware: LargeResult, Usage (cost per run), ClientTool + `tools.client` in AgentSpec
 - AgentSpec: subagents (+ `subagent.*` events), `limits`, `native` tools, `ask_user` questions (`question` inbox items in the UI)
-- Multitask `enqueue`, inbox expiry, per-thread model picker (`model_override` API + UI) limited to the agent's
-  `allowed_models` (AgentSpec field; empty = no picker; the API rejects other models)
+- Multitask `enqueue`, inbox expiry
+- Done: per-thread model picker (`model_override` API + UI) limited to the agent's `allowed_models` (AgentSpec
+  field; empty = no picker; the API rejects other models)
 - Chat UI: todos display (`write_todos`); send `state.files` and `state.updated` events (9.2)
 - Done when: an agent with subagents, `ask_user` and a client tool runs end to end, and a user switches the
   thread's model within `allowed_models`

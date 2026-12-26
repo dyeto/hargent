@@ -15,7 +15,7 @@ import {
   useHargentRuntime,
   useHargentThread,
 } from "@hargent/react";
-import { ArrowDown, ArrowUp, Check, Copy, RefreshCw, Square, ThumbsDown, ThumbsUp } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, Copy, MessageCircleQuestion, RefreshCw, Square, ThumbsDown, ThumbsUp } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { client } from "../client";
 import { ToolsContext } from "../lib/tools";
@@ -60,11 +60,14 @@ export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, 
     };
   }, [agentName]);
 
+  // A question from the agent is answered from the message box.
+  const question = Object.values(thread.state.inbox).find((i) => i.kind === "question");
   const runtime = useHargentRuntime(thread.state, {
     onSend: async (text) => {
       setSendError(null);
       try {
-        if (threadId) await thread.send(text);
+        if (threadId && question) await thread.answer(question.item_id, { type: "respond", value: text });
+        else if (threadId) await thread.send(text);
         else onCreated((await client.createThread(agent, text, newModel)).thread.id);
       } catch (err) {
         setSendError(err instanceof HargentApiError ? err.message : String(err));
@@ -120,6 +123,7 @@ export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, 
                 <ThreadPrimitive.Viewport className="relative flex-1 overflow-y-auto">
                   <div className="mx-auto w-full max-w-3xl px-4 py-6">
                     <ThreadPrimitive.Messages components={{ UserMessage, AssistantMessage }} />
+                    {question && <Question text={question.message ?? JSON.stringify(question.value, null, 2)} />}
                     {waiting && <Working />}
                     {thread.state.error && !thread.state.running && (
                       <div className="my-3 flex items-center justify-between gap-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
@@ -146,7 +150,9 @@ export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, 
                   )}
                   {interrupted && (
                     <div className="mb-2 flex items-center justify-between rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">
-                      <span>The agent is waiting for your decision above.</span>
+                      <span>
+                        {question ? "Type your answer below." : "The agent is waiting for your decision above."}
+                      </span>
                       <button className="underline" onClick={() => void thread.cancelInbox()}>
                         Dismiss and continue
                       </button>
@@ -154,7 +160,8 @@ export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, 
                   )}
                   {sendError && <p className="mb-2 text-xs text-red-700">{sendError}</p>}
                   <Composer
-                    disabled={interrupted}
+                    disabled={interrupted && !question}
+                    placeholder={question ? "Your answer" : undefined}
                     pickers={
                       current &&
                       agentInfo &&
@@ -227,13 +234,32 @@ function Working() {
   );
 }
 
-function Composer({ disabled, pickers }: { disabled: boolean; pickers?: ReactNode }) {
+function Question({ text }: { text: string }) {
+  return (
+    <div className="my-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+      <p className="mb-1 flex items-center gap-1.5 text-xs font-medium text-amber-800">
+        <MessageCircleQuestion className="size-3.5" /> Question
+      </p>
+      <p className="whitespace-pre-wrap">{text}</p>
+    </div>
+  );
+}
+
+function Composer({
+  disabled,
+  placeholder,
+  pickers,
+}: {
+  disabled: boolean;
+  placeholder?: string;
+  pickers?: ReactNode;
+}) {
   return (
     <ComposerPrimitive.Root className="flex flex-col rounded-3xl border border-zinc-300 bg-white p-2 shadow-sm focus-within:border-zinc-500">
       <ComposerPrimitive.Input
         autoFocus
         disabled={disabled}
-        placeholder={disabled ? "Answer the pending approval first" : "Ask anything"}
+        placeholder={placeholder ?? (disabled ? "Answer the pending approval first" : "Ask anything")}
         aria-label="Message"
         className="max-h-48 resize-none bg-transparent px-3 py-1.5 text-sm outline-none"
       />

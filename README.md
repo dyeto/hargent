@@ -133,6 +133,43 @@ Agent(
 
 With more than one agent, the message box shows an agent selector for new conversations.
 
+### Your own LangGraph graph
+
+`LangGraphAgent` runs a graph you write, with the same chat, tools, approvals and model selector. `graph`
+is called once with `LangGraphDeps`: `tools` (the agent's tools; the ones that need approval ask before
+running), `model` (the default model), `middleware` (for LangChain `create_agent`) and `chat_model(ctx)`
+(the run's model). Return a `StateGraph`, which Hargent compiles with its checkpointer, or a compiled graph:
+
+```python
+from langgraph.graph import END, START, MessagesState, StateGraph
+from langgraph.prebuilt import ToolNode, tools_condition
+from langgraph.runtime import Runtime
+
+from hargent import LangGraphAgent
+from hargent.agents import LangGraphDeps, RunContext
+
+
+def build(deps: LangGraphDeps) -> StateGraph:
+    async def model(state: MessagesState, runtime: Runtime[RunContext]) -> dict:
+        chat = await deps.chat_model(runtime.context)  # runtime.context: user, thread, model
+        return {"messages": [await chat.bind_tools(deps.tools).ainvoke(state["messages"])]}
+
+    graph = StateGraph(MessagesState, context_schema=RunContext)
+    graph.add_node("model", model)
+    graph.add_node("tools", ToolNode(deps.tools))
+    graph.add_edge(START, "model")
+    graph.add_conditional_edges("model", tools_condition, ["tools", END])
+    graph.add_edge("tools", "model")
+    return graph
+
+
+LangGraphAgent(name="tickets", graph=build, tools=[mcp_tools("tickets")])
+```
+
+With `create_agent`: `graph=lambda deps: create_agent(deps.model, deps.tools, middleware=deps.middleware)`.
+A node can ask the user a question with LangGraph's `interrupt("...")`: it shows in the chat, and the
+answer typed in the message box resumes the graph.
+
 ## Configuration file
 
 `hargent.yaml` declares the same models, MCP servers and agents without code; secrets are referenced as
@@ -167,6 +204,7 @@ in code only.
 - [mcp-docker](examples/mcp-docker): the Docker image with `hargent.yaml`, `.env` and an MCP server on
   your machine.
 - [ubenia-mcp](examples/ubenia-mcp): an agent with a Python tool, an MCP server and a model selector.
+- [langgraph-agent](examples/langgraph-agent): a hand-written LangGraph graph with a question and an approval.
 
 ## Commands
 

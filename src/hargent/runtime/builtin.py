@@ -39,6 +39,7 @@ def builtin_middleware(spec: AgentSpec) -> list[Any]:
     """Built-in tools per `spec.builtin_tools`: the todo list, the file tools (the agent framework's
     own file middleware, narrowed to the enabled tools) and a filter for everything else."""
     builtin = spec.builtin_tools
+    assert builtin is not None
     enabled = set(builtin.enabled())
     middleware: list[Any] = []
     if builtin.enabled_in("todos"):

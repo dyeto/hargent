@@ -49,6 +49,7 @@ hargent/
 ├── pyproject.toml
 ├── src/hargent/
 │   ├── app.py                 # Hargent(...) entry point → FastAPI app
+│   ├── agents.py              # Agent, LangGraphAgent, LangGraphDeps
 │   ├── config/                # env settings, hargent.yaml loader, built-in provider names
 │   ├── domain/                # Pydantic models: Agent, Thread, Run, Event, InboxItem, ...
 │   ├── interfaces/            # Protocols (one file per interface)
@@ -128,7 +129,7 @@ All records carry `id` (UUIDv7), `tenant_id`, `created_at`, `updated_at`. Secret
 
 | Entity | Fields |
 |---|---|
-| **Agent** | `name` (slug, unique per tenant), `title`, `description`, `icon`, `starters` (suggested first messages on the new-conversation screen), `kind` (`builtin` \| `graph`), `spec` (AgentSpec, versioned, `builtin` kind), `owner_id`, `enabled`. `graph` agents are registered from code at startup (`graph_agent(name, factory)`); their row stores name, title and permissions, and is read-only in the admin UI |
+| **Agent** | `name` (slug, unique per tenant), `title`, `description`, `icon`, `starters` (suggested first messages on the new-conversation screen), `kind` (`builtin` \| `langgraph`), `spec` (AgentSpec, versioned, `builtin` kind), `owner_id`, `enabled`. `langgraph` agents are registered from code at startup (`LangGraphAgent(name=..., graph=...)`); their row stores name, title and permissions, and is read-only in the admin UI |
 | **AgentVersion** | `agent_id`, `version` (int), `spec` (frozen), `created_by` |
 | **Thread** | `agent_id`, `agent_version` (pinned), `owner_id`, `title` (generated from the first user message by the thread's model when the run starts; first line of the message as fallback; editable), `model_override` (optional, one of the agent's `allowed_models`), `status` (`idle` \| `busy` \| `interrupted` \| `error`), `metadata`, `last_seq`, `archived` |
 | **Run** | `thread_id`, `agent_version`, `model` (resolved model ref), `status` (`pending` \| `running` \| `interrupted` \| `completed` \| `failed` \| `cancelled`), `input`, `resume` (map interrupt_id → value), `parent_run_id`, `claimed_by`, `lease_expires_at`, `attempt`, `error`, `usage` (tokens, cost), `source` (`user` \| `schedule` \| `api`), `started_at`, `ended_at` |
@@ -282,7 +283,7 @@ class PolicyProvider(Protocol):
     async def check(self, p: Principal, action: str, resource: ResourceRef) -> Decision: ...
     async def filter(self, p: Principal, resource_type: str, action: str) -> QueryFilter: ...
     async def tool_decision(self, p: Principal, tool: ToolRef, args: dict) -> ToolDecision:
-        ...  # allow | ask | deny (+ reason) — used by ToolFilter (deny) and wrap_tools
+        ...  # allow | ask | deny (+ reason) — used by ToolFilter (deny) and LangGraph agents' tools
     def interrupt_on(self, catalog: list[ToolInfo]) -> dict[str, InterruptOnConfig]:
         ...  # "ask" rules (names, globs, annotation tags) → deepagents interrupt_on
 
@@ -372,7 +373,7 @@ class AgentRuntime(Protocol):
     async def build(self, agent: AgentVersion, deps: RuntimeDeps) -> CompiledStateGraph: ...
 
 class BuiltinRuntime:     # AgentSpec → deepagents.create_deep_agent(...) + Hargent middleware
-class GraphRuntime:       # registered LangGraph graph or factory(ctx) → graph
+class LangGraphRuntime:   # LangGraphAgent: graph(deps) → StateGraph (compiled by Hargent) or compiled graph
 ```
 
 ---
@@ -386,7 +387,7 @@ class GraphRuntime:       # registered LangGraph graph or factory(ctx) → graph
 - **A cached graph holds nothing user-specific.** Every object bound at build time (tools, backend, model) resolves the current user, thread and connection **at call time** from the run config / `RunContext` (`get_config()`, `ToolRuntime`). This is what makes one compiled graph safe to share across users.
 - **Per-run variation without recompiling**: the graph is built with the agent's full tool superset; `ToolFilterMiddleware` narrows tools per run (principal permissions, user connection state) in `wrap_model_call`, and rejects calls to filtered tools in `wrap_tool_call`.
 - Admin changes bump `AgentVersion` / `McpServer.version` → cache key changes → next run rebuilds.
-- Custom graphs can be **factories** `(ctx: RunContext) -> graph`, rebuilt per run, receiving principal, tenant and resolved tools.
+- LangGraph agents: `graph(deps)` is called once per agent version and cached the same way; nodes read the run's principal, thread and model from the runtime context (`Runtime[RunContext]`). Hargent compiles a returned `StateGraph` with its checkpointer and store, and gives them to a compiled graph that has none (interrupts, history and regenerate need them).
 
 ### 7.2 Built-in agent (deepagents)
 
@@ -420,7 +421,9 @@ deepagents is used as a **graph factory**: `create_deep_agent(...)` returns a st
 
 Policy **ask** rules become deepagents `interrupt_on` entries, handled by LangChain's `HumanInTheLoopMiddleware`.
 
-For custom graphs: `hargent.runtime.middleware(spec)` returns the same stack plus a configured `HumanInTheLoopMiddleware` for graphs built with LangChain `create_agent`; for hand-written graphs, `hargent.runtime.wrap_tools(tools, ctx)` applies filter, approval (same interrupt shape as 10), MCP auth, audit and large-result handling at the tool level.
+For LangGraph agents, `graph(deps)` receives `LangGraphDeps` (`hargent.agents`):
+- `tools`: the agent's tools; the ones approval rules gate ask before they run, one interrupt per call (`tool_approval`, the shape of `HumanInTheLoopMiddleware` in `per_call` mode, see 10). The same tool wrapper applies MCP auth, audit and large-result handling.
+- `model`: the agent's default chat model; `middleware`: the Hargent middleware for graphs built with LangChain `create_agent` (model per run); `chat_model(ctx)`: the run's model, for hand-written nodes.
 
 ### 7.4 Context
 
@@ -529,7 +532,8 @@ Approval interrupts come from LangChain's `HumanInTheLoopMiddleware`: **one inte
    | MCP auth (`McpAuthMiddleware`) | `{kind: "mcp_auth", server, authorization_url}` | one |
    | Question to the user (`ask_user` tool) | `{kind: "question", question, options?, response_schema?}` | one |
    | Client tool | `{kind: "client_tool", tool_call_id, name, args}` | one |
-   | Custom graph | any dict with `kind` (`custom` if absent) | one |
+   | Per-call tool approval (`LangGraphDeps.tools`, `HumanInTheLoopMiddleware` `per_call`) | `{type: "tool_approval", tool_call_id, name, args, description}` | one |
+   | Question from a graph (`interrupt(value)`) | any other value; a string is the question shown | one |
 
 2. Translator detects `__interrupt__` → **InboxService** creates the inbox items (`interrupt_id` + `action_index`) → `inbox.created` events → run `interrupted`, thread `interrupted`.
 3. Client answers: `POST /api/v1/threads/{id}/inbox/{item_id}`; batch: `POST /api/v1/threads/{id}/inbox`. Responses per kind:
@@ -790,7 +794,7 @@ observability:
   capture_content: false                  # include prompts / tool args in spans (redacted by policy)
 ```
 
-Custom LangGraph agents are declared in code (`Hargent(agents=[graph_agent(...)])`, see 17).
+LangGraph agents are declared in code (`Hargent(agents=[LangGraphAgent(...)])`, see 17).
 
 ---
 
@@ -811,9 +815,8 @@ app = Hargent(
 
 ```python
 # custom layers
-from hargent import Hargent
+from hargent import Hargent, LangGraphAgent
 from hargent.interfaces import LoginMethod, ExternalIdentity
-from hargent.langgraph import graph_agent
 
 class CorpSSO(LoginMethod):
     name = "corp-sso"
@@ -821,13 +824,13 @@ class CorpSSO(LoginMethod):
     def routes(self): ...
     async def complete(self, request) -> ExternalIdentity: ...
 
-def build_claims(ctx):                     # factory receives RunContext
-    return make_claims_graph(tools=ctx.tools)
+def build_claims(deps):                    # called once per agent version: tools, models, middleware
+    return make_claims_graph(tools=deps.tools)
 
 app = Hargent(
     config="hargent.yaml",
     login=[CorpSSO()],
-    agents=[graph_agent("claims", build_claims)],
+    agents=[LangGraphAgent(name="claims", graph=build_claims)],
 ).app
 
 @app.get("/api/custom/health-report")      # custom routes live next to Hargent's
