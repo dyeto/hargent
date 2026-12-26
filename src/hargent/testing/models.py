@@ -63,6 +63,10 @@ class _ToolAwareModel(BaseChatModel):
 
 
 def _chunks(message: AIMessage) -> Iterator[ChatGenerationChunk]:
+    if reasoning := message.additional_kwargs.get("reasoning_content"):
+        yield ChatGenerationChunk(
+            message=AIMessageChunk(content="", additional_kwargs={"reasoning_content": reasoning})
+        )
     text = text_of(message.content)
     words = text.split(" ") if text else []
     for i, word in enumerate(words):
@@ -89,8 +93,9 @@ class EchoChatModel(_ToolAwareModel):
     """Development model (`HARGENT_DEFAULT_MODEL=fake`).
 
     - `/tools` lists the tools bound to the agent.
-    - `/tool <name> {json args}` calls a tool.
-    - Anything else is echoed back. After a tool result, the model reports it.
+    - `/tool <name> {json args}` calls a tool; several commands joined by ` ; ` run one after another.
+    - `/think <text>` reasons briefly, then echoes the text.
+    - Anything else is echoed back. After the last tool result, the model reports it.
     """
 
     @property
@@ -100,12 +105,29 @@ class EchoChatModel(_ToolAwareModel):
     def _respond(self, messages: list[BaseMessage]) -> AIMessage:
         last = messages[-1] if messages else HumanMessage("")
         if isinstance(last, ToolMessage):
+            human = next((m for m in reversed(messages) if isinstance(m, HumanMessage)), HumanMessage(""))
+            commands = text_of(human.content).strip().split(" ; ")
+            done = 0
+            for m in reversed(messages):
+                if isinstance(m, HumanMessage):
+                    break
+                done += isinstance(m, ToolMessage)
+            if done < len(commands) and commands[done].startswith("/tool "):
+                return self._command(commands[done])
             status = "failed" if last.status == "error" else "returned"
             return AIMessage(content=f"Tool `{last.name}` {status}: {text_of(last.content)}")
         text = text_of(last.content).strip()
         if text == "/tools":
             listing = ", ".join(f"`{n}`" for n in self.tool_names) or "none"
             return AIMessage(content=f"Available tools: {listing}")
+        if text.startswith("/think "):
+            topic = text[len("/think ") :]
+            return AIMessage(
+                content=f"Echo: {topic}", additional_kwargs={"reasoning_content": f"The user said “{topic}”."}
+            )
+        return self._command(text.split(" ; ")[0])
+
+    def _command(self, text: str) -> AIMessage:
         if text.startswith("/tool "):
             name, _, raw = text[len("/tool ") :].strip().partition(" ")
             try:

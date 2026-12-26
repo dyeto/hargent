@@ -186,6 +186,12 @@ async def messages(thread_id: str, request: Request, p: CurrentPrincipal) -> dic
     state = await graph.aget_state({"configurable": {"thread_id": thread.id}})
     values = state.values or {}
     items = [serialize_message(m) for m in values.get("messages", []) if m.type != "system"]
+    # The user message of a run that has not reached its first checkpoint yet: its event is
+    # older than `last_seq`, so the stream will not replay it.
+    active = await svc.repos.runs.get_active(thread.id)
+    pending = (active.input or {}).get("message") if active else None
+    if pending and all(m["id"] != pending["id"] for m in items):
+        items.append(pending)
     return {
         "messages": items,
         "todos": values.get("todos", []),

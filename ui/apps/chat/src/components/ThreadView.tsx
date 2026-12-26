@@ -1,32 +1,62 @@
 import {
+  ActionBarPrimitive,
   AssistantRuntimeProvider,
   ComposerPrimitive,
   MessagePrimitive,
   ThreadPrimitive,
+  useAuiState,
 } from "@assistant-ui/react";
-import { MarkdownTextPrimitive } from "@assistant-ui/react-markdown";
-import { HargentApiError, type Thread, useHargentRuntime, useHargentThread } from "@hargent/react";
-import { ArrowUp, Square } from "lucide-react";
+import {
+  type AgentInfo,
+  HargentApiError,
+  type Thread,
+  type ToolInfo,
+  type TurnInfo,
+  useHargentRuntime,
+  useHargentThread,
+} from "@hargent/react";
+import { ArrowDown, ArrowUp, Check, Copy, RefreshCw, Square, ThumbsDown, ThumbsUp } from "lucide-react";
 import { useEffect, useState } from "react";
 import { client } from "../client";
-import { ThreadContext } from "./threadContext";
-import { ToolCard } from "./ToolCard";
+import { ToolsContext } from "../lib/tools";
+import { MarkdownText } from "./Markdown";
+import { ReasoningGroup, ReasoningText } from "./Reasoning";
+import { ThreadContext, useThread } from "./threadContext";
+import { ToolGroup, ToolLine } from "./ToolGroup";
 
 type Props = {
   threadId: string | null;
+  agents: AgentInfo[];
   agent: string;
+  onAgentChange: (name: string) => void;
   onCreated: (id: string) => void;
   /** Title or status of the open thread changed (pushed by its event stream). */
   onThreadChange: (thread: Thread) => void;
 };
 
-export function ThreadView({ threadId, agent, onCreated, onThreadChange }: Props) {
+export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, onThreadChange }: Props) {
   const thread = useHargentThread(client, threadId);
   const current = thread.state.thread;
+  const agentName = current?.agent_id ?? agent;
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [tools, setTools] = useState<Record<string, ToolInfo>>({});
+
   useEffect(() => {
     if (current) onThreadChange(current);
   }, [current?.id, current?.title, current?.status]);
-  const [sendError, setSendError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!agentName) return;
+    let stale = false;
+    void client
+      .agentTools(agentName)
+      .then((list) => !stale && setTools(Object.fromEntries(list.map((t) => [t.name, t]))))
+      .catch(() => !stale && setTools({}));
+    return () => {
+      stale = true;
+    };
+  }, [agentName]);
+
   const runtime = useHargentRuntime(thread.state, {
     onSend: async (text) => {
       setSendError(null);
@@ -38,63 +68,164 @@ export function ThreadView({ threadId, agent, onCreated, onThreadChange }: Props
       }
     },
     onCancel: thread.cancel,
+    onRegenerate: thread.regenerate,
   });
   const interrupted = Object.keys(thread.state.inbox).length > 0;
+  const last = thread.state.order.at(-1);
+  const lastMessage = last ? thread.state.messages[last] : undefined;
+  const waiting =
+    thread.state.running &&
+    (!lastMessage ||
+      lastMessage.role === "user" ||
+      (!lastMessage.text && !lastMessage.reasoning && !lastMessage.toolCalls.length));
 
   return (
     <ThreadContext.Provider value={thread}>
-      <AssistantRuntimeProvider runtime={runtime}>
-        <ThreadPrimitive.Root className="flex h-full flex-col">
-          <ThreadPrimitive.Viewport className="flex-1 overflow-y-auto">
-            <div className="mx-auto w-full max-w-3xl px-4 py-6">
-              <ThreadPrimitive.Empty>
-                <div className="mt-24 text-center">
-                  <h2 className="text-2xl font-semibold">How can I help?</h2>
-                  <p className="mt-2 text-sm text-zinc-500">
-                    With the development model, type <code>/tools</code> or <code>/tool &lt;name&gt; {"{json}"}</code>.
-                  </p>
+      <ToolsContext.Provider value={tools}>
+        <AssistantRuntimeProvider runtime={runtime}>
+          <ThreadPrimitive.Root className="flex h-full flex-col">
+            {threadId === null ? (
+              <Welcome agents={agents} agent={agent} onAgentChange={onAgentChange} sendError={sendError} />
+            ) : (
+              <>
+                <ThreadPrimitive.Viewport className="relative flex-1 overflow-y-auto">
+                  <div className="mx-auto w-full max-w-3xl px-4 py-6">
+                    <ThreadPrimitive.Messages components={{ UserMessage, AssistantMessage }} />
+                    {waiting && <Working />}
+                    {thread.state.error && !thread.state.running && (
+                      <div className="my-3 flex items-center justify-between gap-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
+                        <span>{thread.state.error}</span>
+                        <button
+                          className="flex shrink-0 items-center gap-1 rounded-md border border-red-200 bg-white px-2 py-1 text-xs hover:bg-red-100"
+                          onClick={() => void thread.regenerate()}
+                        >
+                          <RefreshCw className="size-3" /> Retry
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  <ThreadPrimitive.ScrollToBottom
+                    aria-label="Scroll to the latest message"
+                    className="sticky bottom-3 mx-auto flex size-8 items-center justify-center rounded-full border border-zinc-200 bg-white shadow-sm disabled:invisible"
+                  >
+                    <ArrowDown className="size-4" />
+                  </ThreadPrimitive.ScrollToBottom>
+                </ThreadPrimitive.Viewport>
+                <div className="mx-auto w-full max-w-3xl px-4 pb-4">
+                  {thread.connection === "reconnecting" && (
+                    <p className="mb-2 rounded-lg bg-zinc-100 px-3 py-1.5 text-xs text-zinc-600">Reconnecting…</p>
+                  )}
+                  {interrupted && (
+                    <div className="mb-2 flex items-center justify-between rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                      <span>The agent is waiting for your decision above.</span>
+                      <button className="underline" onClick={() => void thread.cancelInbox()}>
+                        Dismiss and continue
+                      </button>
+                    </div>
+                  )}
+                  {sendError && <p className="mb-2 text-xs text-red-700">{sendError}</p>}
+                  <Composer disabled={interrupted} />
                 </div>
-              </ThreadPrimitive.Empty>
-              <ThreadPrimitive.Messages components={{ UserMessage, AssistantMessage }} />
-              {thread.state.error && (
-                <p className="my-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{thread.state.error}</p>
-              )}
-            </div>
-          </ThreadPrimitive.Viewport>
-          <div className="mx-auto w-full max-w-3xl px-4 pb-4">
-            {interrupted && (
-              <div className="mb-2 flex items-center justify-between rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">
-                <span>The agent is waiting for your decision above.</span>
-                <button className="underline" onClick={() => void thread.cancelInbox()}>
-                  Dismiss and continue
-                </button>
-              </div>
+              </>
             )}
-            {sendError && <p className="mb-2 text-xs text-red-700">{sendError}</p>}
-            <Composer disabled={interrupted} />
-          </div>
-        </ThreadPrimitive.Root>
-      </AssistantRuntimeProvider>
+          </ThreadPrimitive.Root>
+        </AssistantRuntimeProvider>
+      </ToolsContext.Provider>
     </ThreadContext.Provider>
+  );
+}
+
+function Welcome(props: {
+  agents: AgentInfo[];
+  agent: string;
+  onAgentChange: (name: string) => void;
+  sendError: string | null;
+}) {
+  const selected = props.agents.find((a) => a.name === props.agent);
+  return (
+    <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-4">
+      <div className="w-full max-w-3xl">
+        <h2 className="mb-6 text-center text-2xl font-semibold">What can I help with?</h2>
+        {props.agents.length > 1 && (
+          <div className="mb-4 grid gap-2 sm:grid-cols-2" role="radiogroup" aria-label="Agent">
+            {props.agents.map((a) => (
+              <button
+                key={a.name}
+                role="radio"
+                aria-checked={a.name === props.agent}
+                onClick={() => props.onAgentChange(a.name)}
+                className={`rounded-xl border px-3 py-2 text-left text-sm ${
+                  a.name === props.agent ? "border-zinc-900 bg-zinc-50" : "border-zinc-200 hover:border-zinc-400"
+                }`}
+              >
+                <div className="font-medium">{a.title}</div>
+                {a.description && <div className="mt-0.5 line-clamp-2 text-xs text-zinc-500">{a.description}</div>}
+              </button>
+            ))}
+          </div>
+        )}
+        {props.sendError && <p className="mb-2 text-xs text-red-700">{props.sendError}</p>}
+        <Composer disabled={false} />
+        {selected && selected.starters.length > 0 && <Starters starters={selected.starters} />}
+      </div>
+    </div>
+  );
+}
+
+function Starters({ starters }: { starters: string[] }) {
+  return (
+    <div className="mt-3 flex flex-wrap justify-center gap-2">
+      {starters.map((s) => (
+        <ThreadPrimitive.Suggestion
+          key={s}
+          prompt={s}
+          send
+          className="rounded-full border border-zinc-200 px-3 py-1.5 text-sm text-zinc-600 hover:bg-zinc-50"
+        >
+          {s}
+        </ThreadPrimitive.Suggestion>
+      ))}
+    </div>
+  );
+}
+
+function Working() {
+  return (
+    <div className="my-4 flex items-center gap-1" role="status" aria-label="The agent is working">
+      {[0, 1, 2].map((i) => (
+        <span
+          key={i}
+          className="size-1.5 animate-bounce rounded-full bg-zinc-400"
+          style={{ animationDelay: `${i * 120}ms` }}
+        />
+      ))}
+    </div>
   );
 }
 
 function Composer({ disabled }: { disabled: boolean }) {
   return (
-    <ComposerPrimitive.Root className="flex items-end gap-2 rounded-2xl border border-zinc-300 bg-white p-2 shadow-sm focus-within:border-zinc-900">
+    <ComposerPrimitive.Root className="flex items-end gap-2 rounded-3xl border border-zinc-300 bg-white p-2 shadow-sm focus-within:border-zinc-500">
       <ComposerPrimitive.Input
         autoFocus
         disabled={disabled}
-        placeholder={disabled ? "Answer the pending approval first" : "Message the agent…"}
-        className="max-h-48 flex-1 resize-none bg-transparent px-2 py-1.5 text-sm outline-none"
+        placeholder={disabled ? "Answer the pending approval first" : "Ask anything"}
+        aria-label="Message"
+        className="max-h-48 flex-1 resize-none bg-transparent px-3 py-1.5 text-sm outline-none"
       />
       <ThreadPrimitive.If running={false}>
-        <ComposerPrimitive.Send className="grid size-8 place-items-center rounded-full bg-zinc-900 text-white disabled:opacity-30">
+        <ComposerPrimitive.Send
+          aria-label="Send"
+          className="grid size-8 place-items-center rounded-full bg-zinc-900 text-white disabled:opacity-30"
+        >
           <ArrowUp className="size-4" />
         </ComposerPrimitive.Send>
       </ThreadPrimitive.If>
       <ThreadPrimitive.If running>
-        <ComposerPrimitive.Cancel className="grid size-8 place-items-center rounded-full bg-zinc-900 text-white">
+        <ComposerPrimitive.Cancel
+          aria-label="Stop"
+          className="grid size-8 place-items-center rounded-full bg-zinc-900 text-white"
+        >
           <Square className="size-3 fill-current" />
         </ComposerPrimitive.Cancel>
       </ThreadPrimitive.If>
@@ -105,7 +236,7 @@ function Composer({ disabled }: { disabled: boolean }) {
 function UserMessage() {
   return (
     <MessagePrimitive.Root className="my-4 flex justify-end">
-      <div className="max-w-[80%] rounded-2xl bg-zinc-100 px-4 py-2 text-sm whitespace-pre-wrap">
+      <div className="max-w-[80%] rounded-3xl bg-zinc-100 px-4 py-2 text-sm whitespace-pre-wrap">
         <MessagePrimitive.Parts />
       </div>
     </MessagePrimitive.Root>
@@ -114,12 +245,63 @@ function UserMessage() {
 
 function AssistantMessage() {
   return (
-    <MessagePrimitive.Root className="my-4 text-sm leading-relaxed">
-      <MessagePrimitive.Parts components={{ Text: MarkdownText, tools: { Fallback: ToolCard } }} />
+    <MessagePrimitive.Root className="group my-4 text-sm leading-relaxed">
+      <MessagePrimitive.Parts
+        components={{
+          Text: MarkdownText,
+          Reasoning: ReasoningText,
+          ReasoningGroup,
+          ToolGroup,
+          tools: { Fallback: ToolLine },
+        }}
+      />
+      <MessageActions />
     </MessagePrimitive.Root>
   );
 }
 
-function MarkdownText() {
-  return <MarkdownTextPrimitive className="prose prose-sm max-w-none [&_pre]:overflow-x-auto" />;
+function MessageActions() {
+  const { state, rate } = useThread();
+  const last = useAuiState((s) => s.message.isLast);
+  const info = useAuiState((s) => s.message.metadata?.custom as TurnInfo | undefined);
+  const rating = info ? state.feedback[info.messageId] : undefined;
+  if (last && Object.keys(state.inbox).length > 0) return null; // answer the approval first
+  const btn = "rounded-md p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-900";
+  return (
+    <ActionBarPrimitive.Root hideWhenRunning autohide="not-last" className="mt-1 flex gap-0.5">
+      <ActionBarPrimitive.Copy className={btn} aria-label="Copy">
+        <MessagePrimitive.If copied>
+          <Check className="size-4" />
+        </MessagePrimitive.If>
+        <MessagePrimitive.If copied={false}>
+          <Copy className="size-4" />
+        </MessagePrimitive.If>
+      </ActionBarPrimitive.Copy>
+      {info && (
+        <>
+          <button
+            className={`${btn} ${rating === "up" ? "text-zinc-900" : ""}`}
+            aria-label="Good response"
+            aria-pressed={rating === "up"}
+            onClick={() => void rate(info.messageId, rating === "up" ? null : "up")}
+          >
+            <ThumbsUp className={`size-4 ${rating === "up" ? "fill-current" : ""}`} />
+          </button>
+          <button
+            className={`${btn} ${rating === "down" ? "text-zinc-900" : ""}`}
+            aria-label="Bad response"
+            aria-pressed={rating === "down"}
+            onClick={() => void rate(info.messageId, rating === "down" ? null : "down")}
+          >
+            <ThumbsDown className={`size-4 ${rating === "down" ? "fill-current" : ""}`} />
+          </button>
+        </>
+      )}
+      <MessagePrimitive.If last>
+        <ActionBarPrimitive.Reload className={btn} aria-label="Regenerate">
+          <RefreshCw className="size-4" />
+        </ActionBarPrimitive.Reload>
+      </MessagePrimitive.If>
+    </ActionBarPrimitive.Root>
+  );
 }

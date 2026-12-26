@@ -128,7 +128,7 @@ All records carry `id` (UUIDv7), `tenant_id`, `created_at`, `updated_at`. Secret
 
 | Entity | Fields |
 |---|---|
-| **Agent** | `name` (slug, unique per tenant), `title`, `description`, `icon`, `kind` (`builtin` \| `graph`), `spec` (AgentSpec, versioned, `builtin` kind), `owner_id`, `enabled`. `graph` agents are registered from code at startup (`graph_agent(name, factory)`); their row stores name, title and permissions, and is read-only in the admin UI |
+| **Agent** | `name` (slug, unique per tenant), `title`, `description`, `icon`, `starters` (suggested first messages on the new-conversation screen), `kind` (`builtin` \| `graph`), `spec` (AgentSpec, versioned, `builtin` kind), `owner_id`, `enabled`. `graph` agents are registered from code at startup (`graph_agent(name, factory)`); their row stores name, title and permissions, and is read-only in the admin UI |
 | **AgentVersion** | `agent_id`, `version` (int), `spec` (frozen), `created_by` |
 | **Thread** | `agent_id`, `agent_version` (pinned), `owner_id`, `title` (generated from the first user message by the thread's model when the run starts; first line of the message as fallback; editable), `model_override` (optional, one of the agent's `allowed_models`), `status` (`idle` \| `busy` \| `interrupted` \| `error`), `metadata`, `last_seq`, `archived` |
 | **Run** | `thread_id`, `agent_version`, `model` (resolved model ref), `status` (`pending` \| `running` \| `interrupted` \| `completed` \| `failed` \| `cancelled`), `input`, `resume` (map interrupt_id → value), `parent_run_id`, `claimed_by`, `lease_expires_at`, `attempt`, `error`, `usage` (tokens, cost), `source` (`user` \| `schedule` \| `api`), `started_at`, `ended_at` |

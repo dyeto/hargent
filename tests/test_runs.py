@@ -60,3 +60,13 @@ async def test_unknown_agent_is_404(demo):
     api, _ = demo
     r = await api.post("/api/v1/threads", {"agent": "nope"})
     assert r.status_code == 404 and r.json()["error"]["code"] == "agent_not_found"
+
+
+async def test_history_includes_the_message_of_a_starting_run(make_app):
+    h = make_app([Agent(name="assistant", model="slow")], models={"slow": SlowEcho()})
+    async with running(h) as (api, _):
+        r = await api.post("/api/v1/threads", {"agent": "assistant", "message": "early"})
+        thread_id = r.json()["thread"]["id"]
+        history = (await api.get(f"/api/v1/threads/{thread_id}/messages")).json()["messages"]
+        assert [(m["role"], m["content"]) for m in history if m["role"] == "user"] == [("user", "early")]
+        await api.events(thread_id, run_ended)

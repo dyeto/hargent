@@ -9,7 +9,12 @@ import type { ThreadState } from "./store";
 /** assistant-ui runtime over a Hargent thread state (ExternalStoreRuntime). */
 export function useHargentRuntime(
   state: ThreadState,
-  handlers: { onSend: (text: string) => Promise<void>; onCancel: () => Promise<void> },
+  handlers: {
+    onSend: (text: string) => Promise<void>;
+    onCancel: () => Promise<void>;
+    /** Replace the last answer. */
+    onRegenerate?: () => Promise<void>;
+  },
 ) {
   const messages = useMemo(() => toThreadMessages(state), [state]);
   return useExternalStoreRuntime<ThreadMessageLike>({
@@ -24,20 +29,55 @@ export function useHargentRuntime(
       if (text) await handlers.onSend(text);
     },
     onCancel: handlers.onCancel,
+    onReload: handlers.onRegenerate ? async () => handlers.onRegenerate?.() : undefined,
   });
 }
 
+/** Data attached to each assistant turn (`message.metadata.custom`). */
+export type TurnInfo = {
+  /** Last model message of the turn: the one rated by feedback. */
+  messageId: string;
+  /** Reasoning time measured while streaming; absent for history. */
+  reasoningMs?: number;
+};
+
+type Part = Exclude<ThreadMessageLike["content"], string>[number];
+
+/**
+ * One UI message per user message and per assistant turn: consecutive model messages (a model call,
+ * its tool calls, the next model call, ...) are merged so a turn reads as one answer.
+ */
 export function toThreadMessages(state: ThreadState): ThreadMessageLike[] {
-  return state.order.flatMap((id): ThreadMessageLike[] => {
+  const out: ThreadMessageLike[] = [];
+  let turn: { id: string; content: Part[]; streaming: boolean; info: TurnInfo } | null = null;
+  const close = () => {
+    if (!turn) return;
+    out.push({
+      id: turn.id,
+      role: "assistant",
+      content: turn.content,
+      status: turn.streaming ? { type: "running" } : { type: "complete", reason: "stop" },
+      metadata: { custom: turn.info },
+    });
+    turn = null;
+  };
+  for (const id of state.order) {
     const m = state.messages[id];
-    if (!m) return [];
-    if (m.role === "user") return [{ id: m.id, role: "user", content: [{ type: "text", text: m.text }] }];
-    const content: Exclude<ThreadMessageLike["content"], string>[number][] = [];
-    if (m.reasoning) content.push({ type: "reasoning", text: m.reasoning });
-    if (m.text) content.push({ type: "text", text: m.text });
+    if (!m) continue;
+    if (m.role === "user") {
+      close();
+      out.push({ id: m.id, role: "user", content: [{ type: "text", text: m.text }] });
+      continue;
+    }
+    turn ??= { id: m.id, content: [], streaming: false, info: { messageId: m.id } };
+    turn.info.messageId = m.id;
+    if (m.reasoningMs !== undefined) turn.info.reasoningMs = (turn.info.reasoningMs ?? 0) + m.reasoningMs;
+    turn.streaming ||= m.status === "streaming";
+    if (m.reasoning) turn.content.push({ type: "reasoning", text: m.reasoning });
+    if (m.text) turn.content.push({ type: "text", text: m.text });
     for (const call of m.toolCalls) {
       const tool = state.tools[call.id];
-      content.push({
+      turn.content.push({
         type: "tool-call",
         toolCallId: call.id,
         toolName: call.name,
@@ -46,13 +86,7 @@ export function toThreadMessages(state: ThreadState): ThreadMessageLike[] {
         isError: tool?.status === "error",
       });
     }
-    return [
-      {
-        id: m.id,
-        role: "assistant",
-        content,
-        status: m.status === "streaming" ? { type: "running" } : { type: "complete", reason: "stop" },
-      },
-    ];
-  });
+  }
+  close();
+  return out;
 }

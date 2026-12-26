@@ -1,4 +1,4 @@
-import type { AgentInfo, Answer, ApiMessage, InboxItem, Run, Thread } from "./types";
+import type { AgentInfo, Answer, ApiMessage, InboxItem, Me, Rating, Run, Thread, ToolInfo } from "./types";
 
 export class HargentApiError extends Error {
   constructor(
@@ -48,11 +48,14 @@ export class HargentClient {
   logout = () => this.request("POST", "/auth/logout");
   setup = (token: string, email: string, name: string, password: string) =>
     this.request("POST", "/setup", { token, email, name, password });
-  me = () => this.request<{ id: string; email: string; name: string; roles: string[] }>("GET", "/api/v1/me");
+  me = () => this.request<Me>("GET", "/api/v1/me");
 
   // agents and threads
   agents = async () => (await this.request<{ agents: AgentInfo[] }>("GET", "/api/v1/agents")).agents;
-  threads = async () => (await this.request<{ threads: Thread[] }>("GET", "/api/v1/threads")).threads;
+  agentTools = async (agent: string) =>
+    (await this.request<{ tools: ToolInfo[] }>("GET", `/api/v1/agents/${agent}/tools`)).tools;
+  threads = async (archived = false) =>
+    (await this.request<{ threads: Thread[] }>("GET", `/api/v1/threads${archived ? "?archived=true" : ""}`)).threads;
   thread = (id: string) =>
     this.request<{ thread: Thread; inbox: InboxItem[]; active_run: Run | null; latest_agent_version: number }>(
       "GET",
@@ -61,13 +64,21 @@ export class HargentClient {
   createThread = (agent: string, message?: string) =>
     this.request<{ thread: Thread; run?: Run }>("POST", "/api/v1/threads", { agent, message });
   renameThread = (id: string, title: string) => this.request("PATCH", `/api/v1/threads/${id}`, { title });
+  archiveThread = (id: string, archived: boolean) => this.request("PATCH", `/api/v1/threads/${id}`, { archived });
   deleteThread = (id: string) => this.request("DELETE", `/api/v1/threads/${id}`);
   messages = (id: string) =>
-    this.request<{ messages: ApiMessage[]; last_seq: number }>("GET", `/api/v1/threads/${id}/messages`);
+    this.request<{ messages: ApiMessage[]; feedback: Record<string, Rating>; last_seq: number }>(
+      "GET",
+      `/api/v1/threads/${id}/messages`,
+    );
+  feedback = (threadId: string, messageId: string, rating: Rating | null) =>
+    this.request("POST", `/api/v1/threads/${threadId}/messages/${messageId}/feedback`, { rating });
 
   // runs and inbox
   send = (threadId: string, message: string) =>
     this.request<{ run: Run }>("POST", `/api/v1/threads/${threadId}/runs`, { message });
+  regenerate = (threadId: string) => this.request<{ run: Run }>("POST", `/api/v1/threads/${threadId}/regenerate`, {});
+  inbox = async () => (await this.request<{ items: InboxItem[] }>("GET", "/api/v1/inbox")).items;
   cancel = (runId: string) => this.request<{ run: Run }>("POST", `/api/v1/runs/${runId}/cancel`);
   answer = (threadId: string, itemId: string, answer: Answer) =>
     this.request<{ resumed_run: Run | null }>("POST", `/api/v1/threads/${threadId}/inbox/${itemId}`, answer);

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { HargentClient } from "./client";
 import { emptyState, fromHistory, reduce, type ThreadState } from "./store";
 import { subscribeThread } from "./stream";
-import type { Answer } from "./types";
+import type { Answer, Rating } from "./types";
 
 /** Load a thread (history from checkpoints + pending inbox) and follow its event stream. */
 export function useHargentThread(client: HargentClient, threadId: string | null) {
@@ -21,7 +21,7 @@ export function useHargentThread(client: HargentClient, threadId: string | null)
     (async () => {
       const [detail, history] = await Promise.all([client.thread(threadId), client.messages(threadId)]);
       if (closed) return;
-      const initial = fromHistory(detail.thread, history.messages, detail.inbox);
+      const initial = fromHistory(detail.thread, history.messages, detail.inbox, history.feedback);
       setState({ ...initial, running: detail.active_run !== null, activeRunId: detail.active_run?.id ?? null });
       unsubscribe = subscribeThread(
         client.streamUrl(threadId, history.last_seq),
@@ -55,8 +55,22 @@ export function useHargentThread(client: HargentClient, threadId: string | null)
   const cancelInbox = useCallback(async () => {
     if (threadId) await client.cancelInbox(threadId);
   }, [client, threadId]);
+  const regenerate = useCallback(async () => {
+    if (threadId) await client.regenerate(threadId);
+  }, [client, threadId]);
+  const rate = useCallback(
+    async (messageId: string, rating: Rating | null) => {
+      if (!threadId) return;
+      setState((s) => {
+        const { [messageId]: _, ...rest } = s.feedback;
+        return { ...s, feedback: rating ? { ...rest, [messageId]: rating } : rest };
+      });
+      await client.feedback(threadId, messageId, rating);
+    },
+    [client, threadId],
+  );
 
-  return { state, connection, send, cancel, answer, cancelInbox };
+  return { state, connection, send, cancel, answer, cancelInbox, regenerate, rate };
 }
 
 export type HargentThread = ReturnType<typeof useHargentThread>;

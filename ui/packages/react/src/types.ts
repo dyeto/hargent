@@ -56,6 +56,20 @@ export type Thread = {
 
 export type Run = { id: string; thread_id: string; status: string; parent_run_id: string | null };
 
-export type AgentInfo = { name: string; title: string; description: string; kind: string; version: number };
+export type AgentInfo = {
+  name: string;
+  title: string;
+  description: string;
+  kind: string;
+  version: number;
+  starters: string[];
+};
+
+/** Display info of one agent tool. */
+export type ToolInfo = { name: string; title: string; source: "mcp" | "code" | "builtin"; server: string | null };
+
+export type Rating = "up" | "down";
+
+export type Me = { id: string; email: string; name: string; roles: string[] };
 
 export type Answer = { type: Decision; args?: Record<string, unknown>; message?: string; value?: unknown };

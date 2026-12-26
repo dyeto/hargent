@@ -27,7 +27,11 @@ def _default_app(demo_mcp_url: str | None):
 
     servers = [McpServer(name="demo", url=demo_mcp_url)] if demo_mcp_url else []
     tools = [mcp_tools("demo")] if demo_mcp_url else []
-    return Hargent(mcp_servers=servers, agents=[Agent(name="assistant", title="Assistant", tools=tools)]).app
+    starters = ["/tools", "/think Plan my day"]
+    if demo_mcp_url:
+        starters.append("/tool demo__get_time ; /tool demo__list_tickets")
+    agent = Agent(name="assistant", title="Assistant", tools=tools, starters=starters)
+    return Hargent(mcp_servers=servers, agents=[agent]).app
 
 
 async def _serve(app, host: str, port: int, demo_port: int | None) -> None:

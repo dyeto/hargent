@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { toThreadMessages } from "./runtime";
 import { emptyState, fromHistory, pendingFor, reduce } from "./store";
 import type { HargentEvent, Thread } from "./types";
 
@@ -54,5 +55,26 @@ describe("thread store", () => {
     expect(s.thread?.status).toBe("interrupted");
     s = reduce(s, ev("run.completed", {}));
     expect(s.thread?.status).toBe("idle");
+  });
+
+  it("merges a model turn and truncates on regenerate", () => {
+    let s = fromHistory(thread, [
+      { id: "u1", role: "user", content: "hi" },
+      { id: "a1", role: "assistant", content: "", tool_calls: [{ id: "c1", name: "t", args: {} }] },
+      { id: "t1", role: "tool", content: "ok", tool_call_id: "c1" },
+      { id: "a2", role: "assistant", content: "done" },
+    ], []);
+    const turns = toThreadMessages(s);
+    expect(turns.map((m: { role: string }) => m.role)).toEqual(["user", "assistant"]);
+    expect((turns[1]?.metadata?.custom as { messageId: string }).messageId).toBe("a2");
+    s = reduce(s, ev("run.created", { regenerate: { message_id: "u1" } }));
+    expect(s.order).toEqual(["u1"]);
+  });
+
+  it("measures reasoning time", () => {
+    let s = reduce(fromHistory(thread, [], []), ev("message.started", { message_id: "a" }));
+    s = reduce(s, { ...ev("reasoning.delta", { message_id: "a", delta: "hm" }), ts: "2026-01-01T00:00:00Z" });
+    s = reduce(s, { ...ev("message.delta", { message_id: "a", delta: "x" }), ts: "2026-01-01T00:00:03Z" });
+    expect(s.messages.a?.reasoningMs).toBe(3000);
   });
 });
