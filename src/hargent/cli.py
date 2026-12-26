@@ -36,6 +36,21 @@ def _default_app(demo_mcp_url: str | None):
     return Hargent(mcp_servers=servers, agents=[agent]).app
 
 
+def _admin_command(args: argparse.Namespace) -> str:
+    from pathlib import Path
+
+    from hargent import commands
+    from hargent.config.settings import Settings
+
+    if args.command == "init":
+        return "\n".join(commands.init(Path.cwd()))
+    settings = Settings()
+    if args.command == "db":
+        return asyncio.run(commands.db_upgrade(settings))
+    password = commands.read_password(args.password_stdin)
+    return asyncio.run(commands.create_user(settings, args.email, args.name, password, args.admin))
+
+
 async def _serve(app, host: str, port: int, demo_port: int | None) -> None:
     servers = [uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="info"))]
     if demo_port:
@@ -59,11 +74,23 @@ def main(argv: list[str] | None = None) -> None:
         if name == "dev":
             p.add_argument("--demo-mcp", action="store_true", help="Start the demo MCP server and use it")
             p.add_argument("--demo-mcp-port", type=int, default=9100)
+    sub.add_parser("init", help="Write hargent.yaml and .env (with a secret key) in this folder")
+    db = sub.add_parser("db", help="Database").add_subparsers(dest="db_command", required=True)
+    db.add_parser("upgrade", help="Apply database migrations")
+    admin = sub.add_parser("admin", help="Administration").add_subparsers(dest="admin_command", required=True)
+    user = admin.add_parser("create-user", help="Create a user that signs in with a password")
+    user.add_argument("--email", required=True)
+    user.add_argument("--name", default="")
+    user.add_argument("--admin", action="store_true", help="Give the admin role")
+    user.add_argument("--password-stdin", action="store_true", help="Read the password from standard input")
     demo = sub.add_parser("demo-mcp", help="Run the demo MCP server")
     demo.add_argument("--port", type=int, default=9100)
     demo.add_argument("--transport", choices=["http", "sse", "stdio"], default="http")
     args = parser.parse_args(argv)
 
+    if args.command in ("init", "db", "admin"):
+        print(_admin_command(args))
+        return
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     if args.command == "demo-mcp":
         from hargent.testing.mcp_server import build_demo_server, demo_app, demo_sse_app

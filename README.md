@@ -103,6 +103,17 @@ app = Hargent(
 uv run hargent serve --app main:app
 ```
 
+## Commands
+
+```bash
+hargent init                    # hargent.yaml and .env (with a new secret key) in this folder
+hargent serve                   # loads ./hargent.yaml; the first start prints a setup token
+hargent db upgrade              # apply database migrations
+hargent admin create-user --email ops@example.com --admin   # asks for the password
+```
+
+Creating a user with `hargent admin create-user` skips the first-run setup page.
+
 ## Development
 
 ```bash
