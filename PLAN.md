@@ -1,0 +1,108 @@
+# Hargent: next steps (by priority)
+
+Built so far: local login + setup (CSRF, setup token), threads and runs (one active per thread, cancel, title, upgrade endpoint), event log with SSE stream and replay, inbox approvals (approve/edit/reject/respond), deepagents runtime with ModelSelect, MCP over HTTP (app scope, persistent pool with idle timeout, include/exclude), named model providers, chat UI, examples (OpenRouter, Ubenia), 23 e2e tests.
+
+## 0. Cleanup: comments and sidebar polling
+- Remove the 44 `(ARCHITECTURE x.y)` references from docstrings and comments (43 files: src, tests, ui)
+- Where the reference was the only explanation, write one short line saying what the code does and why
+- Rule from then on: code comments never point to design docs; the docs may link to code paths
+- Sidebar without polling: remove the 5 s thread-list timer in `Chat.tsx`; refresh the list on create/delete and on
+  `thread.updated` / `run.*` events pushed to the open thread (title and "needs approval" dot)
+- Done when: `grep -rn ARCHITECTURE src/hargent tests ui/packages/react/src ui/apps/chat/src` returns nothing, no thread-list polling,
+  tests and lint green
+
+## 1. Tool sources, and running without code (5.2, 6.1, 6.2, 11, 16, 18)
+- Tool sources: servers declared in `Hargent(mcp_servers=[...])` with required, unique names; `mcp_tools`,
+  `code_tools` (+ `native_tools`, `client_tools`) as the items of `Agent.tools`, anything else fails at startup;
+  `mcp(url)` removed; `ToolProvider` over all sources with a `ToolInfo` catalog; examples and README updated
+- `builtin_tools` agent option (`todos`, `files`: true | false | list) enforced by ToolFilter; `task` tool from
+  `subagents`; startup checks (skills need file reads, duplicate tool names); approval rules `code:` and `builtin:`
+- `config/` loader for `hargent.yaml`: models, MCP servers, agents (AgentSpec 5.2), login, approval defaults
+- `${ENV}` expansion for secrets; precedence code > env > yaml > defaults; unknown/duplicate names fail at startup
+- `deploy/Dockerfile` (UI built in, `/data` volume) and `docker-compose.yml` profile `lite` (SQLite)
+- Support sse and stdio MCP transports (pool + yaml) (11.1)
+- CLI: `hargent init`, `hargent db upgrade`, `hargent admin create-user` (17)
+- Startup checks and warning when the secret key is auto-generated (13.2, 18)
+- Done when: `docker compose up` + a yaml file gives a working chat with an MCP server and a real model
+
+## 2. Chat UX (15)
+- Tool calls: consecutive calls grouped in one collapsible block; live header ("Creating ticket…" + spinner),
+  then summary ("Used 3 tools"); one line per tool, click for arguments and result
+- Fixed tool icon, status as a separate indicator (spinner, check, error); spinner as soon as the run is active
+  and the tool has no result (not only after `tool.started`); approval card stays visible when collapsed
+- Readable tool names: MCP `title`, else a cleaned-up name; server as a small label (backend sends tool display info)
+- Reasoning: collapsible "Thinking…" block with duration; pass reasoning through for OpenAI-compatible endpoints
+- "Working" indicator before the first token
+- URL per conversation (`/c/<thread id>`): reload keeps the thread, links are shareable
+- Markdown: typography plugin, GFM tables, code highlighting + copy button
+- Scroll-to-bottom button; inline errors with Retry; "Reconnecting…" when the stream drops
+- Message actions: copy, regenerate (`POST /threads/{id}/regenerate`: rerun from the previous checkpoint),
+  thumbs up/down (with the feedback API on the server)
+- Sidebar: date groups, inline rename (rename API), search, archive, collapsible, mobile layout; text-only thread rows (no
+  icon), actions (rename, archive, delete) in a "…" menu shown on hover
+- Generated titles: one model call with the first user message only (cut to ~1000 chars), started with the run,
+  thread's model, max 60 chars, `thread.updated` event; first line of the message as fallback
+- New conversation: agent picker with descriptions, suggested prompts; inbox badge; user menu
+- Done when: a 10-tool answer takes one line collapsed, and a browser check covers each item
+
+## 3. Custom LangGraph agents (6.3, 7.3, 17)
+- `graph_agent(name, factory)` + `GraphRuntime`; the factory receives the RunContext
+- `hargent.runtime.middleware(spec)` and `wrap_tools(...)` so custom graphs get approvals now, and MCP auth and
+  audit when steps 6 and 10 land
+- Example in `examples/`: a hand-written LangGraph graph with an approval and a question interrupt
+- Done when: a custom graph runs in the chat with streaming and inbox, like built-in agents
+
+## 4. Admin console (5.3, 14.2, 15)
+- DB tables + repos: Agent/AgentVersion, McpServer, ModelProviderConfig; `SecretBox` for API keys (19.3)
+- `/api/admin` CRUD + "Test & discover" for MCP servers and models; agent publish → thread "Use latest version"
+- Registry reads DB agents next to code agents; graph cache invalidated on version change
+- `ui/apps/admin`: models, MCP servers (tools + approval rules), agents, users
+- MCP user-input hardening: http/sse only, https outside localhost, domain allow-list (11.1)
+- Chat UI: "Use latest version" button on threads (the upgrade endpoint exists)
+- Theming and branding from config: logo, name, colors, light and dark mode
+- Done when: an admin adds an MCP server and an agent from the UI, without restart
+
+## 5. Agent features (5.2, 7.3, 8.2, 10)
+- Middleware: LargeResult, Usage (cost per run), ClientTool + `tools.client` in AgentSpec
+- AgentSpec: subagents (+ `subagent.*` events), `limits`, `native` tools, `ask_user` questions (`question` inbox items in the UI)
+- Multitask `enqueue`, inbox expiry, per-thread model picker (`model_override` API + UI) limited to the agent's
+  `allowed_models` (AgentSpec field; empty = no picker; the API rejects other models)
+- Chat UI: todos display (`write_todos`); send `state.files` and `state.updated` events (9.2)
+- Done when: an agent with subagents, `ask_user` and a client tool runs end to end, and a user switches the
+  thread's model within `allowed_models`
+
+## 6. Per-user MCP connections and OAuth (11.2, 11.4)
+- User-scope connections (pool keys and `ConnectionScope` exist), `TokenStore` (encrypted), `OAuthClientProvider`, `/auth/mcp/callback`
+- `McpAuthMiddleware` → `mcp_auth` inbox item → resume after login; `GET /me/connections`
+- `PUT /me/mcp/{server}/vars` for per-user MCP variables and API keys (14.1)
+- Pool hardening: max concurrent connects, circuit breaker, `tools/list_changed`; "allow for this thread" (11.2, 11.5)
+- Done when: a user connects their own Jira/GitLab account from the chat
+
+## 7. Identity and access (13.1, 13.3, 5.4)
+- Login methods: OIDC, LDAP, SAML; `ServiceTokenVerifier` for external service tokens; dev-only `none` mode
+- Roles, groups, ACL entries, thread sharing; `PolicyProvider.filter` on every list endpoint
+- Done when: a user signs in with OIDC, sees only their own and shared threads, and an API client uses a service token
+
+## 8. Skills and plugins (12)
+- Skill storage (inline, zip, Git), `SkillProvider` → deepagents `/skills/`; plugin catalog install/update/uninstall
+- Done when: an admin installs a skill from Git and an agent uses it in a chat
+
+## 9. Production backends (8.3, 9.3, 18)
+- Postgres repositories + checkpoints, Redis EventBus (Streams), `WorkerExecutor` (leases, heartbeat, reaper)
+- Compose profile `standard`; contract suites in `hargent.testing` shared by memory and Redis/Postgres
+- Scheduler + schedules (8.4), event retention (9.3), Helm chart (18)
+- Per-user push stream for list-level events (new thread, title, status, new inbox item) so background and
+  scheduled runs update the sidebar and inbox; add it to ARCHITECTURE.md 14.1 first
+- Done when: the same e2e suite passes on Postgres + Redis with two workers, and a scheduled run shows in the sidebar
+
+## 10. Then
+- OTLP telemetry (19.1)
+- API keys + JWT sessions (13.1), sandbox runner (7.2, 18), AG-UI and LangGraph compat (14.3)
+- Audit sinks + AuditMiddleware (19.2); CORS, rate limits, SSRF-safe HTTP client (19.3); `/metrics`, `/readyz`
+- Files/attachments (5.1, 14.1); `@hargent/embed` widget (15); `/mcp` server surface (14.3)
+- UI: translations (`locale`), code splitting (700 KB bundle), accessibility and keyboard shortcuts
+- Publishing: PyPI package, `@hargent/react` on npm, Docker image; CI running tests, lint, typecheck; `docs/`
+
+## Each step
+- Follow the layout and signatures in ARCHITECTURE.md; flag any deviation first and update the doc
+- E2E tests over HTTP, lint and typecheck green, browser check for UI changes, one commit per step
