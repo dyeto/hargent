@@ -41,6 +41,16 @@ class DefaultModelProvider:
         self.aliases = dict(aliases or {})
         self._cache: dict[str, BaseChatModel] = {}
 
+    def put(self, provider: ModelProviderConfig) -> None:
+        """Add or replace a provider; its cached clients are dropped."""
+        self.remove(provider.name)
+        self.providers[provider.name] = provider
+
+    def remove(self, name: str) -> None:
+        self.providers.pop(name, None)
+        for ref in [r for r in self._cache if r.partition(":")[0] == name]:
+            del self._cache[ref]
+
     async def chat_model(self, ref: str, ctx: RunContext | None = None) -> BaseChatModel:
         if ref not in self._cache:
             self._cache[ref] = self._build(ref)

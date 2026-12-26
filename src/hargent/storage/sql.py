@@ -499,7 +499,7 @@ class _NamedRepo(_Repo):
             await s.flush()
             return self.domain.model_validate(row)
 
-    async def update(self, name: str, **fields: Any) -> Any:
+    async def update(self, name: str, /, **fields: Any) -> Any:
         async with self.uow.session() as s:
             row = await self._row(s, name)
             if row is None:

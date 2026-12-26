@@ -24,6 +24,9 @@ class Api:
     async def post(self, path: str, json_body: Any = None, **kw: Any) -> httpx.Response:
         return await self.client.post(path, json=json_body, headers=self._headers(), **kw)
 
+    async def put(self, path: str, json_body: Any = None) -> httpx.Response:
+        return await self.client.put(path, json=json_body, headers=self._headers())
+
     async def patch(self, path: str, json_body: Any = None) -> httpx.Response:
         return await self.client.patch(path, json=json_body, headers=self._headers())
 

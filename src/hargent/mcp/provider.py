@@ -30,6 +30,12 @@ def selected(ref: McpToolsRef, tools: list[McpToolSchema]) -> list[McpToolSchema
     ]
 
 
+def approval_of(ref: McpToolsRef, server: McpServer, schema: McpToolSchema) -> bool | None:
+    """Whether a tool asks: the agent's `approval` list, else the server's, else the policy default."""
+    rules = ref.approval if ref.approval is not None else server.approval
+    return None if rules is None else any(matches(s, schema.name, schema.tags) for s in rules)
+
+
 class McpToolProvider:
     """MCP servers registered with Hargent, by name."""
 
@@ -42,6 +48,18 @@ class McpToolProvider:
         if name not in self.servers:
             raise KeyError(f"Unknown MCP server '{name}'")
         return self.servers[name]
+
+    async def put(self, server: McpServer) -> None:
+        """Add or replace a server; connections and tool schemas of its previous version are dropped."""
+        if (old := self.servers.get(server.name)) is not None:
+            self.catalog.invalidate(old.id)
+            await self.pool.invalidate(old.id)
+        self.servers[server.name] = server
+
+    async def remove(self, name: str) -> None:
+        if (old := self.servers.pop(name, None)) is not None:
+            self.catalog.invalidate(old.id)
+            await self.pool.invalidate(old.id)
 
     async def schemas(self, refs: list[McpToolsRef]) -> list[tuple[McpToolsRef, McpToolSchema]]:
         out: list[tuple[McpToolsRef, McpToolSchema]] = []
@@ -59,9 +77,7 @@ class McpToolProvider:
                 source="mcp",
                 server=schema.server,
                 tags=schema.tags,
-                approval=None
-                if ref.approval is None
-                else any(matches(s, schema.name, schema.tags) for s in ref.approval),
+                approval=approval_of(ref, self.server(ref.server), schema),
             )
             for ref, schema in await self.schemas(refs)
         ]

@@ -18,6 +18,13 @@ def build_fake_openai() -> tuple[FastAPI, list[dict[str, Any]]]:
     app = FastAPI()
     requests: list[dict[str, Any]] = []
 
+    @app.get("/v1/models")
+    async def models(request: Request):
+        requests.append({"models": True, "authorization": request.headers.get("authorization")})
+        if request.headers.get("authorization") != "Bearer sk-test-1234567890":
+            return JSONResponse({"error": {"message": "Invalid API key"}}, status_code=401)
+        return {"object": "list", "data": [{"id": "small"}, {"id": "large"}]}
+
     @app.post("/v1/chat/completions")
     async def completions(request: Request):
         body = await request.json()
