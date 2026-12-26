@@ -1,0 +1,24 @@
+# OpenRouter models and one MCP server. ${NAME} values come from .env.
+
+models:
+  - name: openrouter
+    base_url: https://openrouter.ai/api/v1
+    api_key: ${OPENROUTER_API_KEY}
+    models:
+      - {key: openrouter/free, title: OpenRouter Free}
+      - {key: anthropic/claude-sonnet-5-6, title: Claude Sonnet 5.6}
+      - {key: openai/gpt-6-luna, title: GPT-6 Luna}
+
+mcp_servers:
+  - name: my-server
+    url: http://host.docker.internal:8787/mcp    # your MCP server; host.docker.internal is this machine
+
+agents:
+  - name: assistant
+    title: Assistant
+    model: openrouter:openrouter/free
+    allowed_models: [openrouter:anthropic/claude-sonnet-5-6, openrouter:openai/gpt-6-luna]
+    instructions: You are a helpful assistant. Use available tools to assist users.
+    tools:
+      mcp:
+        - server: my-server
