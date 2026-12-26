@@ -73,7 +73,8 @@ class BuiltinTools(BaseModel):
 
 
 class AgentSpec(BaseModel):
-    model: str | None = None  # None → HARGENT_DEFAULT_MODEL
+    model: str | None = None  # default model; None → HARGENT_DEFAULT_MODEL
+    allowed_models: list[str] = Field(default_factory=list)  # users may pick these per thread
     instructions: str = "You are a helpful assistant."
     tools: ToolsSpec = Field(default_factory=ToolsSpec)
     builtin_tools: BuiltinTools = Field(default_factory=BuiltinTools)
@@ -106,7 +107,8 @@ class Agent(BaseModel):
     title: str = ""
     description: str = ""
     version: int = 1
-    model: str | None = None
+    model: str | None = None  # default model; None → HARGENT_DEFAULT_MODEL
+    allowed_models: list[str] = Field(default_factory=list)  # users may pick these per thread
     instructions: str = "You are a helpful assistant."
     starters: list[str] = Field(default_factory=list)  # suggested first messages in the chat UI
     tools: list[McpTools | CodeTools] = Field(default_factory=list)
@@ -143,6 +145,7 @@ class Agent(BaseModel):
         refs = [t.ref for t in self.tools if isinstance(t, McpTools)]
         return AgentSpec(
             model=self.model,
+            allowed_models=self.allowed_models,
             instructions=self.instructions,
             tools=ToolsSpec(mcp=refs),
             builtin_tools=self.builtin_tools,

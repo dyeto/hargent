@@ -232,11 +232,11 @@ async def _startup_checks(svc: Services) -> None:
             s.data_dir / "secret.key",
         )
     for agent in svc.agents.agents.values():
-        ref = agent.spec.model or s.default_model
-        try:
-            await svc.models.chat_model(ref)
-        except Exception as exc:
-            raise RuntimeError(f"Agent '{agent.name}' cannot use model '{ref}': {exc}") from exc
+        for ref in [agent.spec.model or s.default_model, *agent.spec.allowed_models]:
+            try:
+                await svc.models.chat_model(ref)
+            except Exception as exc:
+                raise RuntimeError(f"Agent '{agent.name}' cannot use model '{ref}': {exc}") from exc
     log.info("Hargent ready: agents %s", list(svc.agents.agents))
 
 

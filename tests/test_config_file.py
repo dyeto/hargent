@@ -110,3 +110,11 @@ def test_env_beats_yaml_default_model(tmp_path, monkeypatch):
         Hargent(config=path, settings=Settings(data_dir=tmp_path, _env_file=None)).settings.default_model
         == "from-env"
     )
+
+
+def test_allowed_models_from_yaml(tmp_path):
+    config = load_config(
+        write(tmp_path, "agents: [{name: a, model: small, allowed_models: [large]}]"), env_file=None
+    )
+    agent = config.build_agents()[0]
+    assert (agent.model, agent.allowed_models) == ("small", ["large"])

@@ -35,7 +35,15 @@ class SessionRepo(Protocol):
 
 
 class ThreadRepo(Protocol):
-    async def create(self, *, agent_id: str, agent_version: int, owner_id: str, title: str) -> Thread: ...
+    async def create(
+        self,
+        *,
+        agent_id: str,
+        agent_version: int,
+        owner_id: str,
+        title: str,
+        model_override: str | None = None,
+    ) -> Thread: ...
     async def get(self, thread_id: str, *, for_update: bool = False) -> Thread | None: ...
     async def list(self, where: QueryFilter, *, archived: bool = False, limit: int = 100) -> list[Thread]: ...
     async def update(self, thread_id: str, **fields: Any) -> None: ...

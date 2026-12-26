@@ -61,8 +61,11 @@ export class HargentClient {
       "GET",
       `/api/v1/threads/${id}`,
     );
-  createThread = (agent: string, message?: string) =>
-    this.request<{ thread: Thread; run?: Run }>("POST", "/api/v1/threads", { agent, message });
+  createThread = (agent: string, message?: string, model?: string | null) =>
+    this.request<{ thread: Thread; run?: Run }>("POST", "/api/v1/threads", { agent, message, model });
+  /** Model of the thread's next runs; null → the agent's default. */
+  setThreadModel = (id: string, model: string | null) =>
+    this.request<{ thread: Thread }>("PATCH", `/api/v1/threads/${id}`, { model });
   renameThread = (id: string, title: string) => this.request("PATCH", `/api/v1/threads/${id}`, { title });
   archiveThread = (id: string, archived: boolean) => this.request("PATCH", `/api/v1/threads/${id}`, { archived });
   deleteThread = (id: string) => this.request("DELETE", `/api/v1/threads/${id}`);

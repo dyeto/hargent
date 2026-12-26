@@ -27,11 +27,13 @@ class CreateThread(BaseModel):
     agent: str
     title: str | None = None
     message: str | None = None
+    model: str | None = None  # one of the agent's `allowed_models`; None → its default model
 
 
 class UpdateThread(BaseModel):
     title: str | None = Field(default=None, max_length=300)
     archived: bool | None = None
+    model: str | None = None  # model of the next runs; null → the agent's default model
 
 
 class CreateRun(BaseModel):
@@ -92,6 +94,8 @@ async def agents(request: Request, p: CurrentPrincipal) -> dict[str, Any]:
                 "kind": a.kind,
                 "version": a.version,
                 "starters": a.starters,
+                "model": svc.runs.default_model_of(a),
+                "allowed_models": a.allowed_models,
             }
             for a in svc.agents.agents.values()
         ]
@@ -118,7 +122,7 @@ async def agent_tools(name: str, request: Request, p: CurrentPrincipal) -> dict[
 @router.post("/threads", status_code=201)
 async def create_thread(body: CreateThread, request: Request, p: CurrentPrincipal) -> dict[str, Any]:
     svc = services(request)
-    thread = await svc.runs.create_thread(p, body.agent, body.title)
+    thread = await svc.runs.create_thread(p, body.agent, body.title, body.model)
     out: dict[str, Any] = {"thread": _thread(thread)}
     if body.message:
         out["run"] = _run(await svc.runs.start_run(p, thread.id, body.message))
@@ -153,7 +157,9 @@ async def get_thread(thread_id: str, request: Request, p: CurrentPrincipal) -> d
 async def update_thread(thread_id: str, body: UpdateThread, request: Request, p: CurrentPrincipal) -> dict:
     svc = services(request)
     thread = await svc.runs.thread_for(p, thread_id, "update")
-    fields = body.model_dump(exclude_none=True)
+    if "model" in body.model_fields_set:
+        await svc.runs.set_model(p, thread.id, body.model)
+    fields = body.model_dump(exclude_none=True, exclude={"model"})
     if fields:
         await svc.repos.threads.update(thread.id, **fields)
         await svc.events.append(thread.id, "thread.updated", fields)

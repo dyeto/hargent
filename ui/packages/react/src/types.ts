@@ -48,6 +48,8 @@ export type Thread = {
   agent_version: number;
   title: string;
   status: "idle" | "busy" | "interrupted" | "error";
+  /** Model the user picked for this thread; null → the agent's default model. */
+  model_override: string | null;
   last_seq: number;
   archived: boolean;
   created_at: string;
@@ -63,6 +65,10 @@ export type AgentInfo = {
   kind: string;
   version: number;
   starters: string[];
+  /** Default model reference. */
+  model: string;
+  /** Models users may pick per thread; empty → no model picker. */
+  allowed_models: string[];
 };
 
 /** Display info of one agent tool. */

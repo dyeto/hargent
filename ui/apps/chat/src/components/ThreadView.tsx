@@ -16,10 +16,11 @@ import {
   useHargentThread,
 } from "@hargent/react";
 import { ArrowDown, ArrowUp, Check, Copy, RefreshCw, Square, ThumbsDown, ThumbsUp } from "lucide-react";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { client } from "../client";
 import { ToolsContext } from "../lib/tools";
 import { MarkdownText } from "./Markdown";
+import { modelOptions, Picker } from "./Picker";
 import { ReasoningGroup, ReasoningText } from "./Reasoning";
 import { ThreadContext, useThread } from "./threadContext";
 import { ToolGroup, ToolLine } from "./ToolGroup";
@@ -40,6 +41,8 @@ export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, 
   const agentName = current?.agent_id ?? agent;
   const [sendError, setSendError] = useState<string | null>(null);
   const [tools, setTools] = useState<Record<string, ToolInfo>>({});
+  const [newModel, setNewModel] = useState<string | null>(null); // model picked before the first message
+  const agentInfo = agents.find((a) => a.name === agentName);
 
   useEffect(() => {
     if (current) onThreadChange(current);
@@ -62,7 +65,7 @@ export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, 
       setSendError(null);
       try {
         if (threadId) await thread.send(text);
-        else onCreated((await client.createThread(agent, text)).thread.id);
+        else onCreated((await client.createThread(agent, text, newModel)).thread.id);
       } catch (err) {
         setSendError(err instanceof HargentApiError ? err.message : String(err));
       }
@@ -85,7 +88,33 @@ export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, 
         <AssistantRuntimeProvider runtime={runtime}>
           <ThreadPrimitive.Root className="flex h-full flex-col">
             {threadId === null ? (
-              <Welcome agents={agents} agent={agent} onAgentChange={onAgentChange} sendError={sendError} />
+              <Welcome
+                agentInfo={agentInfo}
+                sendError={sendError}
+                pickers={
+                  <>
+                    {agents.length > 1 && (
+                      <Picker
+                        label="Agent"
+                        value={agent}
+                        options={agents.map((a) => ({ value: a.name, label: a.title, description: a.description }))}
+                        onChange={(name) => {
+                          setNewModel(null);
+                          onAgentChange(name);
+                        }}
+                      />
+                    )}
+                    {agentInfo && agentInfo.allowed_models.length > 0 && (
+                      <Picker
+                        label="Model"
+                        value={newModel ?? agentInfo.model}
+                        options={modelOptions(agentInfo.model, agentInfo.allowed_models)}
+                        onChange={setNewModel}
+                      />
+                    )}
+                  </>
+                }
+              />
             ) : (
               <>
                 <ThreadPrimitive.Viewport className="relative flex-1 overflow-y-auto">
@@ -124,7 +153,26 @@ export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, 
                     </div>
                   )}
                   {sendError && <p className="mb-2 text-xs text-red-700">{sendError}</p>}
-                  <Composer disabled={interrupted} />
+                  <Composer
+                    disabled={interrupted}
+                    pickers={
+                      current &&
+                      agentInfo &&
+                      agentInfo.allowed_models.length > 0 && (
+                        <Picker
+                          label="Model"
+                          value={current.model_override ?? agentInfo.model}
+                          options={modelOptions(agentInfo.model, agentInfo.allowed_models)}
+                          onChange={(model) => {
+                            setSendError(null);
+                            client
+                              .setThreadModel(current.id, model === agentInfo.model ? null : model)
+                              .catch((err) => setSendError(err instanceof HargentApiError ? err.message : String(err)));
+                          }}
+                        />
+                      )
+                    }
+                  />
                 </div>
               </>
             )}
@@ -135,38 +183,14 @@ export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, 
   );
 }
 
-function Welcome(props: {
-  agents: AgentInfo[];
-  agent: string;
-  onAgentChange: (name: string) => void;
-  sendError: string | null;
-}) {
-  const selected = props.agents.find((a) => a.name === props.agent);
+function Welcome(props: { agentInfo: AgentInfo | undefined; sendError: string | null; pickers: ReactNode }) {
   return (
     <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-4">
       <div className="w-full max-w-3xl">
         <h2 className="mb-6 text-center text-2xl font-semibold">What can I help with?</h2>
-        {props.agents.length > 1 && (
-          <div className="mb-4 grid gap-2 sm:grid-cols-2" role="radiogroup" aria-label="Agent">
-            {props.agents.map((a) => (
-              <button
-                key={a.name}
-                role="radio"
-                aria-checked={a.name === props.agent}
-                onClick={() => props.onAgentChange(a.name)}
-                className={`rounded-xl border px-3 py-2 text-left text-sm ${
-                  a.name === props.agent ? "border-zinc-900 bg-zinc-50" : "border-zinc-200 hover:border-zinc-400"
-                }`}
-              >
-                <div className="font-medium">{a.title}</div>
-                {a.description && <div className="mt-0.5 line-clamp-2 text-xs text-zinc-500">{a.description}</div>}
-              </button>
-            ))}
-          </div>
-        )}
         {props.sendError && <p className="mb-2 text-xs text-red-700">{props.sendError}</p>}
-        <Composer disabled={false} />
-        {selected && selected.starters.length > 0 && <Starters starters={selected.starters} />}
+        <Composer disabled={false} pickers={props.pickers} />
+        {props.agentInfo && props.agentInfo.starters.length > 0 && <Starters starters={props.agentInfo.starters} />}
       </div>
     </div>
   );
@@ -203,32 +227,35 @@ function Working() {
   );
 }
 
-function Composer({ disabled }: { disabled: boolean }) {
+function Composer({ disabled, pickers }: { disabled: boolean; pickers?: ReactNode }) {
   return (
-    <ComposerPrimitive.Root className="flex items-end gap-2 rounded-3xl border border-zinc-300 bg-white p-2 shadow-sm focus-within:border-zinc-500">
+    <ComposerPrimitive.Root className="flex flex-col rounded-3xl border border-zinc-300 bg-white p-2 shadow-sm focus-within:border-zinc-500">
       <ComposerPrimitive.Input
         autoFocus
         disabled={disabled}
         placeholder={disabled ? "Answer the pending approval first" : "Ask anything"}
         aria-label="Message"
-        className="max-h-48 flex-1 resize-none bg-transparent px-3 py-1.5 text-sm outline-none"
+        className="max-h-48 resize-none bg-transparent px-3 py-1.5 text-sm outline-none"
       />
-      <ThreadPrimitive.If running={false}>
-        <ComposerPrimitive.Send
-          aria-label="Send"
-          className="grid size-8 place-items-center rounded-full bg-zinc-900 text-white disabled:opacity-30"
-        >
-          <ArrowUp className="size-4" />
-        </ComposerPrimitive.Send>
-      </ThreadPrimitive.If>
-      <ThreadPrimitive.If running>
-        <ComposerPrimitive.Cancel
-          aria-label="Stop"
-          className="grid size-8 place-items-center rounded-full bg-zinc-900 text-white"
-        >
-          <Square className="size-3 fill-current" />
-        </ComposerPrimitive.Cancel>
-      </ThreadPrimitive.If>
+      <div className="flex items-center justify-end gap-1">
+        {pickers}
+        <ThreadPrimitive.If running={false}>
+          <ComposerPrimitive.Send
+            aria-label="Send"
+            className="grid size-8 place-items-center rounded-full bg-zinc-900 text-white disabled:opacity-30"
+          >
+            <ArrowUp className="size-4" />
+          </ComposerPrimitive.Send>
+        </ThreadPrimitive.If>
+        <ThreadPrimitive.If running>
+          <ComposerPrimitive.Cancel
+            aria-label="Stop"
+            className="grid size-8 place-items-center rounded-full bg-zinc-900 text-white"
+          >
+            <Square className="size-3 fill-current" />
+          </ComposerPrimitive.Cancel>
+        </ThreadPrimitive.If>
+      </div>
     </ComposerPrimitive.Root>
   );
 }

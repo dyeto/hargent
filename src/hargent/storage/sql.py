@@ -122,7 +122,15 @@ class SqlSessionRepo(_Repo):
 
 
 class SqlThreadRepo(_Repo):
-    async def create(self, *, agent_id: str, agent_version: int, owner_id: str, title: str) -> d.Thread:
+    async def create(
+        self,
+        *,
+        agent_id: str,
+        agent_version: int,
+        owner_id: str,
+        title: str,
+        model_override: str | None = None,
+    ) -> d.Thread:
         async with self.uow.session() as s:
             row = t.Thread(
                 tenant_id=self.tenant_id,
@@ -130,6 +138,7 @@ class SqlThreadRepo(_Repo):
                 agent_version=agent_version,
                 owner_id=owner_id,
                 title=title,
+                model_override=model_override,
             )
             s.add(row)
             await s.flush()

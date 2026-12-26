@@ -9,8 +9,9 @@ from typing import Any
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.types import Command
 
+from hargent.domain.agent import Agent
 from hargent.domain.context import RunContext
-from hargent.domain.errors import Conflict, Forbidden, NotFound
+from hargent.domain.errors import Conflict, Forbidden, HargentError, NotFound
 from hargent.domain.ids import new_id, utcnow
 from hargent.domain.models import Principal, Run, Thread
 from hargent.domain.policy import ResourceRef
@@ -80,7 +81,9 @@ class RunService:
 
     # --- threads ---------------------------------------------------------------------------
 
-    async def create_thread(self, principal: Principal, agent_name: str, title: str | None = None) -> Thread:
+    async def create_thread(
+        self, principal: Principal, agent_name: str, title: str | None = None, model: str | None = None
+    ) -> Thread:
         agent = self.agents.get(agent_name)
         decision = await self.policy.check(principal, "use", ResourceRef(type="agent", id=agent.name))
         if not decision.allowed:
@@ -90,7 +93,28 @@ class RunService:
             agent_version=agent.version,
             owner_id=principal.id,
             title=title or DEFAULT_TITLE,
+            model_override=self.model_override(agent, model),
         )
+
+    def default_model_of(self, agent: Agent) -> str:
+        return agent.spec.model or self.default_model
+
+    def model_override(self, agent: Agent, model: str | None) -> str | None:
+        """What a thread stores for the model a user picked: None for the agent's default model."""
+        if model is None or model == self.default_model_of(agent):
+            return None
+        if model not in agent.spec.allowed_models:
+            raise HargentError(
+                f"Agent '{agent.name}' does not offer model '{model}'", code="model_not_allowed"
+            )
+        return model
+
+    async def set_model(self, principal: Principal, thread_id: str, model: str | None) -> None:
+        """The model of the thread's next runs (None: the agent's default)."""
+        thread = await self.thread_for(principal, thread_id, "update")
+        override = self.model_override(self.agents.get(thread.agent_id), model)
+        await self.repos.threads.update(thread.id, model_override=override)
+        await self.events.append(thread.id, "thread.updated", {"model_override": override})
 
     async def upgrade_thread(self, principal: Principal, thread_id: str) -> Thread:
         thread = await self.thread_for(principal, thread_id, "update")
@@ -212,7 +236,9 @@ class RunService:
         regenerate: bool = False,
     ) -> Run:
         agent = self.agents.get(thread.agent_id)
-        model = thread.model_override or agent.spec.model or self.default_model
+        # A model the agent no longer offers falls back to its default.
+        allowed = thread.model_override in agent.spec.allowed_models
+        model = thread.model_override if allowed else self.default_model_of(agent)
         try:
             async with self.repos.transaction():
                 locked = await self.repos.threads.get(thread.id, for_update=True)

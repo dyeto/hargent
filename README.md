@@ -50,6 +50,14 @@ app = Hargent(
 
 `HARGENT_DEFAULT_MODEL` sets the model of agents that do not name one (default `fake`).
 
+`allowed_models` lets users pick another model per conversation, from a selector in the message box
+(no selector when the list is empty); the API refuses models not in the list:
+
+```python
+Agent(name="assistant", model="openrouter:openai/gpt-4.1-mini",
+      allowed_models=["openrouter:anthropic/claude-sonnet-5-6"])
+```
+
 ## Configuration file
 
 `hargent.yaml` declares models, MCP servers and agents without code; secrets are referenced as
