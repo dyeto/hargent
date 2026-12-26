@@ -92,6 +92,21 @@ class SqlUserRepo(_Repo):
             await s.flush()
             return d.User.model_validate(row)
 
+    async def list(self) -> list[d.User]:
+        async with self.uow.session() as s:
+            rows = await s.scalars(
+                select(t.User).where(t.User.tenant_id == self.tenant_id).order_by(t.User.created_at)
+            )
+            return [d.User.model_validate(r) for r in rows]
+
+    async def update(self, user_id: str, **fields: Any) -> None:
+        async with self.uow.session() as s:
+            await s.execute(
+                update(t.User)
+                .where(t.User.id == user_id, t.User.tenant_id == self.tenant_id)
+                .values(updated_at=utcnow(), **fields)
+            )
+
 
 class SqlSessionRepo(_Repo):
     async def create(self, *, user_id: str, token_hash: str, login_method: str, expires_at: datetime) -> None:
@@ -171,6 +186,13 @@ class SqlThreadRepo(_Repo):
             for table in (t.Event, t.InboxItem, t.Run):
                 await s.execute(delete(table).where(table.thread_id == thread_id))
             await s.execute(delete(t.Thread).where(t.Thread.id == thread_id))
+
+    async def count_for_agent(self, agent_id: str) -> int:
+        async with self.uow.session() as s:
+            stmt = select(func.count()).where(
+                t.Thread.tenant_id == self.tenant_id, t.Thread.agent_id == agent_id
+            )
+            return await s.scalar(stmt) or 0
 
     async def next_seq(self, thread_id: str) -> int:
         async with self.uow.session() as s:
@@ -350,6 +372,162 @@ class SqlFeedbackRepo(_Repo):
             return {r.message_id: r.rating for r in rows}
 
 
+class SqlAgentRepo(_Repo):
+    async def _row(self, s: AsyncSession, name: str) -> t.AgentRecord | None:
+        return await s.scalar(
+            select(t.AgentRecord).where(t.AgentRecord.tenant_id == self.tenant_id, t.AgentRecord.name == name)
+        )
+
+    async def list(self) -> list[d.StoredAgent]:
+        async with self.uow.session() as s:
+            rows = await s.scalars(
+                select(t.AgentRecord)
+                .where(t.AgentRecord.tenant_id == self.tenant_id)
+                .order_by(t.AgentRecord.name)
+            )
+            return [d.StoredAgent.model_validate(r) for r in rows]
+
+    async def get(self, name: str) -> d.StoredAgent | None:
+        async with self.uow.session() as s:
+            row = await self._row(s, name)
+            return d.StoredAgent.model_validate(row) if row else None
+
+    async def create(
+        self,
+        *,
+        name: str,
+        title: str,
+        description: str,
+        starters: list[str],
+        spec: dict[str, Any],
+        created_by: str | None,
+    ) -> d.StoredAgent:
+        async with self.uow.session() as s:
+            row = t.AgentRecord(
+                tenant_id=self.tenant_id,
+                name=name,
+                title=title,
+                description=description,
+                starters=starters,
+                version=1,
+                created_by=created_by,
+            )
+            s.add(row)
+            await s.flush()
+            s.add(
+                t.AgentVersionRecord(
+                    tenant_id=self.tenant_id, agent_id=row.id, version=1, spec=spec, created_by=created_by
+                )
+            )
+            await s.flush()
+            return d.StoredAgent.model_validate(row)
+
+    async def update(self, name: str, **fields: Any) -> None:
+        async with self.uow.session() as s:
+            await s.execute(
+                update(t.AgentRecord)
+                .where(t.AgentRecord.tenant_id == self.tenant_id, t.AgentRecord.name == name)
+                .values(updated_at=utcnow(), **fields)
+            )
+
+    async def publish(self, name: str, spec: dict[str, Any], created_by: str | None) -> int:
+        async with self.uow.session() as s:
+            row = await self._row(s, name)
+            if row is None:
+                raise KeyError(name)
+            row.version += 1
+            row.updated_at = utcnow()
+            s.add(
+                t.AgentVersionRecord(
+                    tenant_id=self.tenant_id,
+                    agent_id=row.id,
+                    version=row.version,
+                    spec=spec,
+                    created_by=created_by,
+                )
+            )
+            await s.flush()
+            return row.version
+
+    async def spec(self, name: str, version: int) -> dict[str, Any] | None:
+        async with self.uow.session() as s:
+            return await s.scalar(
+                select(t.AgentVersionRecord.spec)
+                .join(t.AgentRecord, t.AgentRecord.id == t.AgentVersionRecord.agent_id)
+                .where(
+                    t.AgentRecord.tenant_id == self.tenant_id,
+                    t.AgentRecord.name == name,
+                    t.AgentVersionRecord.version == version,
+                )
+            )
+
+    async def delete(self, name: str) -> None:
+        async with self.uow.session() as s:
+            row = await self._row(s, name)
+            if row is not None:
+                await s.execute(delete(t.AgentVersionRecord).where(t.AgentVersionRecord.agent_id == row.id))
+                await s.delete(row)
+
+
+class _NamedRepo(_Repo):
+    """Repository of named, versioned records (MCP servers, model providers)."""
+
+    table: Any
+    domain: Any
+
+    async def _row(self, s: AsyncSession, name: str) -> Any:
+        return await s.scalar(
+            select(self.table).where(self.table.tenant_id == self.tenant_id, self.table.name == name)
+        )
+
+    async def list(self) -> list[Any]:
+        async with self.uow.session() as s:
+            rows = await s.scalars(
+                select(self.table).where(self.table.tenant_id == self.tenant_id).order_by(self.table.name)
+            )
+            return [self.domain.model_validate(r) for r in rows]
+
+    async def get(self, name: str) -> Any:
+        async with self.uow.session() as s:
+            row = await self._row(s, name)
+            return self.domain.model_validate(row) if row else None
+
+    async def create(self, **fields: Any) -> Any:
+        async with self.uow.session() as s:
+            row = self.table(tenant_id=self.tenant_id, version=1, **fields)
+            s.add(row)
+            await s.flush()
+            return self.domain.model_validate(row)
+
+    async def update(self, name: str, **fields: Any) -> Any:
+        async with self.uow.session() as s:
+            row = await self._row(s, name)
+            if row is None:
+                raise KeyError(name)
+            for key, value in fields.items():
+                setattr(row, key, value)
+            row.version += 1
+            row.updated_at = utcnow()
+            await s.flush()
+            return self.domain.model_validate(row)
+
+    async def delete(self, name: str) -> None:
+        async with self.uow.session() as s:
+            await s.execute(
+                delete(self.table).where(self.table.tenant_id == self.tenant_id, self.table.name == name)
+            )
+
+
+class SqlMcpServerRepo(_NamedRepo):
+    table = t.McpServerRecord
+    domain = d.StoredMcpServer
+
+
+class SqlModelProviderRepo(_NamedRepo):
+    table = t.ModelProviderRecord
+    domain = d.StoredModelProvider
+
+
 class SqlRepositories:
     """`Repositories` backed by SQLAlchemy async: SQLite (development) or PostgreSQL."""
 
@@ -363,6 +541,9 @@ class SqlRepositories:
         self.events = SqlEventRepo(self._uow, tenant_id)
         self.inbox = SqlInboxRepo(self._uow, tenant_id)
         self.feedback = SqlFeedbackRepo(self._uow, tenant_id)
+        self.agents = SqlAgentRepo(self._uow, tenant_id)
+        self.mcp_servers = SqlMcpServerRepo(self._uow, tenant_id)
+        self.model_providers = SqlModelProviderRepo(self._uow, tenant_id)
 
     def transaction(self):  # -> AbstractAsyncContextManager[None]
         return self._uow.transaction()

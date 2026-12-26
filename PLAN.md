@@ -57,10 +57,11 @@ Built so far: local login + setup (CSRF, setup token), threads and runs (one act
 - DB tables + repos: Agent/AgentVersion, McpServer, ModelProviderConfig; `SecretBox` for API keys (19.3)
 - `/api/admin` CRUD + "Test & discover" for MCP servers and models; agent publish → thread "Use latest version"
 - Registry reads DB agents next to code agents; graph cache invalidated on version change
-- `ui/apps/admin`: models, MCP servers (tools + approval rules), agents, users
+- Admin pages in the chat app (`/admin`, from the user menu for admins): models, MCP servers (tools + approval
+  rules), agents, users (list, create, change role, disable); resources from code or `hargent.yaml` read-only,
+  database entries with the same name refused
 - MCP user-input hardening: http/sse only, https outside localhost, domain allow-list (11.1)
 - Chat UI: "Use latest version" button on threads (the upgrade endpoint exists)
-- Theming and branding from config: logo, name, colors, light and dark mode
 - Done when: an admin adds an MCP server and an agent from the UI, without restart
 
 ## 5. Agent features (5.2, 7.3, 8.2, 10)
@@ -103,6 +104,7 @@ Built so far: local login + setup (CSRF, setup token), threads and runs (one act
 - Audit sinks + AuditMiddleware (19.2); CORS, rate limits, SSRF-safe HTTP client (19.3); `/metrics`, `/readyz`
 - Files/attachments (5.1, 14.1); `@hargent/embed` widget (15); `/mcp` server surface (14.3)
 - UI: translations (`locale`), code splitting (700 KB bundle), accessibility and keyboard shortcuts
+- Theming and branding from config: logo, name, colors, light and dark mode
 - Publishing: PyPI package, `@hargent/react` on npm, Docker image; CI running tests, lint, typecheck; `docs/`
 
 ## Each step

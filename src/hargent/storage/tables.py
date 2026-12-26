@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Index, String, Text, text
+from sqlalchemy import JSON, DateTime, Float, ForeignKey, Index, String, Text, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from hargent.domain.ids import DEFAULT_TENANT, new_id, utcnow
@@ -121,3 +121,60 @@ class Feedback(Record, Base):
     comment: Mapped[str] = mapped_column(Text, default="")
 
     __table_args__ = (Index("uq_feedback_message_user", "thread_id", "message_id", "user_id", unique=True),)
+
+
+class AgentRecord(Record, Base):
+    """An agent created in the admin console; its spec lives in `agent_versions`."""
+
+    __tablename__ = "agents"
+    name: Mapped[str] = mapped_column(String(100))
+    title: Mapped[str] = mapped_column(String(200), default="")
+    description: Mapped[str] = mapped_column(Text, default="")
+    starters: Mapped[list[Any]] = mapped_column(default=list)
+    version: Mapped[int] = mapped_column(default=1)  # latest published version
+    enabled: Mapped[bool] = mapped_column(default=True)
+    created_by: Mapped[str | None] = mapped_column(String(36), default=None)
+
+    __table_args__ = (Index("uq_agents_tenant_name", "tenant_id", "name", unique=True),)
+
+
+class AgentVersionRecord(Record, Base):
+    __tablename__ = "agent_versions"
+    agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"))
+    version: Mapped[int]
+    spec: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    created_by: Mapped[str | None] = mapped_column(String(36), default=None)
+
+    __table_args__ = (Index("uq_agent_versions_agent_version", "agent_id", "version", unique=True),)
+
+
+class McpServerRecord(Record, Base):
+    """An MCP server added in the admin console (http or sse)."""
+
+    __tablename__ = "mcp_servers"
+    name: Mapped[str] = mapped_column(String(64))
+    title: Mapped[str] = mapped_column(String(200), default="")
+    description: Mapped[str] = mapped_column(Text, default="")
+    transport: Mapped[str] = mapped_column(String(10), default="http")
+    url: Mapped[str] = mapped_column(Text)
+    headers: Mapped[str | None] = mapped_column(Text, default=None)  # sealed JSON object
+    approval: Mapped[list[Any] | None] = mapped_column(default=None)
+    timeout_s: Mapped[float] = mapped_column(Float, default=30.0)
+    version: Mapped[int] = mapped_column(default=1)
+
+    __table_args__ = (Index("uq_mcp_servers_tenant_name", "tenant_id", "name", unique=True),)
+
+
+class ModelProviderRecord(Record, Base):
+    """A model provider added in the admin console."""
+
+    __tablename__ = "model_providers"
+    name: Mapped[str] = mapped_column(String(64))
+    type: Mapped[str] = mapped_column(String(32), default="openai_compatible")
+    base_url: Mapped[str | None] = mapped_column(Text, default=None)
+    api_key: Mapped[str | None] = mapped_column(Text, default=None)  # sealed
+    headers: Mapped[str | None] = mapped_column(Text, default=None)  # sealed JSON object
+    models: Mapped[list[Any]] = mapped_column(default=list)  # [{key, title}]
+    version: Mapped[int] = mapped_column(default=1)
+
+    __table_args__ = (Index("uq_model_providers_tenant_name", "tenant_id", "name", unique=True),)
