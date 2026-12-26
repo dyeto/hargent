@@ -21,6 +21,8 @@ models: []
 #  - name: openrouter                            # referenced as openrouter:<model id>
 #    base_url: https://openrouter.ai/api/v1
 #    api_key: ${OPENROUTER_API_KEY}
+#    models:                                     # optional: only these can be used; pickers show titles
+#      - {key: openrouter/free, title: OpenRouter free}
 
 mcp_servers: []
 #  - {name: tickets, url: http://localhost:9000/mcp}          # transport: http (default), sse, stdio

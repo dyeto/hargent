@@ -8,6 +8,7 @@ from langchain_openai import ChatOpenAI
 from pydantic import ValidationError
 
 from hargent import Agent, McpServer, ModelProviderConfig
+from hargent.domain.errors import HargentError
 from hargent.runtime.models import DefaultModelProvider
 from hargent.testing.models import EchoChatModel
 from hargent.testing.servers import serve
@@ -25,7 +26,11 @@ async def test_resolution_order_and_client_settings():
                 base_url="https://openrouter.ai/api/v1",
                 api_key="sk-or",
                 headers={"X-Title": "Hargent"},
-                models=["openai/gpt-5"],
+            ),
+            ModelProviderConfig(
+                name="litellm",
+                base_url="http://litellm:4000",
+                models=[{"key": "gpt-5", "title": "GPT-5"}, {"key": "claude-sonnet"}],
             ),
             ModelProviderConfig(name="ollama", base_url="http://localhost:11434/v1"),
             ModelProviderConfig(name="claude", type="anthropic", api_key="sk-ant"),
@@ -47,13 +52,39 @@ async def test_resolution_order_and_client_settings():
     assert isinstance(await provider.chat_model("fake"), EchoChatModel)
     assert await provider.chat_model("fast") is fast  # cached per reference
 
-    refs = [m.ref for m in await provider.list_models()]
-    assert refs == ["fake", "fast", "openrouter:openai/gpt-5"]
+    models = [(m.ref, m.title) for m in await provider.list_models()]
+    assert models == [
+        ("fake", "fake"),
+        ("fast", "fast"),
+        ("litellm:gpt-5", "GPT-5"),
+        ("litellm:claude-sonnet", "claude-sonnet"),
+    ]
+
+
+async def test_listed_models_only():
+    provider = DefaultModelProvider(
+        [ModelProviderConfig(name="litellm", base_url="http://litellm:4000", models=[{"key": "gpt-5"}])]
+    )
+    assert isinstance(await provider.chat_model("litellm:gpt-5"), ChatOpenAI)
+    with pytest.raises(HargentError, match="'gpt-6' is not in the models of provider 'litellm'"):
+        await provider.chat_model("litellm:gpt-6")
+
+
+async def test_unlisted_model_fails_at_startup(make_app):
+    h = make_app(
+        [Agent(name="assistant", model="litellm:gpt-5", allowed_models=["litellm:gpt-6"])],
+        model_providers=[ModelProviderConfig(name="litellm", base_url="http://x", models=[{"key": "gpt-5"}])],
+    )
+    with pytest.raises(RuntimeError, match="cannot use model 'litellm:gpt-6'"):
+        async with h.app.router.lifespan_context(h.app):
+            pass
 
 
 def test_invalid_provider_config():
     with pytest.raises(ValidationError):
         ModelProviderConfig(name="has:colon", base_url="http://x")
+    with pytest.raises(ValidationError, match="duplicate model keys"):
+        ModelProviderConfig(name="a", models=[{"key": "m"}, {"key": "m"}])
     with pytest.raises(ValueError, match="Duplicate"):
         DefaultModelProvider([ModelProviderConfig(name="a"), ModelProviderConfig(name="a")])
 
@@ -97,3 +128,17 @@ async def test_agent_runs_through_an_openai_compatible_endpoint(make_app, mcp_ur
             events = await api.events(thread_id, run_ended, since=str(last))
             final = [e for e in events if e["type"] == "message.completed"][-1]["data"]["message"]["content"]
             assert final.startswith("Got:") and "From gateway" in final
+
+
+async def test_agents_show_model_titles(make_app):
+    provider = ModelProviderConfig(
+        name="litellm",
+        base_url="http://litellm:4000",
+        api_key="k",
+        models=[{"key": "gpt-5", "title": "GPT-5"}, {"key": "claude-sonnet"}],
+    )
+    agent = Agent(name="assistant", model="litellm:gpt-5", allowed_models=["litellm:claude-sonnet"])
+    async with running(make_app([agent], model_providers=[provider])) as (api, _):
+        info = (await api.get("/api/v1/agents")).json()["agents"][0]
+        assert info["model"] == {"ref": "litellm:gpt-5", "title": "GPT-5"}
+        assert info["allowed_models"] == [{"ref": "litellm:claude-sonnet", "title": "claude-sonnet"}]

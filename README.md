@@ -40,7 +40,15 @@ from hargent import Agent, Hargent, ModelProviderConfig
 
 app = Hargent(
     model_providers=[
-        ModelProviderConfig(name="openrouter", base_url="https://openrouter.ai/api/v1", api_key="sk-or-..."),
+        ModelProviderConfig(
+            name="openrouter",
+            base_url="https://openrouter.ai/api/v1",
+            api_key="sk-or-...",
+            models=[  # optional: only these can be used; pickers show the titles
+                {"key": "anthropic/claude-sonnet-5-6", "title": "Claude Sonnet"},
+                {"key": "openai/gpt-4.1-mini", "title": "GPT-4.1 mini"},
+            ],
+        ),
         ModelProviderConfig(name="ollama", base_url="http://localhost:11434/v1"),
         ModelProviderConfig(name="anthropic", type="anthropic", api_key="sk-ant-..."),  # native API
     ],
@@ -57,6 +65,8 @@ app = Hargent(
 Agent(name="assistant", model="openrouter:openai/gpt-4.1-mini",
       allowed_models=["openrouter:anthropic/claude-sonnet-5-6"])
 ```
+
+The selector shows each model's `title` from its provider's `models`, or the reference when there is none.
 
 ## Configuration file
 

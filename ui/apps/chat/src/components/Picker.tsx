@@ -1,3 +1,4 @@
+import type { ModelChoice } from "@hargent/react";
 import { Check, ChevronDown } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
@@ -70,16 +71,9 @@ export function Picker(props: {
   );
 }
 
-/** Short label of a model reference: `openrouter:anthropic/claude-sonnet-5-6` → `claude-sonnet-5-6`. */
-export function modelLabel(ref: string): string {
-  const id = ref.includes(":") ? ref.slice(ref.indexOf(":") + 1) : ref;
-  return id.slice(id.lastIndexOf("/") + 1) || ref;
-}
-
-export function modelOptions(defaultModel: string, allowed: string[]): PickerOption[] {
-  return [defaultModel, ...allowed.filter((m) => m !== defaultModel)].map((m) => ({
-    value: m,
-    label: modelLabel(m),
-    description: m === defaultModel ? `${m} · default` : m,
+export function modelOptions(defaultModel: ModelChoice, allowed: ModelChoice[]): PickerOption[] {
+  return [defaultModel, ...allowed.filter((m) => m.ref !== defaultModel.ref)].map((m) => ({
+    value: m.ref,
+    label: m.title,
   }));
 }

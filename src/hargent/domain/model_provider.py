@@ -4,9 +4,20 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field, SecretStr, field_validator
 
 ProviderType = Literal["openai_compatible", "anthropic", "google"]
+
+
+class ModelEntry(BaseModel):
+    """A model a provider offers: `key` is its id at the provider, `title` what users see."""
+
+    key: str = Field(min_length=1)
+    title: str = ""
+
+    @property
+    def label(self) -> str:
+        return self.title or self.key
 
 
 class ModelProviderConfig(BaseModel):
@@ -22,4 +33,14 @@ class ModelProviderConfig(BaseModel):
     base_url: str | None = None
     api_key: SecretStr | None = None
     headers: dict[str, str] = Field(default_factory=dict)
-    models: list[str] = Field(default_factory=list)  # optional: model ids offered in model pickers
+    # When set, only these models can be referenced (`<name>:<key>`); empty: any model id.
+    models: list[ModelEntry] = Field(default_factory=list)
+
+    @field_validator("models")
+    @classmethod
+    def _unique_keys(cls, models: list[ModelEntry]) -> list[ModelEntry]:
+        keys = [m.key for m in models]
+        duplicates = sorted({k for k in keys if keys.count(k) > 1})
+        if duplicates:
+            raise ValueError(f"duplicate model keys {duplicates}")
+        return models

@@ -107,7 +107,7 @@ export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, 
                     {agentInfo && agentInfo.allowed_models.length > 0 && (
                       <Picker
                         label="Model"
-                        value={newModel ?? agentInfo.model}
+                        value={newModel ?? agentInfo.model.ref}
                         options={modelOptions(agentInfo.model, agentInfo.allowed_models)}
                         onChange={setNewModel}
                       />
@@ -161,12 +161,12 @@ export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, 
                       agentInfo.allowed_models.length > 0 && (
                         <Picker
                           label="Model"
-                          value={current.model_override ?? agentInfo.model}
+                          value={current.model_override ?? agentInfo.model.ref}
                           options={modelOptions(agentInfo.model, agentInfo.allowed_models)}
                           onChange={(model) => {
                             setSendError(null);
                             client
-                              .setThreadModel(current.id, model === agentInfo.model ? null : model)
+                              .setThreadModel(current.id, model === agentInfo.model.ref ? null : model)
                               .catch((err) => setSendError(err instanceof HargentApiError ? err.message : String(err)));
                           }}
                         />

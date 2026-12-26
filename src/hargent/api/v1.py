@@ -85,6 +85,11 @@ async def me(p: CurrentPrincipal) -> dict[str, Any]:
 @router.get("/agents")
 async def agents(request: Request, p: CurrentPrincipal) -> dict[str, Any]:
     svc = services(request)
+    titles = {m.ref: m.title for m in await svc.models.list_models()}
+
+    def choice(ref: str) -> dict[str, str]:
+        return {"ref": ref, "title": titles.get(ref, ref)}
+
     return {
         "agents": [
             {
@@ -94,8 +99,8 @@ async def agents(request: Request, p: CurrentPrincipal) -> dict[str, Any]:
                 "kind": a.kind,
                 "version": a.version,
                 "starters": a.starters,
-                "model": svc.runs.default_model_of(a),
-                "allowed_models": a.allowed_models,
+                "model": choice(svc.runs.default_model_of(a)),
+                "allowed_models": [choice(ref) for ref in a.allowed_models],
             }
             for a in svc.agents.agents.values()
         ]

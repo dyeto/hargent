@@ -199,7 +199,7 @@ Agent(
 | **SkillFile** | `skill_id`, `path`, `content` or `blob_key`, `mime_type`, `is_binary`, `is_executable` |
 | **SkillRevision** | `skill_id`, `version`, `body`, `files_digest`, `author_id` |
 | **Plugin** | `name`, `version`, `title`, `description`, `icon`, `mcp_servers[]`, `skills[]`, `approval_rules`, `source` (`catalog` \| `upload`), `installed_by`, `status` (`installed` \| `update_available` \| `disabled`) |
-| **ModelProviderConfig** | `name`, `type` (`openai_compatible` by default, covering OpenRouter, LiteLLM, vLLM, Ollama, ...; `anthropic` \| `google` \| `bedrock` for native APIs), `base_url`, `api_key` (secret), `headers`, `models[]` (`name`, `context_window`, `max_output`, `capabilities`). Models are referenced as `<provider name>:<model id>` (split at the first colon) |
+| **ModelProviderConfig** | `name`, `type` (`openai_compatible` by default, covering OpenRouter, LiteLLM, vLLM, Ollama, ...; `anthropic` \| `google` \| `bedrock` for native APIs), `base_url`, `api_key` (secret), `headers`, `models[]` (`key`, `title`, `context_window`, `max_output`, `capabilities`). Models are referenced as `<provider name>:<key>` (split at the first colon); when `models` is set, only its keys can be referenced, and model pickers show their `title` |
 
 ### 5.4 Identity and access
 
@@ -779,7 +779,7 @@ executor: {provider: worker, workers: 4, jobs_per_worker: 10}
 sandbox: {provider: docker, image: hargent/sandbox:latest}
 models:
   - {name: default, type: openai_compatible, base_url: http://litellm:4000, api_key: ${LITELLM_API_KEY},
-     models: [gpt-4.1, claude-sonnet]}
+     models: [{key: gpt-4.1, title: GPT-4.1}, {key: claude-sonnet, title: Claude Sonnet}]}
 mcp_servers:
   - {name: gitlab, transport: http, url: https://gitlab.example.com/mcp, auth_type: oauth}
 observability:

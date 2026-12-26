@@ -11,9 +11,10 @@ from hargent.domain.context import RunContext
 
 
 class ModelInfo(BaseModel):
-    ref: str
+    ref: str  # `<provider>:<key>`, an alias, or `fake`
     provider: str
-    name: str
+    key: str
+    title: str
 
 
 class ModelProvider(Protocol):

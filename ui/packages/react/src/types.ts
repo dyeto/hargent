@@ -65,11 +65,14 @@ export type AgentInfo = {
   kind: string;
   version: number;
   starters: string[];
-  /** Default model reference. */
-  model: string;
+  /** Default model. */
+  model: ModelChoice;
   /** Models users may pick per thread; empty → no model picker. */
-  allowed_models: string[];
+  allowed_models: ModelChoice[];
 };
+
+/** A model as users see it: its reference and its title. */
+export type ModelChoice = { ref: string; title: string };
 
 /** Display info of one agent tool. */
 export type ToolInfo = { name: string; title: string; source: "mcp" | "code" | "builtin"; server: string | null };

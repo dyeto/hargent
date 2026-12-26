@@ -24,7 +24,8 @@ def run_model(events):
 async def test_agent_lists_its_models(make_app):
     async with running(app(make_app)) as (api, _):
         agent = (await api.get("/api/v1/agents")).json()["agents"][0]
-        assert (agent["model"], agent["allowed_models"]) == ("small", ["large"])
+        assert agent["model"] == {"ref": "small", "title": "small"}
+        assert agent["allowed_models"] == [{"ref": "large", "title": "large"}]
 
 
 async def test_model_picked_for_a_new_thread(make_app):

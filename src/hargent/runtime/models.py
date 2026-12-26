@@ -54,16 +54,26 @@ class DefaultModelProvider:
             return EchoChatModel()
         provider_name, sep, model = target.partition(":")
         if sep and provider_name in self.providers:
+            provider = self.providers[provider_name]
             if not model:
                 raise HargentError(f"Model reference '{ref}' has no model id", code="invalid_model_ref")
-            return build_client(self.providers[provider_name], model)
+            keys = [m.key for m in provider.models]
+            if keys and model not in keys:
+                raise HargentError(
+                    f"Model '{model}' is not in the models of provider '{provider_name}': {keys}",
+                    code="model_not_listed",
+                )
+            return build_client(provider, model)
         return init_chat_model(target)
 
     async def list_models(self) -> list[ModelInfo]:
-        infos = [ModelInfo(ref="fake", provider="fake", name="fake")]
-        infos += [ModelInfo(ref=a, provider="alias", name=a) for a in self.aliases]
+        infos = [ModelInfo(ref="fake", provider="fake", key="fake", title="fake")]
+        infos += [ModelInfo(ref=a, provider="alias", key=a, title=a) for a in self.aliases]
         for p in self.providers.values():
-            infos += [ModelInfo(ref=f"{p.name}:{m}", provider=p.name, name=m) for m in p.models]
+            infos += [
+                ModelInfo(ref=f"{p.name}:{m.key}", provider=p.name, key=m.key, title=m.label)
+                for m in p.models
+            ]
         return infos
 
 
