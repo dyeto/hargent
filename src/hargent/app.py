@@ -22,7 +22,7 @@ from hargent.auth.service import AuthService
 from hargent.auth.sessions import SessionManager
 from hargent.config.loader import HargentConfig, load_config
 from hargent.config.settings import Settings
-from hargent.domain.agent import Agent
+from hargent.domain.agent import Agent, AnyAgent
 from hargent.domain.ids import utcnow
 from hargent.domain.mcp import McpServer
 from hargent.domain.model_provider import ModelProviderConfig
@@ -83,7 +83,7 @@ class Hargent:
         self,
         *,
         config: str | Path | None = None,
-        agents: list[Agent] | None = None,
+        agents: list[AnyAgent] | None = None,
         mcp_servers: list[McpServer] | None = None,
         login: list[LoginMethod] | None = None,
         model_providers: list[ModelProviderConfig] | None = None,
@@ -200,7 +200,7 @@ def _merge(kind: str, from_code: list, from_file: list) -> list:
     return [*from_code, *from_file]
 
 
-def _check_servers(agents: list[Agent], servers: list[McpServer]) -> list[McpServer]:
+def _check_servers(agents: list[AnyAgent], servers: list[McpServer]) -> list[McpServer]:
     """Server names are unique, and agents only reference declared servers."""
     names = [s.name for s in servers]
     duplicates = sorted({n for n in names if names.count(n) > 1})

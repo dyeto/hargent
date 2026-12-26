@@ -35,7 +35,8 @@ class DefaultToolProvider:
                         else any(fnmatchcase(tool.name, s) for s in source.approval),
                     )
                 )
-        infos.extend(ToolInfo(name=n, source="builtin") for n in spec.builtin_tools.enabled())
+        builtin = spec.builtin_tools.enabled() if spec.builtin_tools else []
+        infos.extend(ToolInfo(name=n, source="builtin") for n in builtin)
         names = [i.name for i in infos]
         duplicates = sorted({n for n in names if names.count(n) > 1})
         if duplicates:

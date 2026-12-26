@@ -155,9 +155,8 @@ app = Hargent(
 
 Custom orchestration and auth (illustrative):
 ```python
-from hargent import Hargent
+from hargent import Hargent, LangGraphAgent
 from hargent.auth import AuthProvider
-from hargent.langgraph import LangGraphAgent
 
 class MyCompanyAuth(AuthProvider):
     async def authenticate(self, request): ...

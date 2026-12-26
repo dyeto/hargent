@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -77,7 +78,7 @@ class AgentSpec(BaseModel):
     allowed_models: list[str] = Field(default_factory=list)  # users may pick these per thread
     instructions: str = "You are a helpful assistant."
     tools: ToolsSpec = Field(default_factory=ToolsSpec)
-    builtin_tools: BuiltinTools = Field(default_factory=BuiltinTools)
+    builtin_tools: BuiltinTools | None = Field(default_factory=BuiltinTools)  # None: no built-in tools
 
 
 @dataclass(frozen=True)
@@ -95,11 +96,8 @@ class CodeTools:
     approval: tuple[str, ...] | None = None  # tool names or globs that ask; None → no approval
 
 
-class Agent(BaseModel):
-    """A built-in agent declared in code:
-
-    `Agent(name="billing", tools=[mcp_tools("crm"), code_tools([get_rate])])`
-    """
+class _AgentBase(BaseModel):
+    """What every agent has: identity, chat UI details, models and tool sources."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -109,10 +107,8 @@ class Agent(BaseModel):
     version: int = 1
     model: str | None = None  # default model; None → HARGENT_DEFAULT_MODEL
     allowed_models: list[str] = Field(default_factory=list)  # users may pick these per thread
-    instructions: str = "You are a helpful assistant."
     starters: list[str] = Field(default_factory=list)  # suggested first messages in the chat UI
     tools: list[McpTools | CodeTools] = Field(default_factory=list)
-    builtin_tools: BuiltinTools = Field(default_factory=BuiltinTools)
 
     @field_validator("tools", mode="before")
     @classmethod
@@ -125,34 +121,87 @@ class Agent(BaseModel):
         return items
 
     @model_validator(mode="after")
-    def _unique_names(self) -> Agent:
-        names = [t.name for source in self.code_tools for t in source.tools] + self.builtin_tools.enabled()
+    def _unique_names(self) -> _AgentBase:
+        names = [t.name for source in self.code_tools for t in source.tools] + self._builtin_names()
         duplicates = sorted({n for n in names if names.count(n) > 1})
         if duplicates:
             raise ValueError(f"agent '{self.name}': duplicate tool names {duplicates}")
         return self
 
-    @property
-    def kind(self) -> Literal["builtin", "graph"]:
-        return "builtin"
+    def _builtin_names(self) -> list[str]:
+        return []
 
     @property
     def code_tools(self) -> list[CodeTools]:
         return [t for t in self.tools if isinstance(t, CodeTools)]
 
     @property
+    def mcp_refs(self) -> list[McpToolsRef]:
+        return [t.ref for t in self.tools if isinstance(t, McpTools)]
+
+
+class Agent(_AgentBase):
+    """An agent Hargent builds from its settings:
+
+    `Agent(name="billing", tools=[mcp_tools("crm"), code_tools([get_rate])])`
+    """
+
+    instructions: str = "You are a helpful assistant."
+    builtin_tools: BuiltinTools = Field(default_factory=BuiltinTools)
+
+    def _builtin_names(self) -> list[str]:
+        return self.builtin_tools.enabled()
+
+    @property
+    def kind(self) -> Literal["builtin", "langgraph"]:
+        return "builtin"
+
+    @property
     def spec(self) -> AgentSpec:
-        refs = [t.ref for t in self.tools if isinstance(t, McpTools)]
         return AgentSpec(
             model=self.model,
             allowed_models=self.allowed_models,
             instructions=self.instructions,
-            tools=ToolsSpec(mcp=refs),
+            tools=ToolsSpec(mcp=self.mcp_refs),
             builtin_tools=self.builtin_tools,
         )
 
     def current(self) -> AgentVersion:
         return AgentVersion(agent=self.name, version=self.version, spec=self.spec, code=self.code_tools)
+
+
+class LangGraphAgent(_AgentBase):
+    """An agent whose LangGraph graph you write:
+
+    `LangGraphAgent(name="claims", graph=build, tools=[mcp_tools("crm")])`
+
+    `graph(deps)` is called once per agent version, with the agent's tools and models
+    (`hargent.agents.LangGraphDeps`), and returns a `StateGraph` or a compiled graph; it may be async.
+    Nodes get the run's user, thread and model from the runtime context (`RunContext`).
+    """
+
+    graph: Callable[..., Any]
+
+    @property
+    def kind(self) -> Literal["builtin", "langgraph"]:
+        return "langgraph"
+
+    @property
+    def spec(self) -> AgentSpec:
+        return AgentSpec(
+            model=self.model,
+            allowed_models=self.allowed_models,
+            tools=ToolsSpec(mcp=self.mcp_refs),
+            builtin_tools=None,
+        )
+
+    def current(self) -> AgentVersion:
+        return AgentVersion(
+            agent=self.name, version=self.version, spec=self.spec, code=self.code_tools, graph=self.graph
+        )
+
+
+AnyAgent = Agent | LangGraphAgent
 
 
 class AgentVersion(BaseModel):
@@ -162,3 +211,4 @@ class AgentVersion(BaseModel):
     version: int
     spec: AgentSpec
     code: list[CodeTools] = Field(default_factory=list, exclude=True)  # code agents only, not serialized
+    graph: Callable[..., Any] | None = Field(default=None, exclude=True)  # LangGraph agents only

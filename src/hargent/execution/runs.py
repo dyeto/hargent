@@ -9,7 +9,7 @@ from typing import Any
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.types import Command
 
-from hargent.domain.agent import Agent
+from hargent.domain.agent import AnyAgent
 from hargent.domain.context import RunContext
 from hargent.domain.errors import Conflict, Forbidden, HargentError, NotFound
 from hargent.domain.ids import new_id, utcnow
@@ -96,10 +96,10 @@ class RunService:
             model_override=self.model_override(agent, model),
         )
 
-    def default_model_of(self, agent: Agent) -> str:
+    def default_model_of(self, agent: AnyAgent) -> str:
         return agent.spec.model or self.default_model
 
-    def model_override(self, agent: Agent, model: str | None) -> str | None:
+    def model_override(self, agent: AnyAgent, model: str | None) -> str | None:
         """What a thread stores for the model a user picked: None for the agent's default model."""
         if model is None or model == self.default_model_of(agent):
             return None
