@@ -46,16 +46,19 @@ export function Sidebar(props: Props) {
 
   return (
     <aside className="flex h-full w-64 shrink-0 flex-col bg-zinc-50" aria-label="Conversations">
-      <div className="flex items-center justify-between px-3 pt-3 pb-2">
+      <div className="flex items-center justify-between py-3 pr-3 pl-5">
+        <span className="font-semibold">Hargent</span>
         <button className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200" aria-label="Close sidebar" onClick={props.onCollapse}>
           <PanelLeft className="size-5" />
         </button>
-        <span className="font-semibold">Hargent</span>
-        <button className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200" aria-label="New chat" onClick={() => props.onSelect(null)}>
-          <SquarePen className="size-5" />
-        </button>
       </div>
       <div className="px-3 pb-2">
+        <button
+          className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-sm hover:bg-zinc-100"
+          onClick={() => props.onSelect(null)}
+        >
+          <SquarePen className="size-4 shrink-0" /> New chat
+        </button>
         <label className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-zinc-500 focus-within:bg-white hover:bg-zinc-100">
           <Search className="size-4 shrink-0" />
           <input
