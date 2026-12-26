@@ -108,6 +108,7 @@ class Agent(BaseModel):
     version: int = 1
     model: str | None = None
     instructions: str = "You are a helpful assistant."
+    starters: list[str] = Field(default_factory=list)  # suggested first messages in the chat UI
     tools: list[McpTools | CodeTools] = Field(default_factory=list)
     builtin_tools: BuiltinTools = Field(default_factory=BuiltinTools)
 

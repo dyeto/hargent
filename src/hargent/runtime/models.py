@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from langchain.chat_models import init_chat_model
 from langchain_core.language_models import BaseChatModel
+from langchain_core.outputs import ChatGenerationChunk
+from langchain_openai import ChatOpenAI
 
 from hargent.domain.context import RunContext
 from hargent.domain.errors import HargentError
@@ -68,9 +70,7 @@ class DefaultModelProvider:
 def build_client(provider: ModelProviderConfig, model: str) -> BaseChatModel:
     key = provider.api_key.get_secret_value() if provider.api_key else None
     if provider.type == "openai_compatible":
-        from langchain_openai import ChatOpenAI
-
-        return ChatOpenAI(
+        return OpenAICompatibleChat(
             model=model,
             base_url=provider.base_url,
             api_key=key or NO_KEY,
@@ -87,3 +87,22 @@ def build_client(provider: ModelProviderConfig, model: str) -> BaseChatModel:
 
         return ChatGoogleGenerativeAI(model=model, google_api_key=key)
     raise ValueError(f"Unknown provider type {provider.type}")
+
+
+class OpenAICompatibleChat(ChatOpenAI):
+    """ChatOpenAI that also keeps the reasoning deltas OpenAI-compatible providers send
+    (`reasoning` on OpenRouter, `reasoning_content` on vLLM and DeepSeek)."""
+
+    def _convert_chunk_to_generation_chunk(
+        self, chunk: dict, default_chunk_class: type, base_generation_info: dict | None
+    ) -> ChatGenerationChunk | None:
+        generation = super()._convert_chunk_to_generation_chunk(
+            chunk, default_chunk_class, base_generation_info
+        )
+        choices = chunk.get("choices") or []
+        if generation is not None and choices:
+            delta = choices[0].get("delta") or {}
+            reasoning = delta.get("reasoning") or delta.get("reasoning_content")
+            if isinstance(reasoning, str) and reasoning:
+                generation.message.additional_kwargs["reasoning_content"] = reasoning
+        return generation

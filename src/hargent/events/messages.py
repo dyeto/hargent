@@ -21,13 +21,17 @@ def text_of(content: Any) -> str:
     return ""
 
 
-def reasoning_of(content: Any) -> str:
-    if not isinstance(content, list):
-        return ""
+def reasoning_of(message: BaseMessage) -> str:
+    """Reasoning from content blocks (Anthropic, Google, OpenAI Responses) or from the
+    `reasoning_content` field OpenAI-compatible providers send."""
     parts = []
-    for block in content:
-        if isinstance(block, dict) and block.get("type") in ("reasoning", "thinking"):
-            parts.append(block.get("reasoning") or block.get("thinking") or "")
+    if isinstance(message.content, list):
+        for block in message.content:
+            if isinstance(block, dict) and block.get("type") in ("reasoning", "thinking"):
+                parts.append(block.get("reasoning") or block.get("thinking") or "")
+    extra = message.additional_kwargs.get("reasoning_content")
+    if isinstance(extra, str):
+        parts.append(extra)
     return "".join(parts)
 
 
@@ -49,7 +53,7 @@ def serialize_message(message: BaseMessage) -> dict[str, Any]:
         out["tool_calls"] = [
             {"id": c["id"], "name": c["name"], "args": c["args"]} for c in message.tool_calls
         ]
-        if reasoning := reasoning_of(message.content):
+        if reasoning := reasoning_of(message):
             out["reasoning"] = reasoning
     if isinstance(message, ToolMessage):
         out["tool_call_id"] = message.tool_call_id

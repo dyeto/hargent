@@ -76,6 +76,18 @@ class InboxRepo(Protocol):
     async def update(self, item_id: str, **fields: Any) -> None: ...
 
 
+class FeedbackRepo(Protocol):
+    async def set(
+        self, *, thread_id: str, message_id: str, user_id: str, rating: str | None, comment: str
+    ) -> None:
+        """Store or replace the user's rating of a message; `rating=None` removes it."""
+        ...
+
+    async def for_thread(self, thread_id: str, user_id: str) -> dict[str, str]:
+        """message id → rating, for one user."""
+        ...
+
+
 class Repositories(Protocol):
     users: UserRepo
     sessions: SessionRepo
@@ -83,6 +95,7 @@ class Repositories(Protocol):
     runs: RunRepo
     events: EventRepo
     inbox: InboxRepo
+    feedback: FeedbackRepo
 
     def transaction(self) -> AbstractAsyncContextManager[None]: ...
     async def migrate(self) -> None: ...

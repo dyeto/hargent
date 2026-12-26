@@ -82,7 +82,7 @@ class LangGraphTranslator:
             await self.emit("message.started", {"message_id": message.id, "role": "assistant"}, ns)
         if text := text_of(message.content):
             self._append_delta("message.delta", message.id, "", {"message_id": message.id, "delta": text}, ns)
-        if reasoning := reasoning_of(message.content):
+        if reasoning := reasoning_of(message):
             self._append_delta(
                 "reasoning.delta", message.id, "", {"message_id": message.id, "delta": reasoning}, ns
             )

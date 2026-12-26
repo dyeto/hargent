@@ -73,6 +73,10 @@ async def test_agent_runs_through_an_openai_compatible_endpoint(make_app, mcp_ur
             assert events[-1]["type"] == "run.completed", events[-1]
             text = "".join(e["data"]["delta"] for e in events if e["type"] == "message.delta")
             assert text.strip() == "Hi from some/model-x"
+            reasoning = "".join(e["data"]["delta"] for e in events if e["type"] == "reasoning.delta")
+            assert reasoning == "Thinking briefly."
+            history = (await api.get(f"/api/v1/threads/{thread_id}/messages")).json()["messages"]
+            assert history[-1]["reasoning"] == "Thinking briefly."
             assert requests[-1]["authorization"] == "Bearer sk-test"
             assert requests[-1]["body"]["stream"] is True
             assert any(t["function"]["name"] == "demo__create_ticket" for t in requests[-1]["body"]["tools"])

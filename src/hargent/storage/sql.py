@@ -309,6 +309,38 @@ class SqlInboxRepo(_Repo):
             )
 
 
+class SqlFeedbackRepo(_Repo):
+    async def set(
+        self, *, thread_id: str, message_id: str, user_id: str, rating: str | None, comment: str
+    ) -> None:
+        async with self.uow.session() as s:
+            await s.execute(
+                delete(t.Feedback).where(
+                    t.Feedback.thread_id == thread_id,
+                    t.Feedback.message_id == message_id,
+                    t.Feedback.user_id == user_id,
+                )
+            )
+            if rating is not None:
+                s.add(
+                    t.Feedback(
+                        tenant_id=self.tenant_id,
+                        thread_id=thread_id,
+                        message_id=message_id,
+                        user_id=user_id,
+                        rating=rating,
+                        comment=comment,
+                    )
+                )
+
+    async def for_thread(self, thread_id: str, user_id: str) -> dict[str, str]:
+        async with self.uow.session() as s:
+            rows = await s.scalars(
+                select(t.Feedback).where(t.Feedback.thread_id == thread_id, t.Feedback.user_id == user_id)
+            )
+            return {r.message_id: r.rating for r in rows}
+
+
 class SqlRepositories:
     """`Repositories` backed by SQLAlchemy async: SQLite (development) or PostgreSQL."""
 
@@ -321,6 +353,7 @@ class SqlRepositories:
         self.runs = SqlRunRepo(self._uow, tenant_id)
         self.events = SqlEventRepo(self._uow, tenant_id)
         self.inbox = SqlInboxRepo(self._uow, tenant_id)
+        self.feedback = SqlFeedbackRepo(self._uow, tenant_id)
 
     def transaction(self):  # -> AbstractAsyncContextManager[None]
         return self._uow.transaction()

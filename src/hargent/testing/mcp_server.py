@@ -12,17 +12,19 @@ def build_demo_server() -> FastMCP:
     server = FastMCP("hargent-demo", stateless_http=False)
     tickets: list[dict[str, str]] = []
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @server.tool(title="Get the time", annotations=ToolAnnotations(readOnlyHint=True))
     def get_time() -> str:
         """Current UTC time (read-only)."""
         return datetime.now(UTC).isoformat(timespec="seconds")
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @server.tool(title="List tickets", annotations=ToolAnnotations(readOnlyHint=True))
     def list_tickets() -> list[dict[str, str]]:
         """List tickets (read-only)."""
         return tickets
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))
+    @server.tool(
+        title="Create a ticket", annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False)
+    )
     def create_ticket(title: str, priority: str = "normal") -> dict[str, str]:
         """Create a ticket (write: requires approval)."""
         ticket = {"id": f"T-{len(tickets) + 1}", "title": title, "priority": priority}

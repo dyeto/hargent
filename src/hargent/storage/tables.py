@@ -108,3 +108,16 @@ class InboxItem(Record, Base):
     status: Mapped[str] = mapped_column(String(20), default="pending")
     response: Mapped[dict[str, Any] | None] = mapped_column(default=None)
     responded_by: Mapped[str | None] = mapped_column(String(36), default=None)
+
+
+class Feedback(Record, Base):
+    """One rating per user and message."""
+
+    __tablename__ = "feedback"
+    thread_id: Mapped[str] = mapped_column(ForeignKey("threads.id", ondelete="CASCADE"), index=True)
+    message_id: Mapped[str] = mapped_column(String(100))
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    rating: Mapped[str] = mapped_column(String(10))  # up | down
+    comment: Mapped[str] = mapped_column(Text, default="")
+
+    __table_args__ = (Index("uq_feedback_message_user", "thread_id", "message_id", "user_id", unique=True),)

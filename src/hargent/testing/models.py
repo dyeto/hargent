@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator, Sequence
-from typing import Any
+from typing import Any, ClassVar
 
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
 from langchain_core.language_models import BaseChatModel
@@ -19,6 +19,7 @@ from hargent.events.messages import text_of
 
 class _ToolAwareModel(BaseChatModel):
     tool_names: list[str] = []
+    generates_titles: ClassVar[bool] = False  # titles fall back to the first line of the message
 
     def bind_tools(self, tools: Sequence[Any], **kwargs: Any) -> _ToolAwareModel:
         names = [
