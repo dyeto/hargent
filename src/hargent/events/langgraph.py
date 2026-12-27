@@ -25,6 +25,8 @@ def _ns(raw: tuple[str, ...]) -> list[str]:
 
 
 TASK_TOOL = "task"  # the tool that runs a subagent
+# State keys with their own events (or none); any other key changed by a node goes out as `state.updated`.
+OWN_EVENTS = {"messages", "todos", "files", "jump_to", "structured_response"}
 
 
 class LangGraphTranslator:
@@ -145,6 +147,15 @@ class LangGraphTranslator:
                     await self._on_tool_message(message, ns, update.get("files"))
             if "todos" in update:
                 await self.emit("state.todos", {"todos": update["todos"]}, ns)
+            if update.get("files"):
+                await self.emit("state.files", {"files": _file_changes(update["files"])}, ns)
+            patch = [
+                {"op": "replace", "path": f"/{key}", "value": _plain(value)}
+                for key, value in update.items()
+                if key not in OWN_EVENTS and not key.startswith("_")
+            ]
+            if patch:
+                await self.emit("state.updated", {"patch": patch}, ns)
 
     async def _on_ai_message(self, message: AIMessage, ns: list[str]) -> None:
         if ns:
@@ -213,6 +224,24 @@ class LangGraphTranslator:
                         },
                         ns,
                     )
+
+
+def _file_changes(files: dict[str, Any]) -> dict[str, dict[str, Any] | None]:
+    """Changed files: path → `{size}` (characters), or None when deleted."""
+    out: dict[str, dict[str, Any] | None] = {}
+    for path, data in files.items():
+        if data is None:
+            out[path] = None
+        else:
+            content = data.get("content", "") if isinstance(data, dict) else data
+            text = "\n".join(content) if isinstance(content, list) else str(content)
+            out[path] = {"size": len(text)}
+    return out
+
+
+def _plain(value: Any) -> Any:
+    """A JSON value for the event log (objects it cannot encode become strings)."""
+    return json.loads(json.dumps(value, default=str))
 
 
 def _tool_calls_in(value: Any) -> list[dict[str, Any]]:

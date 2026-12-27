@@ -26,6 +26,7 @@ import { modelOptions, Picker } from "./Picker";
 import { ReasoningGroup, ReasoningText } from "./Reasoning";
 import { ThreadContext, useThread } from "./threadContext";
 import { LooseApprovals, ToolGroup, ToolLine } from "./ToolGroup";
+import { Todos } from "./Todos";
 
 type Props = {
   threadId: string | null;
@@ -176,6 +177,7 @@ export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, 
                       </button>
                     </div>
                   )}
+                  <Todos todos={thread.state.todos} running={thread.state.running} />
                   {interrupted && (
                     <div className="mb-2 flex items-center justify-between rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">
                       <span>

@@ -1,4 +1,4 @@
-import type { AgentInfo, Answer, ApiMessage, ChatConfig, InboxItem, Me, Rating, Run, Thread, ToolInfo } from "./types";
+import type { AgentInfo, Answer, ApiMessage, ChatConfig, InboxItem, Me, Rating, Run, Thread, Todo, ToolInfo } from "./types";
 
 export class HargentApiError extends Error {
   constructor(
@@ -74,7 +74,7 @@ export class HargentClient {
   archiveThread = (id: string, archived: boolean) => this.request("PATCH", `/api/v1/threads/${id}`, { archived });
   deleteThread = (id: string) => this.request("DELETE", `/api/v1/threads/${id}`);
   messages = (id: string) =>
-    this.request<{ messages: ApiMessage[]; feedback: Record<string, Rating>; last_seq: number }>(
+    this.request<{ messages: ApiMessage[]; todos?: Todo[]; feedback: Record<string, Rating>; last_seq: number }>(
       "GET",
       `/api/v1/threads/${id}/messages`,
     );

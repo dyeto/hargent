@@ -14,6 +14,9 @@ export type HargentEvent = {
 
 export type ToolCall = { id: string; name: string; args: Record<string, unknown> };
 
+/** One item of the agent's todo list (`write_todos`). */
+export type Todo = { content: string; status: "pending" | "in_progress" | "completed" };
+
 /** Usage of one model response, as far as the server's `chat.show_usage` allows. */
 export type MessageUsage = {
   model: string;

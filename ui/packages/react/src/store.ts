@@ -1,4 +1,4 @@
-import type { ApiMessage, HargentEvent, InboxItem, MessageUsage, Rating, Thread, ToolCall } from "./types";
+import type { ApiMessage, HargentEvent, InboxItem, MessageUsage, Rating, Thread, Todo, ToolCall } from "./types";
 
 export type ToolState = {
   status: "pending" | "running" | "done" | "error";
@@ -34,6 +34,8 @@ export type ThreadState = {
   tools: Record<string, ToolState>;
   inbox: Record<string, InboxItem>;
   subagents: Record<string, SubagentRun>;
+  /** The agent's todo list, as it last wrote it. */
+  todos: Todo[];
   running: boolean;
   activeRunId: string | null;
   error: string | null;
@@ -48,6 +50,7 @@ export const emptyState: ThreadState = {
   tools: {},
   inbox: {},
   subagents: {},
+  todos: [],
   running: false,
   activeRunId: null,
   error: null,
@@ -92,8 +95,9 @@ export function fromHistory(
   messages: ApiMessage[],
   inbox: InboxItem[],
   feedback: Record<string, Rating> = {},
+  todos: Todo[] = [],
 ): ThreadState {
-  let state: ThreadState = { ...emptyState, thread, running: thread.status === "busy", feedback };
+  let state: ThreadState = { ...emptyState, thread, running: thread.status === "busy", feedback, todos };
   for (const m of messages) state = applyApiMessage(state, m);
   for (const item of inbox) state = { ...state, inbox: { ...state.inbox, [item.item_id]: item } };
   return state;
@@ -157,6 +161,8 @@ export function reduce(state: ThreadState, event: HargentEvent): ThreadState {
     case "tool.completed":
     case "tool.failed":
       return applyApiMessage(s, d.message as ApiMessage);
+    case "state.todos":
+      return { ...s, todos: (d.todos as Todo[]) ?? [] };
     case "subagent.started":
       return {
         ...s,

@@ -25,6 +25,16 @@ describe("thread store", () => {
     expect(s.order).toEqual(["m1"]);
   });
 
+  it("keeps the latest todo list", () => {
+    const todos = [{ content: "A", status: "in_progress" }];
+    let s = fromHistory(thread, [], [], {}, [{ content: "Old", status: "pending" }]);
+    expect(s.todos[0]?.content).toBe("Old");
+    s = reduce(s, ev("state.todos", { todos }));
+    expect(s.todos).toEqual(todos);
+    s = reduce(s, { ...ev("state.todos", { todos: [] }), ns: ["researcher"] });
+    expect(s.todos).toEqual(todos); // a subagent's list stays its own
+  });
+
   it("keeps a subagent's steps out of the conversation", () => {
     const inner = (type: string, data: Record<string, unknown>) => ({ ...ev(type, data), ns: ["researcher"] });
     let s = reduce(emptyState, ev("message.completed", {

@@ -21,7 +21,7 @@ export function useHargentThread(client: HargentClient, threadId: string | null)
     (async () => {
       const [detail, history] = await Promise.all([client.thread(threadId), client.messages(threadId)]);
       if (closed) return;
-      const initial = fromHistory(detail.thread, history.messages, detail.inbox, history.feedback);
+      const initial = fromHistory(detail.thread, history.messages, detail.inbox, history.feedback, history.todos);
       setState({ ...initial, running: detail.active_run !== null, activeRunId: detail.active_run?.id ?? null });
       unsubscribe = subscribeThread(
         client.streamUrl(threadId, history.last_seq),
