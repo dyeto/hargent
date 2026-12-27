@@ -95,6 +95,9 @@ class InboxRepo(Protocol):
     async def list_for_run(self, run_id: str) -> list[InboxItem]: ...
     async def list_pending(self, where: QueryFilter, *, thread_id: str | None = None) -> list[InboxItem]: ...
     async def update(self, item_id: str, **fields: Any) -> None: ...
+    async def list_expired(self, now: datetime) -> list[InboxItem]:
+        """Pending items whose `expires_at` has passed."""
+        ...
 
 
 class FeedbackRepo(Protocol):
@@ -155,6 +158,21 @@ class ModelProviderRepo(Protocol):
     async def delete(self, name: str) -> None: ...
 
 
+class UsageRepo(Protocol):
+    async def add(self, rows: list[dict[str, Any]]) -> None:
+        """One row per run and model: `run_id`, `thread_id`, `user_id`, `agent_id`, `model`, token
+        counts and `cost`."""
+        ...
+
+    async def for_runs(self, run_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """Token counts and cost per run (summed over models)."""
+        ...
+
+    async def totals(self, group_by: str, since: datetime | None = None) -> list[dict[str, Any]]:
+        """Sums per `user_id`, `agent_id` or `model` (key `key`), largest cost first."""
+        ...
+
+
 class Repositories(Protocol):
     users: UserRepo
     sessions: SessionRepo
@@ -166,6 +184,7 @@ class Repositories(Protocol):
     agents: AgentRepo
     mcp_servers: McpServerRepo
     model_providers: ModelProviderRepo
+    usage: UsageRepo
 
     def transaction(self) -> AbstractAsyncContextManager[None]: ...
     async def migrate(self) -> None: ...

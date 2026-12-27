@@ -119,6 +119,24 @@ Agent(name="assistant", model="openrouter:openai/gpt-4.1-mini",
 
 ![Model selector](docs/screenshots/model-menu.png)
 
+### Usage
+
+Every run records its token counts per model (input, output, cached, reasoning). A model's `price`
+(USD per million tokens) adds the cost:
+
+```python
+{"key": "openai/gpt-4.1-mini", "title": "GPT-4.1 mini",
+ "price": {"input": 0.4, "output": 1.6, "cache_read": 0.1}}   # cache prices default to the input price
+```
+
+Admins see totals per user, agent or model in **Settings → Usage**. What users see is set by
+`chat.show_usage` in `hargent.yaml` (`[tokens, cost]`, default `[]`: nothing), `HARGENT_CHAT_SHOW_USAGE`
+(`tokens,cost`) or `Hargent(chat=ChatSettings(show_usage=["tokens"]))`: each answer then shows it on
+hover.
+
+The chat displays Markdown, math and Mermaid diagrams. With `chat.mermaid` (default `true`), agents are told
+in their system prompt that the chat draws Mermaid diagrams; LangGraph agents keep their own prompts.
+
 ### Agent options
 
 ```python
@@ -127,11 +145,53 @@ Agent(
     title="Researcher",                                   # shown in the agent selector
     description="Digs into a topic.",                     # shown under the title
     starters=["Summarize the latest tickets"],            # suggested first messages
+    context=ContextSpec(large_result_tokens=10_000),     # see below
+    limits=LimitsSpec(max_steps=100, timeout_s=600),      # caps on one run
+    human_in_the_loop=HumanInTheLoop(ask_user=True),      # the agent may ask the user questions
+    subagents=[Subagent(name="reader", description="Reads long documents")],  # see below
     ...
 )
 ```
 
 With more than one agent, the message box shows an agent selector for new conversations.
+
+A tool result longer than `large_result_tokens` is stored as a file: the model gets a preview and the
+path, and reads the rest with `read_file`; the chat still shows the full result. The default comes from
+`HARGENT_LARGE_RESULT_TOKENS` (20,000); `0` turns it off. LangGraph graphs built with `create_agent` get
+the same through `deps.middleware`.
+
+`subagents` are helpers the agent hands tasks to with the `task` tool. Each works in its own context, with
+its own tools and instructions, and returns one answer; the chat shows its steps under the task, and its
+approvals and usage count like the agent's. A subagent without `model` uses the conversation's model. The
+`task` tool also offers a general-purpose subagent with the agent's own tools.
+
+```python
+from hargent import Agent, Subagent
+from hargent.tools import mcp_tools
+
+Agent(
+    name="support",
+    subagents=[
+        Subagent(
+            name="researcher",
+            description="Looks up customers and past tickets",
+            instructions="Answer with the facts you found, nothing else.",
+            tools=[mcp_tools("crm", include=["@read_only"])],
+        )
+    ],
+)
+```
+
+With `ask_user`, the model can ask the user a question, optionally with answers to pick from; the run
+waits for the answer, given from the message box or a button, and shows in the inbox meanwhile.
+
+Approvals and questions can expire: with `HARGENT_INBOX_EXPIRY_S` set (seconds; off by default), an item
+left unanswered that long is closed, and the run goes on as if the tool call was rejected or the question
+got no answer.
+
+`limits` caps one run: `max_steps` (model and tool steps) and `timeout_s`; a run that reaches one stops
+with a message in the chat. The defaults come from `HARGENT_MAX_STEPS` (200) and `HARGENT_RUN_TIMEOUT_S`
+(1800).
 
 ### Your own LangGraph graph
 
@@ -204,15 +264,25 @@ Admins open **Settings** from the user menu (`/admin`) to manage, without restar
 - **MCP servers**: URL, headers, *Test & discover* to list the tools, and which tools ask for approval;
 - **Models**: providers (OpenAI-compatible, Anthropic, Google), API key, *Test*, and the models agents can use;
 - **Agents**: instructions, default and other models, MCP servers (all or chosen tools), built-in tools,
-  suggested prompts, enabled. Saving a changed configuration publishes a new version: conversations keep
-  their version and move with *Use latest version*;
-- **Users**: add, admin role, disable.
+  questions to the user, subagents, limits, suggested prompts, enabled. Saving a changed configuration
+  publishes a new version: conversations keep their version and move with *Use latest version*;
+- **Users**: add (with a generated password to send), admin role, disable;
+- **Usage**: runs, tokens and cost per user, agent or model.
 
 Models, MCP servers and agents declared in code or `hargent.yaml` show read-only; a new entry cannot reuse
 their names. API keys and headers are stored encrypted with `HARGENT_SECRET_KEY` (or the key generated in
 the data directory). MCP server URLs need `https`, or `http` on localhost (any host in development);
 `HARGENT_MCP_ALLOWED_HOSTS` limits the hosts (comma-separated, globs such as `*.example.com`). The same
 operations are available under `/api/admin`.
+
+## Chat shortcuts
+
+| Keys | Action |
+|---|---|
+| ⇧⌘O / Ctrl+Shift+O | New chat |
+| ⌘K / Ctrl+K | Search chats |
+| Esc | Stop the run |
+| Shift+Esc | Focus the message box |
 
 ## Examples
 

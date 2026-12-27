@@ -25,6 +25,23 @@ class Settings(BaseSettings):
     # MCP servers added in the admin console may only use these hosts (comma-separated, globs
     # allowed, e.g. `mcp.example.com,*.internal.example.com`); empty: any host.
     mcp_allowed_hosts: str = ""
+    # Tool results over this many tokens are stored as files (agents may set their own limit; 0: never).
+    large_result_tokens: int = 20000
+    # Caps on one run, for agents whose `limits` set none.
+    max_steps: int = 200
+    run_timeout_s: float = 1800
+    # Pending approvals and questions expire after this many seconds (0: never); the run then goes on as
+    # if they were rejected or left unanswered.
+    inbox_expiry_s: float = 0
+    # What each answer shows on hover in the chat: comma-separated `tokens`, `cost` (overrides
+    # `chat.show_usage` in hargent.yaml; empty: nothing).
+    chat_show_usage: str | None = None
+
+    @property
+    def chat_show_usage_list(self) -> list[str] | None:
+        if self.chat_show_usage is None:
+            return None
+        return [item.strip() for item in self.chat_show_usage.split(",") if item.strip()]
 
     @cached_property
     def resolved_database_url(self) -> str:

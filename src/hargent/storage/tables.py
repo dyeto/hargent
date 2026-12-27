@@ -66,7 +66,6 @@ class Run(Record, Base):
     parent_run_id: Mapped[str | None] = mapped_column(String(36), default=None)
     source: Mapped[str] = mapped_column(String(20), default="user")
     error: Mapped[str | None] = mapped_column(Text, default=None)
-    usage: Mapped[dict[str, Any]] = mapped_column(default=dict)
     started_at: Mapped[datetime | None] = mapped_column(default=None)
     ended_at: Mapped[datetime | None] = mapped_column(default=None)
 
@@ -80,6 +79,23 @@ class Run(Record, Base):
             postgresql_where=text("status IN ('pending','running')"),
         ),
     )
+
+
+class RunUsage(Record, Base):
+    """Token counts and cost of one run's calls to one model."""
+
+    __tablename__ = "run_usage"
+    run_id: Mapped[str] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"), index=True)
+    thread_id: Mapped[str] = mapped_column(String(36), index=True)
+    user_id: Mapped[str] = mapped_column(String(36), index=True)
+    agent_id: Mapped[str] = mapped_column(String(100), index=True)
+    model: Mapped[str] = mapped_column(String(200), index=True)
+    input_tokens: Mapped[int] = mapped_column(default=0)
+    output_tokens: Mapped[int] = mapped_column(default=0)
+    cache_read_tokens: Mapped[int] = mapped_column(default=0)
+    cache_write_tokens: Mapped[int] = mapped_column(default=0)
+    reasoning_tokens: Mapped[int] = mapped_column(default=0)
+    cost: Mapped[float | None] = mapped_column(Float, default=None)
 
 
 class Event(Base):
@@ -108,6 +124,7 @@ class InboxItem(Record, Base):
     status: Mapped[str] = mapped_column(String(20), default="pending")
     response: Mapped[dict[str, Any] | None] = mapped_column(default=None)
     responded_by: Mapped[str | None] = mapped_column(String(36), default=None)
+    expires_at: Mapped[datetime | None] = mapped_column(default=None, index=True)
 
 
 class Feedback(Record, Base):

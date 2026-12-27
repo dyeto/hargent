@@ -21,6 +21,8 @@ class RuntimeDeps:
     policy: PolicyProvider
     checkpoints: CheckpointStore
     default_model: str
+    large_result_tokens: int = 20000  # for agents whose `context` sets none; 0: never
+    chat_prompt: str = ""  # what agents are told about the chat, after their instructions
 
 
 class AgentRuntime(Protocol):

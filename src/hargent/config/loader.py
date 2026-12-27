@@ -16,9 +16,10 @@ import yaml
 from dotenv import dotenv_values
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from hargent.domain.agent import Agent, AgentSpec, McpTools
+from hargent.domain.agent import Agent, AgentSpec, McpTools, Subagent
 from hargent.domain.mcp import McpServer
 from hargent.domain.model_provider import ModelProviderConfig
+from hargent.domain.usage import ChatSettings
 
 _VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 
@@ -50,7 +51,7 @@ class AgentEntry(AgentSpec):
     version: int = 1
 
     def to_agent(self) -> Agent:
-        if self.tools.native or self.tools.client:
+        if any(t.native or t.client for t in [self.tools, *(s.tools for s in self.subagents)]):
             raise ValueError(f"agent '{self.name}': tools.native and tools.client are not supported yet")
         return Agent(
             name=self.name,
@@ -63,6 +64,20 @@ class AgentEntry(AgentSpec):
             instructions=self.instructions,
             tools=[McpTools(ref) for ref in self.tools.mcp],
             builtin_tools=self.builtin_tools,
+            context=self.context,
+            limits=self.limits,
+            human_in_the_loop=self.human_in_the_loop,
+            subagents=[
+                Subagent(
+                    name=s.name,
+                    description=s.description,
+                    instructions=s.instructions,
+                    model=s.model,
+                    tools=[McpTools(ref) for ref in s.tools.mcp],
+                    builtin_tools=s.builtin_tools,
+                )
+                for s in self.subagents
+            ],
         )
 
 
@@ -73,6 +88,7 @@ class HargentConfig(_Strict):
     agents: list[AgentEntry] = Field(default_factory=list)
     login: list[LoginEntry] | None = Field(default=None, min_length=1)
     default_approval: list[str] | None = None  # rules for tools whose source has no `approval` list
+    chat: ChatSettings | None = None
 
     def build_agents(self) -> list[Agent]:
         return [a.to_agent() for a in self.agents]

@@ -55,4 +55,5 @@ app = Hargent(
             allowed_models=["openrouter:anthropic/claude-sonnet-5-6", "openrouter:openai/gpt-6-luna"],
         ),
     ],
+    # chat=ChatSettings(show_usage=["tokens", "cost"]),  # or ["tokens"] or ["cost"]
 ).app

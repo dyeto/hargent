@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -12,6 +13,8 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from langchain_core.language_models import BaseChatModel
+from starlette.datastructures import MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from hargent.admin.service import AdminService
 from hargent.api import errors
@@ -29,6 +32,7 @@ from hargent.domain.agent import Agent, AnyAgent
 from hargent.domain.ids import utcnow
 from hargent.domain.mcp import McpServer
 from hargent.domain.model_provider import ModelProviderConfig
+from hargent.domain.usage import ChatSettings, UsageView
 from hargent.events.bus import InMemoryEventBus
 from hargent.events.log import EventLog
 from hargent.execution.local import LocalExecutor
@@ -57,6 +61,8 @@ STATIC_DIR = Path(__file__).parent / "static"
 @dataclass
 class Services:
     settings: Settings
+    chat: ChatSettings
+    usage_view: UsageView
     repos: Repositories
     bus: EventBus
     events: EventLog
@@ -97,6 +103,7 @@ class Hargent:
         event_bus: EventBus | None = None,
         checkpoints: CheckpointStore | None = None,
         settings: Settings | None = None,
+        chat: ChatSettings | None = None,
     ) -> None:
         self.settings = settings or Settings()
         s = self.settings
@@ -119,6 +126,8 @@ class Hargent:
         if policy is None and file.default_approval is not None:
             policy = DefaultPolicy(default_ask=file.default_approval)
 
+        chat = _chat_settings(chat, s, file)
+
         repos = repositories or SqlRepositories(s.resolved_database_url)
         bus = event_bus or InMemoryEventBus()
         events = EventLog(repos, bus)
@@ -137,11 +146,25 @@ class Hargent:
             policy=policy_provider,
             checkpoints=checkpoint_store,
             default_model=s.default_model,
+            large_result_tokens=s.large_result_tokens,
+            chat_prompt=chat.prompt(),
         )
         registry = AgentRegistry(agents, deps)
-        inbox = InboxService(repos, events)
+        inbox = InboxService(repos, events, expiry_s=s.inbox_expiry_s)
         runs = RunService(repos, events, inbox, registry, policy_provider, s.default_model, model_provider)
-        executor = LocalExecutor(RunRunner(repos, events, inbox, registry))
+        price_of = getattr(model_provider, "price", lambda _ref: None)
+        executor = LocalExecutor(
+            RunRunner(
+                repos,
+                events,
+                inbox,
+                registry,
+                max_steps=s.max_steps,
+                timeout_s=s.run_timeout_s,
+                price_of=price_of,
+                usage_view=UsageView(chat.show_usage, price_of),
+            )
+        )
         runs.executor = executor
         sessions = SessionManager(repos, s.resolved_secret_key, secure=s.secure_cookies)
         auth = AuthService(repos, sessions, login if login is not None else [LocalLogin(repos)])
@@ -157,6 +180,8 @@ class Hargent:
 
         self.services = Services(
             settings=s,
+            chat=chat,
+            usage_view=UsageView(chat.show_usage, price_of),
             repos=repos,
             bus=bus,
             events=events,
@@ -183,6 +208,7 @@ class Hargent:
 
     def _build_app(self) -> FastAPI:
         svc = self.services
+        s = self.settings
 
         @asynccontextmanager
         async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -191,15 +217,19 @@ class Hargent:
             await _recover_interrupted_runs(svc)
             await svc.auth.prepare_setup()
             await svc.executor.start()
+            expiry = asyncio.create_task(_expire_inbox(svc)) if s.inbox_expiry_s else None
             try:
                 yield
             finally:
+                if expiry is not None:
+                    expiry.cancel()
                 await svc.executor.stop(drain=False)
                 await svc.mcp_pool.close()
                 await svc.checkpoints.close()
                 await svc.repos.close()
 
         app = FastAPI(title="Hargent", lifespan=lifespan)
+        app.add_middleware(NoStoreApi)
         app.state.hargent = svc
         errors.install(app)
         app.include_router(build_auth_router(svc))
@@ -212,6 +242,38 @@ class Hargent:
 
         _mount_ui(app)
         return app
+
+
+class NoStoreApi:
+    """`Cache-Control: no-store` on API answers, so a browser never shows a stale copy."""
+
+    PREFIXES = ("/api/", "/auth/", "/setup")
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or not scope["path"].startswith(self.PREFIXES):
+            await self.app(scope, receive, send)
+            return
+
+        async def send_no_store(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers.setdefault("cache-control", "no-store")
+            await send(message)
+
+        await self.app(scope, receive, send_no_store)
+
+
+def _chat_settings(chat: ChatSettings | None, s: Settings, file: HargentConfig) -> ChatSettings:
+    """Code > environment (`HARGENT_CHAT_SHOW_USAGE`) > hargent.yaml > defaults."""
+    if chat is not None:
+        return chat
+    base = file.chat or ChatSettings()
+    if (show := s.chat_show_usage_list) is not None:
+        return ChatSettings.model_validate({**base.model_dump(), "show_usage": show})
+    return base
 
 
 def _merge(kind: str, from_code: list, from_file: list) -> list:
@@ -242,6 +304,17 @@ def _check_servers(agents: list[AnyAgent], servers: list[McpServer]) -> list[Mcp
                     f"Hargent(mcp_servers=[...]) or hargent.yaml; declared: {names}"
                 )
     return servers
+
+
+async def _expire_inbox(svc: Services) -> None:
+    """Expire overdue inbox items, checking a few times per expiry period (at most every 30 s)."""
+    interval = min(30.0, max(svc.settings.inbox_expiry_s / 4, 0.1))
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            await svc.runs.expire_inbox()
+        except Exception:
+            log.exception("Inbox expiry failed")
 
 
 async def _startup_checks(svc: Services) -> None:

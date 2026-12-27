@@ -21,7 +21,7 @@ export function useHargentThread(client: HargentClient, threadId: string | null)
     (async () => {
       const [detail, history] = await Promise.all([client.thread(threadId), client.messages(threadId)]);
       if (closed) return;
-      const initial = fromHistory(detail.thread, history.messages, detail.inbox, history.feedback);
+      const initial = fromHistory(detail.thread, history.messages, detail.inbox, history.feedback, history.todos);
       setState({ ...initial, running: detail.active_run !== null, activeRunId: detail.active_run?.id ?? null });
       unsubscribe = subscribeThread(
         client.streamUrl(threadId, history.last_seq),
@@ -58,6 +58,13 @@ export function useHargentThread(client: HargentClient, threadId: string | null)
   const regenerate = useCallback(async () => {
     if (threadId) await client.regenerate(threadId);
   }, [client, threadId]);
+  /** Restart the conversation from an edited user message; later messages are removed. */
+  const edit = useCallback(
+    async (messageId: string, text: string) => {
+      if (threadId) await client.editMessage(threadId, messageId, text);
+    },
+    [client, threadId],
+  );
   const rate = useCallback(
     async (messageId: string, rating: Rating | null) => {
       if (!threadId) return;
@@ -70,7 +77,7 @@ export function useHargentThread(client: HargentClient, threadId: string | null)
     [client, threadId],
   );
 
-  return { state, connection, send, cancel, answer, cancelInbox, regenerate, rate };
+  return { state, connection, send, cancel, answer, cancelInbox, regenerate, edit, rate };
 }
 
 export type HargentThread = ReturnType<typeof useHargentThread>;

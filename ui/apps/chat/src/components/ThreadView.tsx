@@ -12,18 +12,34 @@ import {
   type Thread,
   type ToolInfo,
   type TurnInfo,
+  type TurnUsage,
   useHargentRuntime,
   useHargentThread,
 } from "@hargent/react";
-import { ArrowDown, ArrowUp, Check, Copy, MessageCircleQuestion, RefreshCw, Square, ThumbsDown, ThumbsUp } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  Copy,
+  Gauge,
+  MessageCircleQuestion,
+  Pencil,
+  RefreshCw,
+  Square,
+  ThumbsDown,
+  ThumbsUp,
+} from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { client } from "../client";
+import { formatCost, formatCount } from "../lib/format";
+import { useShortcuts } from "../lib/shortcuts";
 import { ToolsContext } from "../lib/tools";
 import { MarkdownText } from "./Markdown";
 import { modelOptions, Picker } from "./Picker";
 import { ReasoningGroup, ReasoningText } from "./Reasoning";
 import { ThreadContext, useThread } from "./threadContext";
-import { ToolGroup, ToolLine } from "./ToolGroup";
+import { LooseApprovals, ToolGroup, ToolLine } from "./ToolGroup";
+import { Todos } from "./Todos";
 
 type Props = {
   threadId: string | null;
@@ -77,6 +93,7 @@ export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, 
     onRegenerate: thread.regenerate,
   });
   const interrupted = Object.keys(thread.state.inbox).length > 0;
+  useShortcuts({ stop: thread.state.running ? () => void thread.cancel() : undefined });
   const last = thread.state.order.at(-1);
   const lastMessage = last ? thread.state.messages[last] : undefined;
   const waiting =
@@ -121,9 +138,20 @@ export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, 
             ) : (
               <>
                 <ThreadPrimitive.Viewport className="relative flex-1 overflow-y-auto">
-                  <div className="mx-auto w-full max-w-3xl px-4 py-6">
+                  <div className="mx-auto w-full max-w-3xl px-4 pt-12 pb-6">
                     <ThreadPrimitive.Messages components={{ UserMessage, AssistantMessage }} />
-                    {question && <Question text={question.message ?? JSON.stringify(question.value, null, 2)} />}
+                    <LooseApprovals />
+                    {question && (
+                      <Question
+                        text={question.message ?? JSON.stringify(question.value, null, 2)}
+                        options={question.options ?? []}
+                        onPick={(value) =>
+                          thread
+                            .answer(question.item_id, { type: "respond", value })
+                            .catch((err) => setSendError(err instanceof HargentApiError ? err.message : String(err)))
+                        }
+                      />
+                    )}
                     {waiting && <Working />}
                     {thread.state.error && !thread.state.running && (
                       <div className="my-3 flex items-center justify-between gap-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
@@ -249,13 +277,26 @@ function Working() {
   );
 }
 
-function Question({ text }: { text: string }) {
+function Question({ text, options, onPick }: { text: string; options: string[]; onPick: (value: string) => void }) {
   return (
     <div className="my-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950">
       <p className="mb-1 flex items-center gap-1.5 text-xs font-medium text-amber-800">
         <MessageCircleQuestion className="size-3.5" /> Question
       </p>
       <p className="whitespace-pre-wrap">{text}</p>
+      {options.length > 0 && (
+        <div className="mt-2 flex flex-wrap gap-2">
+          {options.map((option) => (
+            <button
+              key={option}
+              className="rounded-full border border-amber-300 bg-white px-3 py-1 text-sm hover:bg-amber-100"
+              onClick={() => onPick(option)}
+            >
+              {option}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -291,6 +332,7 @@ function Composer({
         <ThreadPrimitive.If running>
           <ComposerPrimitive.Cancel
             aria-label="Stop"
+            title="Stop (Esc)"
             className="grid size-8 place-items-center rounded-full bg-zinc-900 text-white"
           >
             <Square className="size-3 fill-current" />
@@ -301,12 +343,103 @@ function Composer({
   );
 }
 
+/** A user message with copy and edit. Editing restarts the conversation from it (later messages are
+ * removed, after a confirmation for an older message); not during a run or with pending approvals. */
 function UserMessage() {
+  const thread = useThread();
+  const { state } = thread;
+  const id = useAuiState((s) => s.message.id);
+  const text = useAuiState((s) => {
+    const part = s.message.content[0];
+    return part?.type === "text" ? part.text : "";
+  });
+  const [draft, setDraft] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const locked = state.running || Object.keys(state.inbox).length > 0;
+  const btn = "rounded-md p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-40 disabled:hover:bg-transparent";
+
+  const save = async () => {
+    if (draft === null || !draft.trim()) return;
+    const lastUser = [...state.order].reverse().find((m) => state.messages[m]?.role === "user");
+    if (id !== lastUser && !confirm("Edit this message? The messages after it will be removed.")) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await thread.edit(id, draft.trim());
+      setDraft(null);
+    } catch (err) {
+      setError(err instanceof HargentApiError ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (draft !== null)
+    return (
+      <MessagePrimitive.Root className="my-4 flex justify-end">
+        <div className="w-full max-w-[80%] rounded-3xl bg-zinc-100 p-3">
+          <textarea
+            className="max-h-60 min-h-16 w-full resize-y bg-transparent px-1 text-sm outline-none"
+            value={draft}
+            autoFocus
+            aria-label="Edit message"
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setDraft(null);
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void save();
+              }
+            }}
+          />
+          {error && <p className="px-1 text-xs text-red-700">{error}</p>}
+          <div className="mt-1 flex justify-end gap-2">
+            <button className="rounded-full px-3 py-1.5 text-xs hover:bg-zinc-200" onClick={() => setDraft(null)}>
+              Cancel
+            </button>
+            <button
+              className="rounded-full bg-zinc-900 px-3 py-1.5 text-xs text-white disabled:opacity-50"
+              aria-label="Send edited message"
+              disabled={busy || locked || !draft.trim()}
+              onClick={() => void save()}
+            >
+              Send
+            </button>
+          </div>
+        </div>
+      </MessagePrimitive.Root>
+    );
   return (
-    <MessagePrimitive.Root className="my-4 flex justify-end">
+    <MessagePrimitive.Root className="group my-4 flex flex-col items-end">
       <div className="max-w-[80%] rounded-3xl bg-zinc-100 px-4 py-2 text-sm whitespace-pre-wrap">
         <MessagePrimitive.Parts />
       </div>
+      {/* Shown on hover or keyboard focus; always on touch screens. */}
+      <ActionBarPrimitive.Root
+        autohide="never"
+        className="mt-1 flex gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100"
+      >
+        <ActionBarPrimitive.Copy className={btn} aria-label="Copy message">
+          <MessagePrimitive.If copied>
+            <Check className="size-4" />
+          </MessagePrimitive.If>
+          <MessagePrimitive.If copied={false}>
+            <Copy className="size-4" />
+          </MessagePrimitive.If>
+        </ActionBarPrimitive.Copy>
+        {state.thread && (
+          <button
+            className={btn}
+            aria-label="Edit message"
+            title={locked ? "Wait for the agent to finish" : "Edit"}
+            disabled={locked}
+            onClick={() => setDraft(text)}
+          >
+            <Pencil className="size-4" />
+          </button>
+        )}
+      </ActionBarPrimitive.Root>
     </MessagePrimitive.Root>
   );
 }
@@ -314,6 +447,7 @@ function UserMessage() {
 function AssistantMessage() {
   return (
     <MessagePrimitive.Root className="group my-4 text-sm leading-relaxed">
+      <TurnTodos />
       <MessagePrimitive.Parts
         components={{
           Text: MarkdownText,
@@ -326,6 +460,13 @@ function AssistantMessage() {
       <MessageActions />
     </MessagePrimitive.Root>
   );
+}
+
+/** The plan this answer wrote, at its top: live while the answer runs, kept after. */
+function TurnTodos() {
+  const todos = useAuiState((s) => (s.message.metadata?.custom as TurnInfo | undefined)?.todos);
+  const running = useAuiState((s) => s.message.status?.type === "running");
+  return todos ? <Todos todos={todos} running={running} /> : null;
 }
 
 function MessageActions() {
@@ -372,6 +513,40 @@ function MessageActions() {
           <RefreshCw className="size-4" />
         </ActionBarPrimitive.Reload>
       </MessagePrimitive.If>
+      {info?.usage && <UsageInfo usage={info.usage} className={btn} />}
     </ActionBarPrimitive.Root>
+  );
+}
+
+/** Token counts and cost of an answer, on hover or focus. */
+function UsageInfo({ usage, className }: { usage: TurnUsage; className: string }) {
+  const lines: string[] = [];
+  if (usage.input_tokens !== undefined || usage.output_tokens !== undefined) {
+    lines.push(`${formatCount(usage.input_tokens ?? 0)} tokens in · ${formatCount(usage.output_tokens ?? 0)} out`);
+    const extra = [
+      usage.cache_read_tokens ? `${formatCount(usage.cache_read_tokens)} cached` : "",
+      usage.reasoning_tokens ? `${formatCount(usage.reasoning_tokens)} reasoning` : "",
+    ].filter(Boolean);
+    if (extra.length) lines.push(extra.join(" · "));
+  }
+  if (usage.cost !== undefined) lines.push(usage.cost === null ? "Cost unknown (no price)" : formatCost(usage.cost));
+  if (usage.models.length > 1) lines.push(usage.models.join(", "));
+  if (!lines.length) return null;
+  return (
+    <span className="group relative inline-flex">
+      <button className={className} aria-label={`Usage: ${lines.join("; ")}`}>
+        <Gauge className="size-4" />
+      </button>
+      <span
+        role="tooltip"
+        className="pointer-events-none absolute bottom-full left-1/2 z-20 mb-1 hidden -translate-x-1/2 rounded-md bg-zinc-900 px-2 py-1 text-xs whitespace-nowrap text-white group-focus-within:block group-hover:block"
+      >
+        {lines.map((line) => (
+          <span key={line} className="block">
+            {line}
+          </span>
+        ))}
+      </span>
+    </span>
   );
 }

@@ -59,8 +59,9 @@ def _thread(t: Thread) -> dict[str, Any]:
     return t.model_dump(mode="json")
 
 
-def _run(r: Run) -> dict[str, Any]:
-    return r.model_dump(mode="json")
+def _run(r: Run, usage: dict[str, Any] | None = None) -> dict[str, Any]:
+    """`usage`: the run's token counts and/or cost (all models), as `chat.show_usage` allows."""
+    return {**r.model_dump(mode="json"), "usage": usage}
 
 
 def _item(i: InboxItem) -> dict[str, Any]:
@@ -75,6 +76,12 @@ def _item(i: InboxItem) -> dict[str, Any]:
 
 
 # --- agents and profile ------------------------------------------------------------------------
+
+
+@router.get("/config")
+async def config(request: Request, p: CurrentPrincipal) -> dict[str, Any]:
+    """Chat settings for the UI."""
+    return {"chat": services(request).chat.model_dump()}
 
 
 @router.get("/me")
@@ -196,7 +203,14 @@ async def messages(thread_id: str, request: Request, p: CurrentPrincipal) -> dic
         return {"messages": [], "last_seq": thread.last_seq}
     state = await graph.aget_state({"configurable": {"thread_id": thread.id}})
     values = state.values or {}
-    items = [serialize_message(m) for m in values.get("messages", []) if m.type != "system"]
+    files = values.get("files")
+    agent = svc.agents.get(thread.agent_id) if thread.agent_id in svc.agents.agents else None
+    model = thread.model_override or (agent.spec.model if agent else None) or svc.settings.default_model
+    items = [
+        svc.usage_view.apply(serialize_message(m, files, model))
+        for m in values.get("messages", [])
+        if m.type != "system"
+    ]
     # The user message of a run that has not reached its first checkpoint yet: its event is
     # older than `last_seq`, so the stream will not replay it.
     active = await svc.repos.runs.get_active(thread.id)
@@ -223,6 +237,18 @@ async def set_feedback(
     return {"message_id": message_id, "rating": body.rating}
 
 
+class EditMessage(BaseModel):
+    content: str = Field(min_length=1)
+
+
+@router.post("/threads/{thread_id}/messages/{message_id}/edit", status_code=202)
+async def edit_message(
+    thread_id: str, message_id: str, body: EditMessage, request: Request, p: CurrentPrincipal
+) -> dict[str, Any]:
+    run = await services(request).runs.edit_message(p, thread_id, message_id, body.content)
+    return {"run": _run(run)}
+
+
 @router.post("/threads/{thread_id}/regenerate", status_code=202)
 async def regenerate(thread_id: str, request: Request, p: CurrentPrincipal) -> dict[str, Any]:
     return {"run": _run(await services(request).runs.regenerate(p, thread_id))}
@@ -243,12 +269,17 @@ async def create_run(
 async def list_runs(thread_id: str, request: Request, p: CurrentPrincipal) -> dict[str, Any]:
     svc = services(request)
     thread = await svc.runs.thread_for(p, thread_id)
-    return {"runs": [_run(r) for r in await svc.repos.runs.list_for_thread(thread.id)]}
+    runs = await svc.repos.runs.list_for_thread(thread.id)
+    usage = await svc.repos.usage.for_runs([r.id for r in runs])
+    return {"runs": [_run(r, svc.usage_view.totals(usage.get(r.id))) for r in runs]}
 
 
 @router.get("/runs/{run_id}")
 async def get_run(run_id: str, request: Request, p: CurrentPrincipal) -> dict[str, Any]:
-    return {"run": _run(await services(request).runs.run_for(p, run_id))}
+    svc = services(request)
+    run = await svc.runs.run_for(p, run_id)
+    usage = (await svc.repos.usage.for_runs([run.id])).get(run.id)
+    return {"run": _run(run, svc.usage_view.totals(usage))}
 
 
 @router.post("/runs/{run_id}/cancel")

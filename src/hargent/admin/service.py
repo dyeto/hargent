@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from datetime import timedelta
 from fnmatch import fnmatchcase
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -31,6 +32,7 @@ from hargent.config.loader import AgentEntry
 from hargent.config.settings import Settings
 from hargent.domain.agent import Agent, AgentSpec, AnyAgent, ToolsSpec
 from hargent.domain.errors import Conflict, HargentError, NotFound
+from hargent.domain.ids import utcnow
 from hargent.domain.mcp import McpServer
 from hargent.domain.model_provider import ModelProviderConfig
 from hargent.domain.models import Principal, StoredAgent, StoredMcpServer, StoredModelProvider, User
@@ -406,10 +408,13 @@ class AdminService:
 
     async def _spec(self, data: AgentInput) -> dict[str, Any]:
         """The versioned part of an agent, checked against the running servers and models."""
-        for ref in data.tools.mcp:
+        for ref in [*data.tools.mcp, *(r for s in data.subagents for r in s.tools.mcp)]:
             if ref.server not in self.mcp.servers:
                 raise HargentError(f"Unknown MCP server '{ref.server}'", code="unknown_mcp_server")
-        for model in [data.model or self.settings.default_model, *data.allowed_models]:
+        if any(s.tools.native or s.tools.client for s in data.subagents):
+            raise HargentError("Subagents take MCP tools only", code="unsupported_tools")
+        own_models = [s.model for s in data.subagents if s.model]
+        for model in [data.model or self.settings.default_model, *data.allowed_models, *own_models]:
             try:
                 await self.agents.deps.models.chat_model(model)
             except Exception as exc:
@@ -420,6 +425,10 @@ class AdminService:
             instructions=data.instructions,
             tools=ToolsSpec(mcp=data.tools.mcp),
             builtin_tools=data.builtin_tools,
+            context=data.context,
+            limits=data.limits,
+            human_in_the_loop=data.human_in_the_loop,
+            subagents=data.subagents,
         )
         return spec.model_dump(mode="json", by_alias=True)
 
@@ -452,6 +461,24 @@ class AdminService:
             "code_tools": [t.name for c in agent.code_tools for t in c.tools],
             "spec": spec,
         }
+
+    # --- usage -----------------------------------------------------------------------------------
+
+    async def usage(self, group_by: Literal["user", "agent", "model"], days: int | None) -> dict[str, Any]:
+        """Token counts and cost per user, agent or model, over the last `days` (None: all time)."""
+        since = utcnow() - timedelta(days=days) if days else None
+        rows = await self.repos.usage.totals(group_by, since)
+        # (label, detail) per key: name and email, title and name, title and model ref.
+        labels: dict[str, tuple[str, str]] = {}
+        if group_by == "user":
+            labels = {u.id: (u.name or u.email, u.email) for u in await self.repos.users.list()}
+        elif group_by == "agent":
+            labels = {a.name: (a.title or a.name, a.name) for a in self.agents.agents.values()}
+        elif group_by == "model":
+            labels = {m.ref: (m.title, m.ref) for m in await self.agents.deps.models.list_models()}
+        for row in rows:
+            row["label"], row["detail"] = labels.get(row["key"], (row["key"], row["key"]))
+        return {"group_by": group_by, "days": days, "rows": rows}
 
     # --- users -----------------------------------------------------------------------------------
 

@@ -170,6 +170,7 @@ async def test_users(make_app, mcp_url):
         body = {"email": "bob@example.com", "password": "bob-password-1", "name": "Bob"}
         bob = (await api.post("/api/admin/users", body)).json()["user"]
         assert (bob["admin"], bob["disabled"]) == (False, False)
+        assert bob["created_at"].startswith("20")  # ISO date, for the Created column
         assert error(await api.post("/api/admin/users", body)) == "email_taken"
         assert error(
             await api.post("/api/admin/users", {**body, "email": "c@x.io", "password": "short"})
@@ -211,3 +212,32 @@ async def test_mcp_urls_from_the_admin_are_checked(make_app, mcp_url, tmp_path):
             "/api/admin/mcp-servers", {"name": "x", "transport": "stdio", "url": "https://a.example.com"}
         )
         assert r.status_code == 422
+
+
+async def test_agent_context_is_versioned(make_app, mcp_url):
+    async with running(app(make_app, mcp_url)) as (api, _):
+        await api.post("/api/admin/mcp-servers", {"name": "tickets", "url": mcp_url})
+        await api.post("/api/admin/agents", agent_body())
+        r = await api.put("/api/admin/agents/helper", agent_body(context={"large_result_tokens": 500}))
+        agent = r.json()["agent"]
+        assert (agent["version"], agent["spec"]["context"]) == (2, {"large_result_tokens": 500})
+        r = await api.put("/api/admin/agents/helper", agent_body(context={"large_result_tokens": -1}))
+        assert r.status_code == 422
+
+
+async def test_agent_subagents(make_app, mcp_url):
+    async with running(app(make_app, mcp_url)) as (api, _):
+        await api.post("/api/admin/mcp-servers", {"name": "tickets", "url": mcp_url})
+        sub = {
+            "name": "researcher",
+            "description": "Looks things up",
+            "tools": {"mcp": [{"server": "tickets"}]},
+        }
+        r = await api.post("/api/admin/agents", agent_body(subagents=[sub]))
+        assert r.status_code == 201, r.text
+        assert r.json()["agent"]["spec"]["subagents"][0]["name"] == "researcher"
+        tools = [t["name"] for t in (await api.get("/api/v1/agents/helper/tools")).json()["tools"]]
+        assert "task" in tools
+        bad = {**sub, "tools": {"mcp": [{"server": "nope"}]}}
+        r = await api.put("/api/admin/agents/helper", agent_body(subagents=[bad]))
+        assert r.status_code == 400 and r.json()["error"]["code"] == "unknown_mcp_server"

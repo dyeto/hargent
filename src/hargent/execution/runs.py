@@ -7,6 +7,7 @@ import logging
 from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 
 from hargent.domain.agent import AnyAgent
@@ -15,6 +16,7 @@ from hargent.domain.errors import Conflict, Forbidden, HargentError, NotFound
 from hargent.domain.ids import new_id, utcnow
 from hargent.domain.models import Principal, Run, Thread
 from hargent.domain.policy import ResourceRef
+from hargent.domain.usage import PriceOf, UsageView
 from hargent.events.langgraph import STREAM_MODES, LangGraphTranslator
 from hargent.events.log import EventLog
 from hargent.events.messages import text_of
@@ -29,7 +31,6 @@ log = logging.getLogger(__name__)
 
 DEFAULT_TITLE = "New conversation"
 TITLE_LENGTH = 60
-RECURSION_LIMIT = 200
 TITLE_INPUT_CHARS = 1000
 TITLE_TIMEOUT_S = 30
 TITLE_PROMPT = (
@@ -173,6 +174,35 @@ class RunService:
         await self._submit(run)
         return run
 
+    async def edit_message(self, principal: Principal, thread_id: str, message_id: str, text: str) -> Run:
+        """Restart the conversation from an edited user message: a new run from the checkpoint just
+        before it, so the message and everything after it leave the conversation."""
+        thread = await self.thread_for(principal, thread_id, "update")
+        if thread.status in ("busy", "interrupted"):
+            raise Conflict("Finish or cancel the current run first", code="thread_busy")
+        graph = await self.agents.graph(thread.agent_id, thread.agent_version)
+        config = {"configurable": {"thread_id": thread.id}}
+        messages = (await graph.aget_state(config)).values.get("messages", [])
+        index = next((i for i, m in enumerate(messages) if m.id == message_id and m.type == "human"), None)
+        if index is None:
+            raise NotFound("User message not found", code="message_not_found")
+        before = [m.id for m in messages[:index]]
+        checkpoint_id: str | None = None
+        async for snapshot in graph.aget_state_history(config):  # newest first
+            if [m.id for m in snapshot.values.get("messages", [])] == before:
+                checkpoint_id = snapshot.config["configurable"]["checkpoint_id"]
+                if not snapshot.next:  # a finished turn (or the empty thread): start here
+                    break
+        if checkpoint_id is None:
+            raise Conflict("This message cannot be edited", code="message_not_editable")
+        message = {"id": f"msg_{new_id()}", "role": "user", "content": text}
+        run = await self._create_run(
+            thread, input={"message": message, "edit_from": checkpoint_id}, edit_of=message_id
+        )
+        await self.events.append(thread.id, "message.completed", {"message": message}, run_id=run.id)
+        await self._submit(run)
+        return run
+
     async def _generate_title(self, thread_id: str, text: str, model_ref: str) -> None:
         """Title from the first user message, by the thread's model; the first line stays on failure."""
         assert self.models is not None
@@ -206,6 +236,21 @@ class RunService:
         await self._submit(run)
         return run
 
+    async def expire_inbox(self) -> None:
+        """Expire overdue inbox items and resume the runs they were holding."""
+        for settled in await self.inbox.expire_due():
+            thread = await self.repos.threads.get(settled["thread_id"])
+            if thread is None or thread.status != "interrupted":
+                continue
+            try:
+                run = await self._create_run(
+                    thread, resume=settled["resume"], parent_run_id=settled["run_id"], from_interrupted=True
+                )
+            except HargentError:
+                log.warning("Could not resume thread %s after inbox expiry", thread.id, exc_info=True)
+                continue
+            await self._submit(run)
+
     async def cancel_inbox(self, principal: Principal, thread_id: str) -> None:
         thread = await self.thread_for(principal, thread_id, "update")
         await self.inbox.cancel_pending(principal, thread.id)
@@ -236,6 +281,7 @@ class RunService:
         parent_run_id: str | None = None,
         from_interrupted: bool = False,
         regenerate: bool = False,
+        edit_of: str | None = None,
     ) -> Run:
         agent = self.agents.get(thread.agent_id)
         # A model the agent no longer offers falls back to its default.
@@ -266,6 +312,8 @@ class RunService:
         data: dict[str, Any] = {"run_id": run.id, "parent_run_id": parent_run_id}
         if regenerate:
             data["regenerate"] = {"message_id": (input or {}).get("message_id")}
+        if edit_of:
+            data["edit"] = {"message_id": edit_of}  # this message and the later ones are replaced
         await self.events.append(thread.id, "run.created", data, run_id=run.id)
         return run
 
@@ -278,12 +326,25 @@ class RunRunner:
     """Executes one run: graph stream → events; interrupts → inbox; final status."""
 
     def __init__(
-        self, repos: Repositories, events: EventLog, inbox: InboxService, agents: AgentRegistry
+        self,
+        repos: Repositories,
+        events: EventLog,
+        inbox: InboxService,
+        agents: AgentRegistry,
+        *,
+        max_steps: int = 200,
+        timeout_s: float = 1800,
+        price_of: PriceOf = lambda _ref: None,
+        usage_view: UsageView | None = None,
     ) -> None:
         self.repos = repos
         self.events = events
         self.inbox = inbox
         self.agents = agents
+        self.max_steps = max_steps
+        self.timeout_s = timeout_s
+        self.price_of = price_of
+        self.usage_view = usage_view
 
     async def __call__(self, job: RunJob) -> None:
         if not await self.repos.runs.transition(job.run_id, ["pending"], "running", started_at=utcnow()):
@@ -291,28 +352,59 @@ class RunRunner:
         run = await self.repos.runs.get(job.run_id)
         thread = await self.repos.threads.get(job.thread_id)
         assert run is not None and thread is not None
-        translator = LangGraphTranslator(self.events, thread.id, run.id)
+        translator = LangGraphTranslator(
+            self.events, thread.id, run.id, model=run.model or "", view=self.usage_view
+        )
         await translator.emit("run.started", {"run_id": run.id, "model": run.model})
+        max_steps, timeout_s = await self._limits(thread, run)
+        deadline = asyncio.timeout(timeout_s)
         try:
-            await self._execute(run, thread, translator)
+            async with deadline:
+                await self._execute(run, thread, translator, max_steps)
         except asyncio.CancelledError:
             await translator.flush()
             await self._finish(run, thread, "cancelled", "run.cancelled", {"reason": "cancelled"}, translator)
             raise
         except Exception as exc:
-            log.exception("Run %s failed", run.id)
             await translator.flush()
+            if isinstance(exc, GraphRecursionError):
+                code, error = "step_limit", f"The agent stopped after {max_steps} steps, its step limit."
+            elif isinstance(exc, TimeoutError) and deadline.expired():
+                code, error = "time_limit", f"The agent stopped after {_duration(timeout_s)}, its time limit."
+            else:
+                log.exception("Run %s failed", run.id)
+                code, error = "run_failed", str(exc)[:2000]
             await self._finish(
-                run,
-                thread,
-                "failed",
-                "run.failed",
-                {"error": str(exc)[:2000]},
-                translator,
-                error=str(exc)[:2000],
+                run, thread, "failed", "run.failed", {"error": error, "code": code}, translator, error=error
             )
 
-    async def _execute(self, run: Run, thread: Thread, translator: LangGraphTranslator) -> None:
+    async def _record_usage(self, run: Run, thread: Thread, translator: LangGraphTranslator) -> None:
+        """One usage row per model the run called, whatever its outcome (the tokens were spent)."""
+        rows = [
+            {
+                "run_id": run.id,
+                "thread_id": thread.id,
+                "user_id": thread.owner_id,
+                "agent_id": thread.agent_id,
+                **usage.model_dump(),
+                "cost": usage.cost(self.price_of(usage.model)),
+            }
+            for usage in translator.usage.values()
+        ]
+        if rows:
+            await self.repos.usage.add(rows)
+
+    async def _limits(self, thread: Thread, run: Run) -> tuple[int, float]:
+        """The run's step and time limits: the agent version's, else the server's."""
+        try:
+            limits = (await self.agents.version(thread.agent_id, run.agent_version)).spec.limits
+        except Exception:  # the graph lookup in _execute reports a missing agent
+            return self.max_steps, self.timeout_s
+        return limits.max_steps or self.max_steps, limits.timeout_s or self.timeout_s
+
+    async def _execute(
+        self, run: Run, thread: Thread, translator: LangGraphTranslator, max_steps: int
+    ) -> None:
         graph = await self.agents.graph(thread.agent_id, run.agent_version)
         owner = await self.repos.users.get(thread.owner_id)
         assert owner is not None
@@ -328,7 +420,7 @@ class RunRunner:
         )
         config = {
             "configurable": {"thread_id": thread.id},
-            "recursion_limit": RECURSION_LIMIT,
+            "recursion_limit": max_steps,
             "metadata": {"run_id": run.id, "user_id": owner.id},
         }
         run_input = run.input or {}
@@ -337,12 +429,19 @@ class RunRunner:
         elif "regenerate_from" in run_input:
             graph_input = None  # replay from the checkpoint holding the last user message
             config["configurable"]["checkpoint_id"] = run_input["regenerate_from"]
+        elif "edit_from" in run_input:
+            graph_input = {"messages": [run_input["message"]]}  # fork before the edited message
+            config["configurable"]["checkpoint_id"] = run_input["edit_from"]
         else:
             graph_input = {"messages": [run_input["message"]]}
-        async for chunk in graph.astream(
-            graph_input, config, context=ctx, stream_mode=STREAM_MODES, subgraphs=True
-        ):
-            await translator.feed(chunk)
+        try:
+            async for chunk in graph.astream(
+                graph_input, config, context=ctx, stream_mode=STREAM_MODES, subgraphs=True
+            ):
+                await translator.feed(chunk)
+        except asyncio.CancelledError:  # stopped by the user or the time limit
+            await self._keep_unfinished(graph, thread, translator)
+            raise
         await translator.flush()
 
         state = await graph.aget_state(config)
@@ -351,6 +450,7 @@ class RunRunner:
             messages = state.values.get("messages", [])
             last_ai = next((m for m in reversed(messages) if isinstance(m, AIMessage)), None)
             tool_calls = list(last_ai.tool_calls) if last_ai else []
+            tool_calls += translator.subagent_tool_calls.values()
             run_now = await self.repos.runs.get(run.id)
             assert run_now is not None
             await self.inbox.create_items(run_now, interrupts, tool_calls)
@@ -363,7 +463,22 @@ class RunRunner:
                 translator,
             )
             return
-        await self._finish(run, thread, "completed", "run.completed", {"usage": translator.usage}, translator)
+        await self._finish(
+            run, thread, "completed", "run.completed", {"usage": translator.totals()}, translator
+        )
+
+    async def _keep_unfinished(self, graph: Any, thread: Thread, translator: LangGraphTranslator) -> None:
+        """Save what a stopped answer had streamed (text and reasoning), so it survives a reload."""
+        messages = translator.unfinished()
+        if not messages:
+            return
+        try:
+            await graph.aupdate_state({"configurable": {"thread_id": thread.id}}, {"messages": messages})
+        except Exception:
+            log.warning("Could not save the stopped answer of thread %s", thread.id, exc_info=True)
+            return
+        for message in messages:
+            await translator.complete(message)
 
     async def _finish(
         self,
@@ -378,10 +493,11 @@ class RunRunner:
         thread_status = {"interrupted": "interrupted", "failed": "error"}.get(status, "idle")
         async with self.repos.transaction():
             changed = await self.repos.runs.transition(
-                run.id, ["running"], status, ended_at=utcnow(), error=error, usage=translator.usage
+                run.id, ["running"], status, ended_at=utcnow(), error=error
             )
             if changed:
                 await self.repos.threads.update(thread.id, status=thread_status)
+                await self._record_usage(run, thread, translator)
         if not changed:
             return
         await translator.emit(event, data)
@@ -392,6 +508,13 @@ class RunRunner:
                 title = _title_from(message["content"])
                 await self.repos.threads.update(thread.id, title=title)
                 await self.events.append(thread.id, "thread.updated", {"title": title}, run_id=run.id)
+
+
+def _duration(seconds: float) -> str:
+    if seconds >= 60 and seconds % 60 == 0:
+        minutes = int(seconds // 60)
+        return f"{minutes} minute{'s' if minutes > 1 else ''}"
+    return f"{seconds:g} seconds"
 
 
 def _title_from(text: str) -> str:

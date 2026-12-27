@@ -1,4 +1,4 @@
-import type { AgentInfo, Answer, ApiMessage, InboxItem, Me, Rating, Run, Thread, ToolInfo } from "./types";
+import type { AgentInfo, Answer, ApiMessage, ChatConfig, InboxItem, Me, Rating, Run, Thread, Todo, ToolInfo } from "./types";
 
 export class HargentApiError extends Error {
   constructor(
@@ -30,6 +30,7 @@ export class HargentClient {
       method,
       headers,
       credentials: "include",
+      cache: "no-store",
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     if (res.status === 204) return undefined as T;
@@ -49,6 +50,7 @@ export class HargentClient {
   setup = (token: string, email: string, name: string, password: string) =>
     this.request("POST", "/setup", { token, email, name, password });
   me = () => this.request<Me>("GET", "/api/v1/me");
+  config = async () => (await this.request<{ chat: ChatConfig }>("GET", "/api/v1/config")).chat;
 
   // agents and threads
   agents = async () => (await this.request<{ agents: AgentInfo[] }>("GET", "/api/v1/agents")).agents;
@@ -73,7 +75,7 @@ export class HargentClient {
   archiveThread = (id: string, archived: boolean) => this.request("PATCH", `/api/v1/threads/${id}`, { archived });
   deleteThread = (id: string) => this.request("DELETE", `/api/v1/threads/${id}`);
   messages = (id: string) =>
-    this.request<{ messages: ApiMessage[]; feedback: Record<string, Rating>; last_seq: number }>(
+    this.request<{ messages: ApiMessage[]; todos?: Todo[]; feedback: Record<string, Rating>; last_seq: number }>(
       "GET",
       `/api/v1/threads/${id}/messages`,
     );
@@ -83,6 +85,8 @@ export class HargentClient {
   // runs and inbox
   send = (threadId: string, message: string) =>
     this.request<{ run: Run }>("POST", `/api/v1/threads/${threadId}/runs`, { message });
+  editMessage = (threadId: string, messageId: string, content: string) =>
+    this.request<{ run: Run }>("POST", `/api/v1/threads/${threadId}/messages/${messageId}/edit`, { content });
   regenerate = (threadId: string) => this.request<{ run: Run }>("POST", `/api/v1/threads/${threadId}/regenerate`, {});
   inbox = async () => (await this.request<{ items: InboxItem[] }>("GET", "/api/v1/inbox")).items;
   cancel = (runId: string) => this.request<{ run: Run }>("POST", `/api/v1/runs/${runId}/cancel`);

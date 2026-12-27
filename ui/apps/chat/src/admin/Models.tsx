@@ -2,6 +2,30 @@ import { Plus } from "lucide-react";
 import { useEffect, useState } from "react";
 import { go } from "../lib/router";
 import { admin, type ModelEntry, type Provider } from "./api";
+
+const PRICE_FIELDS = { input: "Input", output: "Output", cache_read: "Cache read", cache_write: "Cache write" } as const;
+type PriceField = keyof typeof PRICE_FIELDS;
+/** A model row being edited: prices as typed (USD per million tokens). */
+type Row = { key: string; title: string; price: Record<PriceField, string> };
+
+const noPrice = (): Row["price"] => ({ input: "", output: "", cache_read: "", cache_write: "" });
+
+function toRow(m: ModelEntry): Row {
+  const price = noPrice();
+  for (const f of Object.keys(price) as PriceField[]) {
+    const v = m.price?.[f];
+    if (v !== null && v !== undefined) price[f] = String(v);
+  }
+  return { key: m.key, title: m.title, price };
+}
+
+function toEntry(r: Row): ModelEntry {
+  const num = (v: string) => (v.trim() === "" ? null : Number(v));
+  const input = num(r.price.input);
+  const output = num(r.price.output);
+  const price = input !== null && output !== null ? { input, output, cache_read: num(r.price.cache_read), cache_write: num(r.price.cache_write) } : null;
+  return { key: r.key.trim(), title: r.title, price };
+}
 import {
   AddButton,
   danger,
@@ -58,7 +82,7 @@ export function ProviderList() {
 export function ProviderForm({ name }: { name?: string }) {
   const [current, setCurrent] = useState<Provider | null>(null);
   const [form, setForm] = useState({ name: "", type: "openai_compatible" as Provider["type"], base_url: "", api_key: "" });
-  const [models, setModels] = useState<ModelEntry[]>([]);
+  const [models, setModels] = useState<Row[]>([]);
   const [found, setFound] = useState<string[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -70,7 +94,7 @@ export function ProviderForm({ name }: { name?: string }) {
       if (!p) return setError(`Provider '${name}' not found`);
       setCurrent(p);
       setForm({ name: p.name, type: p.type, base_url: p.base_url ?? "", api_key: p.api_key ?? "" });
-      setModels(p.models);
+      setModels(p.models.map(toRow));
     }, (e) => setError(message(e)));
   }, [name]);
 
@@ -81,7 +105,7 @@ export function ProviderForm({ name }: { name?: string }) {
     base_url: form.base_url || null,
     api_key: form.api_key || null,
     headers: current?.headers ?? {},
-    models: models.filter((m) => m.key.trim()),
+    models: models.filter((m) => m.key.trim()).map(toEntry),
   });
   const run = async (action: () => Promise<void>) => {
     setBusy(true);
@@ -138,10 +162,11 @@ export function ProviderForm({ name }: { name?: string }) {
 
         <Section title="Models">
           <p className="text-xs text-zinc-500">
-            When the list is set, agents can only use these models, and selectors show their titles. Empty: any model.
+            When the list is set, agents can only use these models, and selectors show their titles. Empty: any model. Prices (USD per million tokens) give usage a cost; cache prices default to the input price.
           </p>
           {models.map((m, i) => (
-            <div key={i} className="flex gap-2">
+            <div key={i} className="space-y-2 rounded-lg border border-zinc-100 p-2">
+            <div className="flex gap-2">
               <input
                 className={input}
                 placeholder="Model key, e.g. openai/gpt-4.1-mini"
@@ -162,9 +187,29 @@ export function ProviderForm({ name }: { name?: string }) {
                 </button>
               )}
             </div>
+            <div className="flex items-center gap-2">
+              <span className="shrink-0 text-xs text-zinc-500">USD per million tokens</span>
+              {(Object.keys(PRICE_FIELDS) as PriceField[]).map((f) => (
+                <input
+                  key={f}
+                  className={`${input} text-xs`}
+                  type="number"
+                  min={0}
+                  step="any"
+                  aria-label={`${m.key || "Model"} ${PRICE_FIELDS[f]} price`}
+                  placeholder={PRICE_FIELDS[f]}
+                  value={m.price[f]}
+                  disabled={readOnly}
+                  onChange={(e) =>
+                    setModels(models.map((x, j) => (j === i ? { ...x, price: { ...x.price, [f]: e.target.value } } : x)))
+                  }
+                />
+              ))}
+            </div>
+            </div>
           ))}
           {!readOnly && (
-            <button className="flex items-center gap-1 text-sm text-zinc-600 hover:text-zinc-900" onClick={() => setModels([...models, { key: "", title: "" }])}>
+            <button className="flex items-center gap-1 text-sm text-zinc-600 hover:text-zinc-900" onClick={() => setModels([...models, { key: "", title: "", price: noPrice() }])}>
               <Plus className="size-4" /> Add model
             </button>
           )}
@@ -178,7 +223,7 @@ export function ProviderForm({ name }: { name?: string }) {
                     <button
                       key={id}
                       className="rounded-full border border-zinc-200 px-2 py-0.5 text-xs hover:bg-zinc-100"
-                      onClick={() => setModels([...models, { key: id, title: "" }])}
+                      onClick={() => setModels([...models, { key: id, title: "", price: noPrice() }])}
                     >
                       {id}
                     </button>

@@ -14,6 +14,23 @@ export type HargentEvent = {
 
 export type ToolCall = { id: string; name: string; args: Record<string, unknown> };
 
+/** One item of the agent's todo list (`write_todos`). */
+export type Todo = { content: string; status: "pending" | "in_progress" | "completed" };
+
+/** Usage of one model response, as far as the server's `chat.show_usage` allows. */
+export type MessageUsage = {
+  model: string;
+  input_tokens?: number;
+  output_tokens?: number;
+  cache_read_tokens?: number;
+  cache_write_tokens?: number;
+  reasoning_tokens?: number;
+  /** USD; null when the model has no price. */
+  cost?: number | null;
+};
+
+export type ChatConfig = { show_usage: ("tokens" | "cost")[] };
+
 export type ApiMessage = {
   id: string;
   role: "user" | "assistant" | "tool" | "system";
@@ -23,6 +40,7 @@ export type ApiMessage = {
   name?: string;
   status?: "success" | "error";
   reasoning?: string;
+  usage?: MessageUsage;
 };
 
 export type Decision = "approve" | "edit" | "reject" | "respond";
@@ -38,6 +56,8 @@ export type InboxItem = {
   tool_call_id?: string | null;
   action?: { name: string; args: Record<string, unknown> };
   allowed_decisions: Decision[];
+  /** Answers to pick from (questions asked with `ask_user`). */
+  options?: string[];
   value?: unknown;
   metadata: Record<string, unknown>;
 };

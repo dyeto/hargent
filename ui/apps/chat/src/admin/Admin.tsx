@@ -1,9 +1,10 @@
-import { ArrowLeft, Bot, Cpu, Plug, Users as UsersIcon } from "lucide-react";
+import { ArrowLeft, Bot, Cpu, Gauge, Plug, Users as UsersIcon } from "lucide-react";
 import { useEffect } from "react";
 import { go } from "../lib/router";
 import { AgentForm, AgentList } from "./Agents";
 import { McpServerForm, McpServerList } from "./McpServers";
 import { ProviderForm, ProviderList } from "./Models";
+import { Usage } from "./Usage";
 import { Users } from "./Users";
 
 const SECTIONS = [
@@ -11,6 +12,7 @@ const SECTIONS = [
   { path: "/admin/mcp-servers", label: "MCP servers", icon: Plug },
   { path: "/admin/models", label: "Models", icon: Cpu },
   { path: "/admin/users", label: "Users", icon: UsersIcon },
+  { path: "/admin/usage", label: "Usage", icon: Gauge },
 ];
 
 /** Admin console: `/admin/<section>`, `/admin/<section>/new`, `/admin/<section>/<name>`. */
@@ -32,6 +34,8 @@ export function Admin({ path }: { path: string }) {
         return item ? <ProviderForm key={item} name={name} /> : <ProviderList />;
       case "users":
         return <Users />;
+      case "usage":
+        return <Usage />;
       default:
         return null;
     }

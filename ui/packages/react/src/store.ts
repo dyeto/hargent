@@ -1,4 +1,4 @@
-import type { ApiMessage, HargentEvent, InboxItem, Rating, Thread, ToolCall } from "./types";
+import type { ApiMessage, HargentEvent, InboxItem, MessageUsage, Rating, Thread, Todo, ToolCall } from "./types";
 
 export type ToolState = {
   status: "pending" | "running" | "done" | "error";
@@ -12,9 +12,19 @@ export type UiMessage = {
   reasoning: string;
   toolCalls: ToolCall[];
   status: "streaming" | "complete";
+  /** Token counts and/or cost, when the server shows them. */
+  usage?: MessageUsage;
   /** Reasoning duration measured while streaming (absent for history). */
   reasoningMs?: number;
   reasoningStartedAt?: number;
+};
+
+/** A subagent at work, keyed by the `task` tool call that runs it; `steps`: its own tool calls. */
+export type SubagentRun = {
+  name: string;
+  description: string;
+  status: "running" | "done" | "error";
+  steps: ToolCall[];
 };
 
 export type ThreadState = {
@@ -23,6 +33,9 @@ export type ThreadState = {
   messages: Record<string, UiMessage>;
   tools: Record<string, ToolState>;
   inbox: Record<string, InboxItem>;
+  subagents: Record<string, SubagentRun>;
+  /** The agent's todo list, as it last wrote it. */
+  todos: Todo[];
   running: boolean;
   activeRunId: string | null;
   error: string | null;
@@ -36,6 +49,8 @@ export const emptyState: ThreadState = {
   messages: {},
   tools: {},
   inbox: {},
+  subagents: {},
+  todos: [],
   running: false,
   activeRunId: null,
   error: null,
@@ -66,6 +81,7 @@ function applyApiMessage(state: ThreadState, m: ApiMessage): ThreadState {
     reasoning: m.reasoning ?? "",
     toolCalls: m.tool_calls ?? [],
     status: "complete",
+    usage: m.usage,
   });
   for (const call of m.tool_calls ?? []) {
     if (!(call.id in next.tools)) next = { ...next, tools: { ...next.tools, [call.id]: { status: "pending" } } };
@@ -79,8 +95,9 @@ export function fromHistory(
   messages: ApiMessage[],
   inbox: InboxItem[],
   feedback: Record<string, Rating> = {},
+  todos: Todo[] = [],
 ): ThreadState {
-  let state: ThreadState = { ...emptyState, thread, running: thread.status === "busy", feedback };
+  let state: ThreadState = { ...emptyState, thread, running: thread.status === "busy", feedback, todos };
   for (const m of messages) state = applyApiMessage(state, m);
   for (const item of inbox) state = { ...state, inbox: { ...state.inbox, [item.item_id]: item } };
   return state;
@@ -95,20 +112,30 @@ export function reduce(state: ThreadState, event: HargentEvent): ThreadState {
   const d = event.data;
   const cursor = event.sub ? `${event.seq}.${event.sub}` : String(event.seq);
   const s = { ...state, cursor };
+  if (event.ns?.length) return reduceSubagent(s, event);
   switch (event.type) {
     case "run.created": {
-      const base = d.regenerate ? truncateAfter(s, d.regenerate.message_id) : s;
+      const base = d.regenerate
+        ? truncateAfter(s, d.regenerate.message_id)
+        : d.edit
+          ? truncateFrom(s, d.edit.message_id)
+          : s;
       return { ...withStatus(base, "busy"), running: true, activeRunId: event.run_id, error: null };
     }
     case "run.started":
       return { ...withStatus(s, "busy"), running: true, activeRunId: event.run_id, error: null };
     case "run.completed":
     case "run.cancelled":
-      return { ...withStatus(s, "idle"), running: false, activeRunId: null };
+      return { ...withStatus(settle(s, event.ts), "idle"), running: false, activeRunId: null };
     case "run.interrupted":
-      return { ...withStatus(s, "interrupted"), running: false, activeRunId: null };
+      return { ...withStatus(settle(s, event.ts), "interrupted"), running: false, activeRunId: null };
     case "run.failed":
-      return { ...withStatus(s, "error"), running: false, activeRunId: null, error: String(d.error ?? "Run failed") };
+      return {
+        ...withStatus(settle(s, event.ts), "error"),
+        running: false,
+        activeRunId: null,
+        error: String(d.error ?? "Run failed"),
+      };
     case "thread.updated":
       return s.thread ? { ...s, thread: { ...s.thread, ...d } } : s;
     case "message.started": {
@@ -143,6 +170,23 @@ export function reduce(state: ThreadState, event: HargentEvent): ThreadState {
     case "tool.completed":
     case "tool.failed":
       return applyApiMessage(s, d.message as ApiMessage);
+    case "state.todos":
+      return { ...s, todos: (d.todos as Todo[]) ?? [] };
+    case "subagent.started":
+      return {
+        ...s,
+        subagents: {
+          ...s.subagents,
+          [d.tool_call_id]: { name: d.name, description: d.description ?? "", status: "running", steps: [] },
+        },
+      };
+    case "subagent.completed":
+    case "subagent.failed": {
+      const run = s.subagents[d.tool_call_id];
+      if (!run) return s;
+      const status = event.type === "subagent.failed" ? "error" : "done";
+      return { ...s, subagents: { ...s.subagents, [d.tool_call_id]: { ...run, status } } };
+    }
     case "inbox.created":
       return { ...s, inbox: { ...s.inbox, [d.item_id]: d as InboxItem } };
     case "inbox.resolved":
@@ -155,9 +199,53 @@ export function reduce(state: ThreadState, event: HargentEvent): ThreadState {
   }
 }
 
+/** Events from inside a subagent (`ns[0]` = its `task` tool call id): its tool calls become steps of its run. */
+function reduceSubagent(s: ThreadState, event: HargentEvent): ThreadState {
+  const d = event.data;
+  const callId = event.ns[0]!;
+  const run = s.subagents[callId];
+  if (!run) return s;
+  const withSteps = (calls: ToolCall[]): ThreadState => {
+    const known = new Set(run.steps.map((c) => c.id));
+    const added = calls.filter((c) => c.id && !known.has(c.id));
+    if (!added.length) return s;
+    const tools = { ...s.tools };
+    for (const c of added) tools[c.id] ??= { status: "pending" };
+    return { ...s, tools, subagents: { ...s.subagents, [callId]: { ...run, steps: [...run.steps, ...added] } } };
+  };
+  switch (event.type) {
+    case "message.completed":
+      return withSteps((d.message as ApiMessage).tool_calls ?? []);
+    case "tool.started": {
+      const next = withSteps([{ id: d.tool_call_id, name: d.name, args: d.args ?? {} }]);
+      return { ...next, tools: { ...next.tools, [d.tool_call_id]: { status: "running" } } };
+    }
+    case "tool.completed":
+    case "tool.failed":
+      return applyApiMessage(s, d.message as ApiMessage);
+    default:
+      return s;
+  }
+}
+
 function endReasoning(msg: UiMessage, ts: string): UiMessage {
   if (msg.reasoningStartedAt === undefined || msg.reasoningMs !== undefined) return msg;
   return { ...msg, reasoningMs: Math.max(0, Date.parse(ts) - msg.reasoningStartedAt) };
+}
+
+/** The run ended: a message still streaming stops there (and its reasoning timer with it). */
+function settle(state: ThreadState, ts: string): ThreadState {
+  const open = Object.values(state.messages).filter((m) => m.status === "streaming");
+  if (!open.length) return state;
+  const messages = { ...state.messages };
+  for (const m of open) messages[m.id] = { ...endReasoning(m, ts), status: "complete" };
+  return { ...state, messages };
+}
+
+/** Drop a user message and everything after it (an edit replaces them). */
+function truncateFrom(state: ThreadState, messageId: string): ThreadState {
+  const index = state.order.indexOf(messageId);
+  return index > 0 ? truncateAfter(state, state.order[index - 1]) : index === 0 ? { ...state, order: [], messages: {} } : state;
 }
 
 /** Drop everything after a user message (regenerate replaces the answer). */

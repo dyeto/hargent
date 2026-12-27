@@ -85,7 +85,6 @@ class Run(DomainModel):
     parent_run_id: str | None = None
     source: str = "user"
     error: str | None = None
-    usage: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime
     started_at: datetime | None = None
     ended_at: datetime | None = None
@@ -126,6 +125,7 @@ class InboxItem(DomainModel):
     status: InboxStatus
     response: dict[str, Any] | None = None
     responded_by: str | None = None
+    expires_at: datetime | None = None
     created_at: datetime
 
 

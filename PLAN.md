@@ -65,14 +65,28 @@ Built so far: local login + setup (CSRF, setup token), threads and runs (one act
 - Done when: an admin adds an MCP server and an agent from the UI, without restart
 
 ## 5. Agent features (5.2, 7.3, 8.2, 10)
-- Middleware: LargeResult, Usage (cost per run), ClientTool + `tools.client` in AgentSpec
-- AgentSpec: subagents (+ `subagent.*` events), `limits`, `native` tools, `ask_user` questions (`question` inbox items in the UI)
-- Multitask `enqueue`, inbox expiry
+- Large tool results: deepagents' offload to a file, limit from the agent's `context.large_result_tokens` (server
+  default `HARGENT_LARGE_RESULT_TOKENS`); LangGraph agents get it through `LangGraphDeps`
+- Usage: `run_usage` table, one row per run and model (input, output, cache read, cache write and reasoning tokens,
+  cost); `usage.updated` event; admin totals per user, agent or model
+- AgentSpec: subagents (+ `subagent.*` events), `limits` (`max_steps`, `timeout_s`, server defaults, readable
+  message in the chat), `ask_user` questions (`question` inbox items in the UI)
+- Inbox expiry: `expires_at` on pending items, `inbox.expired` event, the run resumes as rejected
 - Done: per-thread model picker (`model_override` API + UI) limited to the agent's `allowed_models` (AgentSpec
   field; empty = no picker; the API rejects other models)
 - Chat UI: todos display (`write_todos`); send `state.files` and `state.updated` events (9.2)
-- Done when: an agent with subagents, `ask_user` and a client tool runs end to end, and a user switches the
-  thread's model within `allowed_models`
+- Chat UI: Mermaid diagrams (drawn once the block is complete, code toggle, loaded on first use) and math (KaTeX);
+  JSON highlighting for tool arguments and results
+- Chat UI: copy on user messages; edit a user message: the conversation restarts from it and later messages are
+  removed (confirmation for an older message; disabled during a run or with pending inbox items)
+- Chat UI: usage tooltip on agent messages, shown per `chat.show_usage` (`[tokens, cost]`, default `[]`; yaml,
+  `HARGENT_CHAT_SHOW_USAGE`, code): answers carry only the usage it allows, `/api/v1/config` returns it; Usage page
+  in Settings
+- Code splitting: Settings pages, Mermaid and KaTeX loaded on first use
+- Settings: generated password in the new-user form (copy button, can be typed instead); Created column in Users
+- Keyboard shortcuts: new chat, search chats, stop the run, focus the message box
+- Done when: an agent with subagents and `ask_user` runs end to end with its usage recorded, a Mermaid diagram
+  renders, and a user switches the thread's model within `allowed_models`
 
 ## 6. Per-user MCP connections and OAuth (11.2, 11.4)
 - User-scope connections (pool keys and `ConnectionScope` exist), `TokenStore` (encrypted), `OAuthClientProvider`, `/auth/mcp/callback`
@@ -84,8 +98,8 @@ Built so far: local login + setup (CSRF, setup token), threads and runs (one act
 ## 7. Identity and access (13.1, 13.3, 5.4)
 - Login methods: OIDC, LDAP, SAML; `ServiceTokenVerifier` for external service tokens; dev-only `none` mode
 - Roles, groups, ACL entries, thread sharing; `PolicyProvider.filter` on every list endpoint
-- Local accounts: the admin's new-user form generates a random password (copy button, shown once, can be typed
-  instead); users change their own password, and a password set by an admin must be changed at first sign-in
+- Local accounts: users change their own password, and a password set by an admin must be changed at first
+  sign-in
 - Done when: a user signs in with OIDC, sees only their own and shared threads, and an API client uses a service token
 
 ## 8. Skills and plugins (12)
@@ -96,6 +110,7 @@ Built so far: local login + setup (CSRF, setup token), threads and runs (one act
 - Postgres repositories + checkpoints, Redis EventBus (Streams), `WorkerExecutor` (leases, heartbeat, reaper)
 - Compose profile `standard`; contract suites in `hargent.testing` shared by memory and Redis/Postgres
 - Scheduler + schedules (8.4), event retention (9.3), Helm chart (18)
+- Multitask `enqueue`: a message sent during a run is queued and starts when the active run ends
 - Per-user push stream for list-level events (new thread, title, status, new inbox item) so background and
   scheduled runs update the sidebar and inbox; add it to ARCHITECTURE.md 14.1 first
 - Done when: the same e2e suite passes on Postgres + Redis with two workers, and a scheduled run shows in the sidebar
@@ -105,7 +120,10 @@ Built so far: local login + setup (CSRF, setup token), threads and runs (one act
 - API keys + JWT sessions (13.1), sandbox runner (7.2, 18), AG-UI and LangGraph compat (14.3)
 - Audit sinks + AuditMiddleware (19.2); CORS, rate limits, SSRF-safe HTTP client (19.3); `/metrics`, `/readyz`
 - Files/attachments (5.1, 14.1); `@hargent/embed` widget (15); `/mcp` server surface (14.3)
+- ClientToolMiddleware + `tools.client` in AgentSpec: tools run by the front end (embed widget, custom apps)
+- Native tools run by the model provider (`native: [web_search]`), for models whose capabilities list them (5.2)
 - UI: translations (`locale`), code splitting (700 KB bundle), accessibility and keyboard shortcuts
+- UI: message branches: an edited message keeps its earlier versions, with a `< 1/2 >` switcher
 - Theming and branding from config: logo, name, colors, light and dark mode
 - Publishing: PyPI package, `@hargent/react` on npm, Docker image; CI running tests, lint, typecheck; `docs/`
 

@@ -1,12 +1,15 @@
 import { HargentApiError } from "@hargent/react";
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { client } from "./client";
 import { Chat } from "./components/Chat";
 import { Login, Setup } from "./components/Auth";
-import { Admin } from "./admin/Admin";
 import { usePath } from "./lib/router";
 
 type Screen = "loading" | "setup" | "login" | "chat";
+
+// Settings load on first visit: most users never open them.
+const Admin = lazy(() => import("./admin/Admin").then((m) => ({ default: m.Admin })));
+const loading = <div className="grid h-full place-items-center text-zinc-400">Loading…</div>;
 
 export function App() {
   const [screen, setScreen] = useState<Screen>("loading");
@@ -28,9 +31,14 @@ export function App() {
     void refresh();
   }, [refresh]);
 
-  if (screen === "loading") return <div className="grid h-full place-items-center text-zinc-400">Loading…</div>;
+  if (screen === "loading") return loading;
   if (screen === "setup") return <Setup onDone={refresh} />;
   if (screen === "login") return <Login onDone={refresh} />;
-  if (path === "/admin" || path.startsWith("/admin/")) return <Admin path={path} />;
+  if (path === "/admin" || path.startsWith("/admin/"))
+    return (
+      <Suspense fallback={loading}>
+        <Admin path={path} />
+      </Suspense>
+    );
   return <Chat onSignOut={refresh} />;
 }

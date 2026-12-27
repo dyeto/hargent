@@ -12,6 +12,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { go } from "../lib/router";
+import { HINTS } from "../lib/shortcuts";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 type Props = {
@@ -66,12 +67,13 @@ export function Sidebar(props: Props) {
       </div>
       <div className="px-3 pb-2">
         <button
-          className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-sm hover:bg-zinc-100"
+          className="group flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-sm hover:bg-zinc-100"
           onClick={() => props.onSelect(null)}
         >
           <SquarePen className="size-4 shrink-0" /> New chat
+          <Kbd keys={HINTS["new-chat"]} />
         </button>
-        <label className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-zinc-500 focus-within:bg-white hover:bg-zinc-100">
+        <label className="group flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-zinc-500 focus-within:bg-white hover:bg-zinc-100">
           <Search className="size-4 shrink-0" />
           <input
             className="w-full bg-transparent outline-none placeholder:text-zinc-500"
@@ -80,13 +82,14 @@ export function Sidebar(props: Props) {
             onChange={(e) => setQuery(e.target.value)}
             aria-label="Search chats"
           />
+          <Kbd keys={HINTS.search} />
         </label>
         {props.pending > 0 && (
           <button
             className="mt-1 flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-sm text-amber-900 hover:bg-amber-50"
             onClick={props.onOpenPending}
           >
-            <span>Waiting for your approval</span>
+            <span>Waiting for you</span>
             <span className="rounded-full bg-amber-500 px-1.5 text-xs font-medium text-white">{props.pending}</span>
           </button>
         )}
@@ -239,5 +242,14 @@ function UserMenu({ me, onSignOut }: { me: Me | null; onSignOut: () => void }) {
         <span className="truncate">{name}</span>
       </button>
     </div>
+  );
+}
+
+/** A shortcut hint, shown on hover (and while searching). */
+function Kbd({ keys }: { keys: string }) {
+  return (
+    <kbd className="ml-auto hidden shrink-0 font-sans text-xs text-zinc-400 group-hover:inline group-focus-within:inline">
+      {keys}
+    </kbd>
   );
 }

@@ -73,12 +73,73 @@ class BuiltinTools(BaseModel):
         return [name for entry in BUILTIN_TOOLS for name in self.enabled_in(entry)]
 
 
+class ContextSpec(BaseModel):
+    """How the agent keeps its context small."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # Tool results over this many tokens are stored as files; the model gets a preview and the path,
+    # and reads the rest with `read_file`. None → HARGENT_LARGE_RESULT_TOKENS; 0 → never.
+    large_result_tokens: int | None = Field(default=None, ge=0)
+
+
+class LimitsSpec(BaseModel):
+    """Caps on one run; None → the server default (HARGENT_MAX_STEPS, HARGENT_RUN_TIMEOUT_S)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_steps: int | None = Field(default=None, ge=1)  # graph steps (model calls, tool calls)
+    timeout_s: float | None = Field(default=None, gt=0)  # wall-clock time of one run
+
+
+class HumanInTheLoop(BaseModel):
+    """How the agent involves the user. `ask_user`: the model can ask the user a question (optionally
+    with answers to pick from) and waits for the answer."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ask_user: bool = False
+
+
+class SubagentSpec(BaseModel):
+    """A helper agent the main agent hands tasks to (the `task` tool): it works in its own context and
+    returns one answer. `model`: None follows the run's model."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]*$", max_length=64)
+    description: str  # tells the main agent when to use it
+    instructions: str = ""
+    model: str | None = None
+    tools: ToolsSpec = Field(default_factory=ToolsSpec)
+    builtin_tools: BuiltinTools = Field(default_factory=BuiltinTools)
+
+
+def check_subagent_names(subagents: list[Any]) -> None:
+    names = [s.name for s in subagents]
+    duplicates = sorted({n for n in names if names.count(n) > 1})
+    if duplicates:
+        raise ValueError(f"duplicate subagent names {duplicates}")
+    if "general-purpose" in names:
+        raise ValueError("'general-purpose' is the name of the subagent every agent with subagents has")
+
+
 class AgentSpec(BaseModel):
     model: str | None = None  # default model; None → HARGENT_DEFAULT_MODEL
     allowed_models: list[str] = Field(default_factory=list)  # users may pick these per thread
     instructions: str = "You are a helpful assistant."
     tools: ToolsSpec = Field(default_factory=ToolsSpec)
     builtin_tools: BuiltinTools | None = Field(default_factory=BuiltinTools)  # None: no built-in tools
+    context: ContextSpec = Field(default_factory=ContextSpec)
+    limits: LimitsSpec = Field(default_factory=LimitsSpec)
+    human_in_the_loop: HumanInTheLoop = Field(default_factory=HumanInTheLoop)
+    subagents: list[SubagentSpec] = Field(default_factory=list)
+
+    @field_validator("subagents")
+    @classmethod
+    def _check_subagents(cls, value: list[SubagentSpec]) -> list[SubagentSpec]:
+        check_subagent_names(value)
+        return value
 
 
 @dataclass(frozen=True)
@@ -109,6 +170,9 @@ class _AgentBase(BaseModel):
     allowed_models: list[str] = Field(default_factory=list)  # users may pick these per thread
     starters: list[str] = Field(default_factory=list)  # suggested first messages in the chat UI
     tools: list[McpTools | CodeTools] = Field(default_factory=list)
+    context: ContextSpec = Field(default_factory=ContextSpec)
+    limits: LimitsSpec = Field(default_factory=LimitsSpec)
+    human_in_the_loop: HumanInTheLoop = Field(default_factory=HumanInTheLoop)
 
     @field_validator("tools", mode="before")
     @classmethod
@@ -140,6 +204,37 @@ class _AgentBase(BaseModel):
         return [t.ref for t in self.tools if isinstance(t, McpTools)]
 
 
+class Subagent(BaseModel):
+    """A subagent declared in code: `Subagent(name="researcher", description="...", tools=[...])`.
+    Takes the same `tools` items and `builtin_tools` as `Agent`."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    name: str
+    description: str
+    instructions: str = ""
+    model: str | None = None  # None: the run's model
+    tools: list[McpTools | CodeTools] = Field(default_factory=list)
+    builtin_tools: BuiltinTools = Field(default_factory=BuiltinTools)
+
+    _known_sources = field_validator("tools", mode="before")(_AgentBase._known_sources.__func__)
+
+    @property
+    def code_tools(self) -> list[CodeTools]:
+        return [t for t in self.tools if isinstance(t, CodeTools)]
+
+    @property
+    def spec(self) -> SubagentSpec:
+        return SubagentSpec(
+            name=self.name,
+            description=self.description,
+            instructions=self.instructions,
+            model=self.model,
+            tools=ToolsSpec(mcp=[t.ref for t in self.tools if isinstance(t, McpTools)]),
+            builtin_tools=self.builtin_tools,
+        )
+
+
 class Agent(_AgentBase):
     """An agent Hargent builds from its settings:
 
@@ -148,6 +243,13 @@ class Agent(_AgentBase):
 
     instructions: str = "You are a helpful assistant."
     builtin_tools: BuiltinTools = Field(default_factory=BuiltinTools)
+    subagents: list[Subagent] = Field(default_factory=list)
+
+    @field_validator("subagents")
+    @classmethod
+    def _check_subagents(cls, value: list[Subagent]) -> list[Subagent]:
+        check_subagent_names(value)
+        return value
 
     def _builtin_names(self) -> list[str]:
         return self.builtin_tools.enabled()
@@ -164,10 +266,20 @@ class Agent(_AgentBase):
             instructions=self.instructions,
             tools=ToolsSpec(mcp=self.mcp_refs),
             builtin_tools=self.builtin_tools,
+            context=self.context,
+            limits=self.limits,
+            human_in_the_loop=self.human_in_the_loop,
+            subagents=[s.spec for s in self.subagents],
         )
 
     def current(self) -> AgentVersion:
-        return AgentVersion(agent=self.name, version=self.version, spec=self.spec, code=self.code_tools)
+        return AgentVersion(
+            agent=self.name,
+            version=self.version,
+            spec=self.spec,
+            code=self.code_tools,
+            subagent_code={s.name: s.code_tools for s in self.subagents if s.code_tools},
+        )
 
 
 class LangGraphAgent(_AgentBase):
@@ -193,6 +305,9 @@ class LangGraphAgent(_AgentBase):
             allowed_models=self.allowed_models,
             tools=ToolsSpec(mcp=self.mcp_refs),
             builtin_tools=None,
+            context=self.context,
+            limits=self.limits,
+            human_in_the_loop=self.human_in_the_loop,
         )
 
     def current(self) -> AgentVersion:
@@ -211,4 +326,5 @@ class AgentVersion(BaseModel):
     version: int
     spec: AgentSpec
     code: list[CodeTools] = Field(default_factory=list, exclude=True)  # code agents only, not serialized
+    subagent_code: dict[str, list[CodeTools]] = Field(default_factory=dict, exclude=True)  # per subagent
     graph: Callable[..., Any] | None = Field(default=None, exclude=True)  # LangGraph agents only

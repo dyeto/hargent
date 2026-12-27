@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 
 from hargent.admin.schemas import AgentInput, McpServerInput, ModelProviderInput, UserCreate, UserUpdate
 from hargent.admin.service import AdminService
@@ -125,6 +125,19 @@ async def update_agent(name: str, body: AgentInput, request: Request, p: Admin) 
 async def delete_agent(name: str, request: Request, _: Admin) -> Response:
     await admin(request).delete_agent(name)
     return Response(status_code=204)
+
+
+# --- usage -------------------------------------------------------------------------------------
+
+
+@router.get("/usage")
+async def usage(
+    request: Request,
+    _: Admin,
+    group_by: Literal["user", "agent", "model"] = "user",
+    days: int = Query(default=30, ge=0),  # 0: all time
+) -> dict[str, Any]:
+    return await admin(request).usage(group_by, days or None)
 
 
 # --- users -------------------------------------------------------------------------------------

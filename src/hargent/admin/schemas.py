@@ -4,9 +4,17 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from hargent.domain.agent import BuiltinTools, McpToolsRef
+from hargent.domain.agent import (
+    BuiltinTools,
+    ContextSpec,
+    HumanInTheLoop,
+    LimitsSpec,
+    McpToolsRef,
+    SubagentSpec,
+    check_subagent_names,
+)
 from hargent.domain.model_provider import ModelEntry, ProviderType
 
 NAME = r"^[a-z0-9][a-z0-9_-]*$"
@@ -53,6 +61,16 @@ class AgentInput(_Input):
     instructions: str = "You are a helpful assistant."
     tools: AgentTools = Field(default_factory=AgentTools)
     builtin_tools: BuiltinTools = Field(default_factory=BuiltinTools)
+    context: ContextSpec = Field(default_factory=ContextSpec)
+    limits: LimitsSpec = Field(default_factory=LimitsSpec)
+    human_in_the_loop: HumanInTheLoop = Field(default_factory=HumanInTheLoop)
+    subagents: list[SubagentSpec] = Field(default_factory=list)
+
+    @field_validator("subagents")
+    @classmethod
+    def _check_subagents(cls, value: list[SubagentSpec]) -> list[SubagentSpec]:
+        check_subagent_names(value)
+        return value
 
 
 class UserCreate(_Input):
