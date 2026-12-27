@@ -420,6 +420,7 @@ class AdminService:
             instructions=data.instructions,
             tools=ToolsSpec(mcp=data.tools.mcp),
             builtin_tools=data.builtin_tools,
+            context=data.context,
         )
         return spec.model_dump(mode="json", by_alias=True)
 

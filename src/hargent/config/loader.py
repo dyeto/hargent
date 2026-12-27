@@ -63,6 +63,7 @@ class AgentEntry(AgentSpec):
             instructions=self.instructions,
             tools=[McpTools(ref) for ref in self.tools.mcp],
             builtin_tools=self.builtin_tools,
+            context=self.context,
         )
 
 

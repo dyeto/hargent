@@ -119,7 +119,7 @@ class LangGraphTranslator:
                 if isinstance(message, AIMessage):
                     await self._on_ai_message(message, ns)
                 elif isinstance(message, ToolMessage):
-                    await self._on_tool_message(message, ns)
+                    await self._on_tool_message(message, ns, update.get("files"))
             if "todos" in update:
                 await self.emit("state.todos", {"todos": update["todos"]}, ns)
 
@@ -136,11 +136,13 @@ class LangGraphTranslator:
             await self.emit("usage.updated", dict(self.usage), ns)
         await self.emit("message.completed", {"message": serialized}, ns)
 
-    async def _on_tool_message(self, message: ToolMessage, ns: list[str]) -> None:
+    async def _on_tool_message(
+        self, message: ToolMessage, ns: list[str], files: dict[str, Any] | None = None
+    ) -> None:
         payload = {
             "tool_call_id": message.tool_call_id,
             "name": message.name,
-            "message": serialize_message(message),
+            "message": serialize_message(message, files),
         }
         await self.emit("tool.failed" if message.status == "error" else "tool.completed", payload, ns)
 

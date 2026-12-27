@@ -21,6 +21,7 @@ class RuntimeDeps:
     policy: PolicyProvider
     checkpoints: CheckpointStore
     default_model: str
+    large_result_tokens: int = 20000  # for agents whose `context` sets none; 0: never
 
 
 class AgentRuntime(Protocol):

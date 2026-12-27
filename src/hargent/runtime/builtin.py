@@ -27,7 +27,10 @@ class BuiltinRuntime:
             tools=tools,
             system_prompt=spec.instructions,
             interrupt_on=deps.policy.interrupt_on(catalog),
-            middleware=[*builtin_middleware(spec), ModelSelectMiddleware(deps.models, model_ref)],
+            middleware=[
+                *builtin_middleware(spec, large_result_limit(spec, deps)),
+                ModelSelectMiddleware(deps.models, model_ref),
+            ],
             context_schema=RunContext,
             checkpointer=deps.checkpoints.checkpointer(),
             store=deps.checkpoints.store(),
@@ -35,17 +38,26 @@ class BuiltinRuntime:
         )
 
 
-def builtin_middleware(spec: AgentSpec) -> list[Any]:
+def large_result_limit(spec: AgentSpec, deps: RuntimeDeps) -> int | None:
+    """Token count above which a tool result is stored as a file; None: never."""
+    limit = spec.context.large_result_tokens
+    limit = deps.large_result_tokens if limit is None else limit
+    return limit or None
+
+
+def builtin_middleware(spec: AgentSpec, large_results: int | None) -> list[Any]:
     """Built-in tools per `spec.builtin_tools`: the todo list, the file tools (the agent framework's
-    own file middleware, narrowed to the enabled tools) and a filter for everything else."""
+    own file middleware, narrowed to the enabled tools; it also stores large tool results as files)
+    and a filter for everything else."""
     builtin = spec.builtin_tools
     assert builtin is not None
     enabled = set(builtin.enabled())
     middleware: list[Any] = []
     if builtin.enabled_in("todos"):
         middleware.append(TodoListMiddleware())
-    if builtin.files is not True:
-        middleware.append(FilesystemMiddleware(tools=builtin.enabled_in("files")))
+    middleware.append(
+        FilesystemMiddleware(tools=builtin.enabled_in("files"), tool_token_limit_before_evict=large_results)
+    )
     known = {name for names in BUILTIN_TOOLS.values() for name in names} | set(UNSUPPORTED_BUILTIN)
     middleware.append(ToolFilterMiddleware(known - enabled))
     return middleware

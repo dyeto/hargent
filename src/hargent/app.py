@@ -137,6 +137,7 @@ class Hargent:
             policy=policy_provider,
             checkpoints=checkpoint_store,
             default_model=s.default_model,
+            large_result_tokens=s.large_result_tokens,
         )
         registry = AgentRegistry(agents, deps)
         inbox = InboxService(repos, events)

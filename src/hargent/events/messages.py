@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from deepagents.middleware.filesystem import sanitize_tool_call_id
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
+
+LARGE_RESULTS = "/large_tool_results/"
 
 
 def text_of(content: Any) -> str:
@@ -47,7 +50,17 @@ def role_of(message: BaseMessage) -> str:
     return message.type
 
 
-def serialize_message(message: BaseMessage) -> dict[str, Any]:
+def stored_result(message: ToolMessage, files: dict[str, Any] | None) -> tuple[str, str] | None:
+    """(path, content) of a tool result stored as a file because it was too large for the model."""
+    path = f"{LARGE_RESULTS}{sanitize_tool_call_id(message.tool_call_id)}"
+    data = (files or {}).get(path)
+    if not isinstance(data, dict) or not isinstance(data.get("content"), str):
+        return None
+    return path, data["content"]
+
+
+def serialize_message(message: BaseMessage, files: dict[str, Any] | None = None) -> dict[str, Any]:
+    """`files`: the graph's files; a tool result stored there is shown in full (the model saw a preview)."""
     out: dict[str, Any] = {"id": message.id, "role": role_of(message), "content": text_of(message.content)}
     if isinstance(message, AIMessage):
         out["tool_calls"] = [
@@ -59,4 +72,6 @@ def serialize_message(message: BaseMessage) -> dict[str, Any]:
         out["tool_call_id"] = message.tool_call_id
         out["name"] = message.name
         out["status"] = message.status
+        if stored := stored_result(message, files):
+            out["stored_as"], out["content"] = stored
     return out

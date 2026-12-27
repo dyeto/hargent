@@ -127,11 +127,17 @@ Agent(
     title="Researcher",                                   # shown in the agent selector
     description="Digs into a topic.",                     # shown under the title
     starters=["Summarize the latest tickets"],            # suggested first messages
+    context=ContextSpec(large_result_tokens=10_000),     # see below
     ...
 )
 ```
 
 With more than one agent, the message box shows an agent selector for new conversations.
+
+A tool result longer than `large_result_tokens` is stored as a file: the model gets a preview and the
+path, and reads the rest with `read_file`; the chat still shows the full result. The default comes from
+`HARGENT_LARGE_RESULT_TOKENS` (20,000); `0` turns it off. LangGraph graphs built with `create_agent` get
+the same through `deps.middleware`.
 
 ### Your own LangGraph graph
 

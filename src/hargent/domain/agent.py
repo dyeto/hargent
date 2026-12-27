@@ -73,12 +73,23 @@ class BuiltinTools(BaseModel):
         return [name for entry in BUILTIN_TOOLS for name in self.enabled_in(entry)]
 
 
+class ContextSpec(BaseModel):
+    """How the agent keeps its context small."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # Tool results over this many tokens are stored as files; the model gets a preview and the path,
+    # and reads the rest with `read_file`. None → HARGENT_LARGE_RESULT_TOKENS; 0 → never.
+    large_result_tokens: int | None = Field(default=None, ge=0)
+
+
 class AgentSpec(BaseModel):
     model: str | None = None  # default model; None → HARGENT_DEFAULT_MODEL
     allowed_models: list[str] = Field(default_factory=list)  # users may pick these per thread
     instructions: str = "You are a helpful assistant."
     tools: ToolsSpec = Field(default_factory=ToolsSpec)
     builtin_tools: BuiltinTools | None = Field(default_factory=BuiltinTools)  # None: no built-in tools
+    context: ContextSpec = Field(default_factory=ContextSpec)
 
 
 @dataclass(frozen=True)
@@ -109,6 +120,7 @@ class _AgentBase(BaseModel):
     allowed_models: list[str] = Field(default_factory=list)  # users may pick these per thread
     starters: list[str] = Field(default_factory=list)  # suggested first messages in the chat UI
     tools: list[McpTools | CodeTools] = Field(default_factory=list)
+    context: ContextSpec = Field(default_factory=ContextSpec)
 
     @field_validator("tools", mode="before")
     @classmethod
@@ -164,6 +176,7 @@ class Agent(_AgentBase):
             instructions=self.instructions,
             tools=ToolsSpec(mcp=self.mcp_refs),
             builtin_tools=self.builtin_tools,
+            context=self.context,
         )
 
     def current(self) -> AgentVersion:
@@ -193,6 +206,7 @@ class LangGraphAgent(_AgentBase):
             allowed_models=self.allowed_models,
             tools=ToolsSpec(mcp=self.mcp_refs),
             builtin_tools=None,
+            context=self.context,
         )
 
     def current(self) -> AgentVersion:

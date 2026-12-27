@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     # MCP servers added in the admin console may only use these hosts (comma-separated, globs
     # allowed, e.g. `mcp.example.com,*.internal.example.com`); empty: any host.
     mcp_allowed_hosts: str = ""
+    # Tool results over this many tokens are stored as files (agents may set their own limit; 0: never).
+    large_result_tokens: int = 20000
 
     @cached_property
     def resolved_database_url(self) -> str:

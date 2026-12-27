@@ -32,6 +32,7 @@ const EMPTY: AgentInput = {
   instructions: "You are a helpful assistant.",
   tools: { mcp: [] },
   builtin_tools: { todos: true, files: true },
+  context: { large_result_tokens: null },
 };
 
 export function AgentList() {
@@ -80,6 +81,7 @@ function toInput(a: AdminAgent): AgentInput {
     instructions: spec.instructions,
     tools: { mcp: spec.tools.mcp },
     builtin_tools: spec.builtin_tools,
+    context: spec.context ?? EMPTY.context,
   };
 }
 
@@ -208,6 +210,20 @@ export function AgentForm({ name }: { name?: string }) {
               onChange={(on) => update({ builtin_tools: { ...form.builtin_tools, files: on ? true : ["read_file"] } })}
             />
           </div>
+          <Field
+            label="Large tool results"
+            hint="Results longer than this many tokens are stored as files: the model sees a preview and reads the rest. Empty: the server default; 0: never."
+          >
+            <input
+              className={input}
+              type="number"
+              min={0}
+              placeholder="Server default"
+              value={form.context.large_result_tokens ?? ""}
+              disabled={readOnly}
+              onChange={(e) => update({ context: { large_result_tokens: e.target.value === "" ? null : Number(e.target.value) } })}
+            />
+          </Field>
         </Section>
 
         <ErrorText error={error} />

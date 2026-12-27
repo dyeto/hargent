@@ -211,3 +211,14 @@ async def test_mcp_urls_from_the_admin_are_checked(make_app, mcp_url, tmp_path):
             "/api/admin/mcp-servers", {"name": "x", "transport": "stdio", "url": "https://a.example.com"}
         )
         assert r.status_code == 422
+
+
+async def test_agent_context_is_versioned(make_app, mcp_url):
+    async with running(app(make_app, mcp_url)) as (api, _):
+        await api.post("/api/admin/mcp-servers", {"name": "tickets", "url": mcp_url})
+        await api.post("/api/admin/agents", agent_body())
+        r = await api.put("/api/admin/agents/helper", agent_body(context={"large_result_tokens": 500}))
+        agent = r.json()["agent"]
+        assert (agent["version"], agent["spec"]["context"]) == (2, {"large_result_tokens": 500})
+        r = await api.put("/api/admin/agents/helper", agent_body(context={"large_result_tokens": -1}))
+        assert r.status_code == 422

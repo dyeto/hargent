@@ -7,6 +7,7 @@ import inspect
 from dataclasses import dataclass
 from typing import Any
 
+from deepagents.middleware.filesystem import FilesystemMiddleware
 from langchain.agents.middleware import AgentMiddleware, InterruptOnConfig
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import ToolMessage
@@ -16,10 +17,11 @@ from langgraph.graph import StateGraph
 from langgraph.pregel import Pregel
 from langgraph.types import interrupt
 
-from hargent.domain.agent import AgentVersion
+from hargent.domain.agent import AgentSpec, AgentVersion
 from hargent.domain.context import RunContext
 from hargent.interfaces.agent_runtime import RuntimeDeps
 from hargent.interfaces.model_provider import ModelProvider
+from hargent.runtime.builtin import large_result_limit
 from hargent.runtime.middleware import ModelSelectMiddleware
 
 
@@ -29,7 +31,8 @@ class LangGraphDeps:
 
     - `tools`: the agent's tools (from `tools=[...]`); the ones that need approval ask before running.
     - `model`: the agent's default chat model.
-    - `middleware`: for graphs made with LangChain `create_agent`; uses the run's model.
+    - `middleware`: for graphs made with LangChain `create_agent`; uses the run's model and stores large
+      tool results as files the model reads with `read_file`.
     - `chat_model(ctx)`: the run's chat model (the user's pick or the default), for hand-written nodes.
     """
 
@@ -53,7 +56,7 @@ class LangGraphRuntime:
         graph_deps = LangGraphDeps(
             tools=with_approvals(tools, deps.policy.interrupt_on(catalog)),
             model=await deps.models.chat_model(model_ref),
-            middleware=[ModelSelectMiddleware(deps.models, model_ref)],
+            middleware=langgraph_middleware(spec, deps, model_ref),
             models=deps.models,
             default_model=model_ref,
         )
@@ -70,6 +73,13 @@ class LangGraphRuntime:
             f"LangGraphAgent '{agent.agent}': graph(deps) must return a StateGraph or a compiled graph, "
             f"not {type(built).__name__}"
         )
+
+
+def langgraph_middleware(spec: AgentSpec, deps: RuntimeDeps, model_ref: str) -> list[AgentMiddleware]:
+    middleware: list[AgentMiddleware] = [ModelSelectMiddleware(deps.models, model_ref)]
+    if limit := large_result_limit(spec, deps):
+        middleware.append(FilesystemMiddleware(tools=["read_file"], tool_token_limit_before_evict=limit))
+    return middleware
 
 
 def with_approvals(tools: list[BaseTool], interrupt_on: dict[str, InterruptOnConfig]) -> list[BaseTool]:
