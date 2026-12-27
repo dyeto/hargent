@@ -80,7 +80,8 @@ Built so far: local login + setup (CSRF, setup token), threads and runs (one act
 - Chat UI: copy on user messages; edit a user message: the conversation restarts from it and later messages are
   removed (confirmation for an older message; disabled during a run or with pending inbox items)
 - Chat UI: usage tooltip on agent messages, shown per `chat.show_usage` (`[tokens, cost]`, default `[]`; yaml,
-  `HARGENT_CHAT_SHOW_USAGE`, code) read from `/api/v1/config`; Usage page in Settings
+  `HARGENT_CHAT_SHOW_USAGE`, code): answers carry only the usage it allows, `/api/v1/config` returns it; Usage page
+  in Settings
 - Code splitting: Settings pages, Mermaid and KaTeX loaded on first use
 - Settings: generated password in the new-user form (copy button, can be typed instead); Created column in Users
 - Keyboard shortcuts: new chat, search chats, stop the run, focus the message box
