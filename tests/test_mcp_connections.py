@@ -76,8 +76,11 @@ async def test_personal_api_keys(make_app):
                     "last_used_at": None,
                 }
             ]
+            # The first connection lists the tools; they stay known when that user disconnects.
             assert (await api.put("/api/v1/me/mcp/tix/key", {"key": "demo-ada"})).status_code == 200
+            await api.delete("/api/v1/me/mcp/tix")
             assert "tix__whoami" in await tools_of(api)
+            await api.put("/api/v1/me/mcp/tix/key", {"key": "demo-ada"})
             _, events = await ask(api, WHOAMI)
             assert "returned: ada" in answer_of(events)
             assert (await api.get("/api/v1/me/connections")).json()["connections"][0]["last_used_at"]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import json
+import logging
 from typing import Any
 
 from fastapi import APIRouter, Request, Response
@@ -15,6 +16,7 @@ from hargent.domain.errors import HargentError, NotFound
 from hargent.domain.mcp import McpServer
 
 router = APIRouter()
+log = logging.getLogger(__name__)
 CALLBACK = "/auth/mcp/callback"
 
 
@@ -36,10 +38,15 @@ def _redirect_uri(request: Request) -> str:
 
 
 async def _after_connect(request: Request, server: McpServer, user_id: str) -> None:
-    """A new token or key: reconnect with it; a server nobody had connected to now lists its tools."""
+    """A new token or key: reconnect with it. A server whose tools were unknown lists them now, with it,
+    and agents are rebuilt with them."""
     svc = services(request)
     await svc.mcp_pool.invalidate(server.id, user_id)
     if not svc.mcp.catalog.has(server):
+        try:
+            await svc.mcp.catalog.tools(server)
+        except Exception:  # listed again when an agent is built
+            log.warning("Cannot list the tools of MCP server %s", server.name, exc_info=True)
         svc.agents.invalidate()
 
 
