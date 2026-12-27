@@ -199,7 +199,7 @@ in code only.
 
 ## Admin console
 
-Admins open **Admin** from the user menu (`/admin`) to manage, without restart:
+Admins open **Settings** from the user menu (`/admin`) to manage, without restart:
 
 - **MCP servers**: URL, headers, *Test & discover* to list the tools, and which tools ask for approval;
 - **Models**: providers (OpenAI-compatible, Anthropic, Google), API key, *Test*, and the models agents can use;

@@ -7,6 +7,7 @@ import {
   ErrorText,
   Field,
   input,
+  select,
   List,
   message,
   PageHeader,
@@ -113,7 +114,7 @@ export function McpServerForm({ name }: { name?: string }) {
           ) : (
             <div className="flex gap-2">
               <Field label="Transport">
-                <select className={input} value={form.transport} onChange={set("transport")} disabled={readOnly}>
+                <select className={select} value={form.transport} onChange={set("transport")} disabled={readOnly}>
                   <option value="http">Streamable HTTP</option>
                   <option value="sse">SSE</option>
                 </select>

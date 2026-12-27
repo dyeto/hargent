@@ -1,9 +1,12 @@
-import { useCallback, useEffect, useState } from "react";
+import { MoreHorizontal } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { client } from "../client";
 import { admin, type AdminUser } from "./api";
-import { Badge, ErrorText, Field, input, List, message, PageHeader, primary, Row, secondary, Section, Toggle } from "./ui";
+import { Badge, ErrorText, Field, input, message, PageHeader, primary, secondary, Section, Toggle } from "./ui";
 
 export function Users() {
   const [users, setUsers] = useState<AdminUser[] | null>(null);
+  const [meId, setMeId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [form, setForm] = useState({ name: "", email: "", password: "", admin: false });
@@ -11,6 +14,7 @@ export function Users() {
   const reload = useCallback(() => admin.users().then(setUsers, (e) => setError(message(e))), []);
   useEffect(() => {
     void reload();
+    void client.me().then((me) => setMeId(me.id));
   }, [reload]);
 
   const act = async (action: () => Promise<unknown>) => {
@@ -71,32 +75,93 @@ export function Users() {
       )}
       <ErrorText error={error} />
       {users && (
-        <List empty="No users.">
-          {users.map((u) => (
-            <Row
-              key={u.id}
-              title={u.name || u.email}
-              meta={u.email}
-              badges={
-                <>
-                  {u.admin && <Badge>Admin</Badge>}
-                  {u.disabled && <Badge tone="red">Disabled</Badge>}
-                </>
-              }
-              actions={
-                <div className="flex shrink-0 gap-1">
-                  <button className={secondary} onClick={() => act(() => admin.updateUser(u.id, { admin: !u.admin }))}>
-                    {u.admin ? "Remove admin" : "Make admin"}
-                  </button>
-                  <button className={secondary} onClick={() => act(() => admin.updateUser(u.id, { disabled: !u.disabled }))}>
-                    {u.disabled ? "Enable" : "Disable"}
-                  </button>
-                </div>
-              }
-            />
-          ))}
-        </List>
+        <div className="rounded-xl border border-zinc-200 bg-white">
+          <table className="w-full text-left text-sm">
+            <thead className="border-b border-zinc-200 text-xs text-zinc-500">
+              <tr>
+                <th className="px-4 py-2 font-medium">Name</th>
+                <th className="px-4 py-2 font-medium">Email</th>
+                <th className="px-4 py-2 font-medium">Role</th>
+                <th className="px-4 py-2 font-medium">Status</th>
+                <th className="w-12 px-2 py-2">
+                  <span className="sr-only">Actions</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-zinc-100">
+              {users.map((u) => (
+                <tr key={u.id}>
+                  <td className="px-4 py-2.5">
+                    <span className="font-medium">{u.name || "—"}</span>
+                    {u.id === meId && <span className="ml-2 text-xs text-zinc-500">(you)</span>}
+                  </td>
+                  <td className="px-4 py-2.5 text-zinc-600">{u.email}</td>
+                  <td className="px-4 py-2.5">{u.admin ? "Admin" : "User"}</td>
+                  <td className="px-4 py-2.5">
+                    {u.disabled ? <Badge tone="red">Disabled</Badge> : <Badge tone="green">Active</Badge>}
+                  </td>
+                  <td className="px-2 py-2.5 text-right">
+                    {u.id !== meId && (
+                      <UserMenu
+                        user={u}
+                        onRole={() => act(() => admin.updateUser(u.id, { admin: !u.admin }))}
+                        onStatus={() => act(() => admin.updateUser(u.id, { disabled: !u.disabled }))}
+                      />
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
     </>
+  );
+}
+
+/** Row actions: change the role, disable or enable. */
+function UserMenu(props: { user: AdminUser; onRole: () => void; onStatus: () => void }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onClick = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false);
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    document.addEventListener("mousedown", onClick);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onClick);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  const item = "flex w-full rounded-md px-2 py-1.5 text-left text-sm hover:bg-zinc-100";
+  return (
+    <div className="relative inline-block" ref={ref}>
+      <button
+        className="rounded-md p-1 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900"
+        aria-label={`Actions for ${props.user.email}`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        <MoreHorizontal className="size-4" />
+      </button>
+      {open && (
+        <div role="menu" className="absolute top-8 right-0 z-20 w-40 rounded-xl border border-zinc-200 bg-white p-1 shadow-lg">
+          <button role="menuitem" className={item} onClick={() => (setOpen(false), props.onRole())}>
+            {props.user.admin ? "Remove admin" : "Make admin"}
+          </button>
+          <button
+            role="menuitem"
+            className={`${item} ${props.user.disabled ? "" : "text-red-600"}`}
+            onClick={() => (setOpen(false), props.onStatus())}
+          >
+            {props.user.disabled ? "Enable" : "Disable"}
+          </button>
+        </div>
+      )}
+    </div>
   );
 }

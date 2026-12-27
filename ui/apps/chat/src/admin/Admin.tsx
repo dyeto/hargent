@@ -39,8 +39,8 @@ export function Admin({ path }: { path: string }) {
 
   return (
     <div className="flex h-full">
-      <aside className="flex w-56 shrink-0 flex-col bg-zinc-50" aria-label="Admin sections">
-        <div className="px-5 py-3 font-semibold">Admin</div>
+      <aside className="flex w-56 shrink-0 flex-col bg-zinc-50" aria-label="Settings sections">
+        <div className="px-5 py-3 font-semibold">Settings</div>
         <nav className="flex-1 space-y-0.5 px-3">
           {SECTIONS.map((s) => (
             <button

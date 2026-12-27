@@ -8,6 +8,7 @@ import {
   ErrorText,
   Field,
   input,
+  select,
   List,
   message,
   PageHeader,
@@ -105,7 +106,7 @@ export function ProviderForm({ name }: { name?: string }) {
             <input className={input} value={form.name} onChange={set("name")} disabled={!!name} placeholder="openrouter" />
           </Field>
           <Field label="Type">
-            <select className={input} value={form.type} onChange={set("type")} disabled={readOnly}>
+            <select className={select} value={form.type} onChange={set("type")} disabled={readOnly}>
               {Object.entries(TYPES).map(([k, v]) => (
                 <option key={k} value={k}>
                   {v}

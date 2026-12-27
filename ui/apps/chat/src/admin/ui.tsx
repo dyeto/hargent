@@ -6,6 +6,7 @@ import type { Source } from "./api";
 
 export const input =
   "w-full rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-sm outline-none focus:border-zinc-500 disabled:bg-zinc-50 disabled:text-zinc-500";
+export const select = `field ${input}`;
 export const button = "rounded-lg px-3 py-1.5 text-sm disabled:opacity-40";
 export const primary = `${button} bg-zinc-900 text-white hover:bg-zinc-700`;
 export const secondary = `${button} border border-zinc-300 bg-white hover:bg-zinc-50`;

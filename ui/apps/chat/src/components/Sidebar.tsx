@@ -217,7 +217,7 @@ function UserMenu({ me, onSignOut }: { me: Me | null; onSignOut: () => void }) {
               className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-zinc-100"
               onClick={() => go("/admin")}
             >
-              <Settings className="size-4" /> Admin
+              <Settings className="size-4" /> Settings
             </button>
           )}
           <button
