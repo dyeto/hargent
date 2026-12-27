@@ -131,7 +131,8 @@ All records carry `id` (UUIDv7), `tenant_id`, `created_at`, `updated_at`. Secret
 | **Agent** | `name` (slug, unique per tenant), `title`, `description`, `icon`, `starters` (suggested first messages on the new-conversation screen), `kind` (`builtin` \| `langgraph`), `spec` (AgentSpec, versioned, `builtin` kind), `owner_id`, `enabled`. `langgraph` agents are registered from code at startup (`LangGraphAgent(name=..., graph=...)`); their row stores name, title and permissions, and is read-only in the admin UI |
 | **AgentVersion** | `agent_id`, `version` (int), `spec` (frozen), `created_by` |
 | **Thread** | `agent_id`, `agent_version` (pinned), `owner_id`, `title` (generated from the first user message by the thread's model when the run starts; first line of the message as fallback; editable), `model_override` (optional, one of the agent's `allowed_models`), `status` (`idle` \| `busy` \| `interrupted` \| `error`), `metadata`, `last_seq`, `archived` |
-| **Run** | `thread_id`, `agent_version`, `model` (resolved model ref), `status` (`pending` \| `running` \| `interrupted` \| `completed` \| `failed` \| `cancelled`), `input`, `resume` (map interrupt_id → value), `parent_run_id`, `claimed_by`, `lease_expires_at`, `attempt`, `error`, `usage` (tokens, cost), `source` (`user` \| `schedule` \| `api`), `started_at`, `ended_at` |
+| **Run** | `thread_id`, `agent_version`, `model` (resolved model ref), `status` (`pending` \| `running` \| `interrupted` \| `completed` \| `failed` \| `cancelled`), `input`, `resume` (map interrupt_id → value), `parent_run_id`, `claimed_by`, `lease_expires_at`, `attempt`, `error`, `source` (`user` \| `schedule` \| `api`), `started_at`, `ended_at` |
+| **RunUsage** | `run_id`, `thread_id`, `user_id`, `agent_id`, `model` (model ref), `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `reasoning_tokens`, `cost` (USD, from the model's `price`; null without one), `created_at`; one row per run and model, so totals per user, agent or model are plain sums |
 | **Event** | `thread_id`, `run_id`, `seq` (per thread, monotonic), `type`, `data` (JSON), `namespace` (subgraph path), `created_at` |
 | **InboxItem** | `thread_id`, `run_id`, `interrupt_id`, `action_index`, `kind` (`tool_approval` \| `question` \| `client_tool` \| `mcp_auth` \| `custom`), `payload`, `allowed_decisions`, `status` (`pending` \| `resolved` \| `cancelled` \| `expired`), `response`, `responded_by`, `expires_at` |
 | **File** | `owner_id`, `thread_id`, `name`, `mime_type`, `size`, `sha256`, `storage_key`, `scan_status` |
@@ -199,7 +200,7 @@ Agent(
 | **SkillFile** | `skill_id`, `path`, `content` or `blob_key`, `mime_type`, `is_binary`, `is_executable` |
 | **SkillRevision** | `skill_id`, `version`, `body`, `files_digest`, `author_id` |
 | **Plugin** | `name`, `version`, `title`, `description`, `icon`, `mcp_servers[]`, `skills[]`, `approval_rules`, `source` (`catalog` \| `upload`), `installed_by`, `status` (`installed` \| `update_available` \| `disabled`) |
-| **ModelProviderConfig** | `name`, `type` (`openai_compatible` by default, covering OpenRouter, LiteLLM, vLLM, Ollama, ...; `anthropic` \| `google` \| `bedrock` for native APIs), `base_url`, `api_key` (secret), `headers`, `models[]` (`key`, `title`, `context_window`, `max_output`, `capabilities`). Models are referenced as `<provider name>:<key>` (split at the first colon); when `models` is set, only its keys can be referenced, and model pickers show their `title` |
+| **ModelProviderConfig** | `name`, `type` (`openai_compatible` by default, covering OpenRouter, LiteLLM, vLLM, Ollama, ...; `anthropic` \| `google` \| `bedrock` for native APIs), `base_url`, `api_key` (secret), `headers`, `models[]` (`key`, `title`, `context_window`, `max_output`, `capabilities`, `price`: USD per million tokens for `input`, `output`, `cache_read`, `cache_write`). Models are referenced as `<provider name>:<key>` (split at the first colon); when `models` is set, only its keys can be referenced, and model pickers show their `title` |
 
 ### 5.4 Identity and access
 
@@ -414,15 +415,16 @@ deepagents is used as a **graph factory**: `create_deep_agent(...)` returns a st
 | `McpAuthMiddleware` | `wrap_tool_call` | `McpAuthRequired` from the pool → `interrupt()` with `kind=mcp_auth` + authorization URL; re-executes after resume |
 | `ModelSelectMiddleware` | `wrap_model_call` | Resolves the model per run (`thread.model_override` › agent `model` › `HARGENT_DEFAULT_MODEL`) through `ModelProvider` and calls `request.override(model=...)`; clients are cached per model ref |
 | `ClientToolMiddleware` | `wrap_tool_call` | Spec `client` tools → `interrupt()` with `kind=client_tool`; the UI executes the tool and answers through the inbox; the answer becomes the tool result |
-| `LargeResultMiddleware` | `wrap_tool_call` | Results over the limit → stored in the backend, preview (head/tail) + guidance returned |
-| `UsageMiddleware` | `wrap_model_call` | Token and cost accounting per run |
+| `FilesystemMiddleware` (deepagents) | `wrap_tool_call` | Large results: over `context.large_result_tokens` (default `HARGENT_LARGE_RESULT_TOKENS`) a result is stored as a file under `/large_tool_results/`; the model gets a head/tail preview and the path, and reads the rest with `read_file` |
 | `AuditMiddleware` | `wrap_model_call`, `wrap_tool_call` | `AuditSink.record` for every model and tool call (args redacted by policy) |
 
 Policy **ask** rules become deepagents `interrupt_on` entries, handled by LangChain's `HumanInTheLoopMiddleware`.
 
+Usage is read from each model response's `usage_metadata` in the run's stream, for built-in and LangGraph agents alike: `ModelSelectMiddleware` tags the response with the model ref it used (otherwise the run's model). The run writes one `RunUsage` row per model when it ends and emits `usage.updated` after each response.
+
 For LangGraph agents, `graph(deps)` receives `LangGraphDeps` (`hargent.agents`):
-- `tools`: the agent's tools; the ones approval rules gate ask before they run, one interrupt per call (`tool_approval`, the shape of `HumanInTheLoopMiddleware` in `per_call` mode, see 10). The same tool wrapper applies MCP auth, audit and large-result handling.
-- `model`: the agent's default chat model; `middleware`: the Hargent middleware for graphs built with LangChain `create_agent` (model per run); `chat_model(ctx)`: the run's model, for hand-written nodes.
+- `tools`: the agent's tools; the ones approval rules gate ask before they run, one interrupt per call (`tool_approval`, the shape of `HumanInTheLoopMiddleware` in `per_call` mode, see 10). The same tool wrapper applies MCP auth and audit.
+- `model`: the agent's default chat model; `middleware`: the Hargent middleware for graphs built with LangChain `create_agent` (model per run, large results stored as files with `read_file`); `chat_model(ctx)`: the run's model, for hand-written nodes.
 
 ### 7.4 Context
 
@@ -685,7 +687,7 @@ Base path `/api`. OpenAPI generated by FastAPI; TypeScript and Python clients ge
 | `GET /agents` | Agents visible to the user, with their default `model` and `allowed_models` |
 | `POST /threads` | Create thread (optionally with first message → starts run; optional `model` from the agent's `allowed_models`) |
 | `GET /threads` · `GET/PATCH/DELETE /threads/{id}` | List (search, archived), get, rename/archive/change `model` (one of the agent's `allowed_models`; `null` → its default; other models are refused), delete |
-| `GET /threads/{id}/messages` | Message history (from checkpoints) |
+| `GET /threads/{id}/messages` | Message history (from checkpoints); answers carry `usage` (token counts and/or cost, per `chat.show_usage`) |
 | `POST /threads/{id}/runs` | Send a message / start a run (`multitask`: reject \| enqueue; `attachments`; `client_capabilities`) |
 | `POST /threads/{id}/regenerate` | Replace the last answer: new run from the checkpoint before it (same message, optional `model_override`) |
 | `POST /threads/{id}/upgrade` | Move the thread to the agent's latest published version |
@@ -697,6 +699,7 @@ Base path `/api`. OpenAPI generated by FastAPI; TypeScript and Python clients ge
 | `GET /inbox` | Pending items for the current user |
 | `POST /threads/{id}/messages/{msg}/feedback` | Thumbs up/down + comment |
 | `POST /files` · `GET /files/{id}` | Attachments |
+| `GET /config` | Chat settings for the UI (`chat.show_usage`) |
 | `GET /me` · `GET /me/connections` | Profile; MCP connection status per server (connect / disconnect) |
 | `PUT /me/mcp/{server}/vars` | Per-user MCP variables / API keys |
 
@@ -785,6 +788,7 @@ models:
      models: [{key: gpt-4.1, title: GPT-4.1}, {key: claude-sonnet, title: Claude Sonnet}]}
 mcp_servers:
   - {name: gitlab, transport: http, url: https://gitlab.example.com/mcp, auth_type: oauth}
+chat: {show_usage: [tokens, cost]}       # what each answer shows on hover; default []
 observability:
   exporters:                              # OTLP destinations, in addition to OTEL_* variables
     - {protocol: otlp_http, endpoint: http://localhost:8338/v1/traces}
@@ -792,6 +796,10 @@ observability:
        headers: {Authorization: "Basic ${LANGFUSE_AUTH}"}}
   capture_content: false                  # include prompts / tool args in spans (redacted by policy)
 ```
+
+`chat` sets what users see in the chat: `show_usage` lists what each answer shows on hover (`tokens`, `cost`;
+default `[]`, nothing); `HARGENT_CHAT_SHOW_USAGE=tokens,cost` or `Hargent(chat=ChatSettings(...))` set the same.
+Admins see usage totals in the admin console whatever the setting.
 
 LangGraph agents are declared in code (`Hargent(agents=[LangGraphAgent(...)])`, see 17).
 
