@@ -87,8 +87,8 @@ export function McpServerForm({ name }: { name?: string }) {
     ...form,
     headers: authType === "none" ? Object.fromEntries(headers.filter(([k]) => k.trim())) : {},
     auth_type: authType,
-    oauth: authType === "oauth" ? { ...oauth, scopes: oauth.scopes.split(/[\s,]+/).filter(Boolean) } : null,
-    api_key: authType === "api_key" ? apiKey : null,
+    ...(authType === "oauth" && { oauth: { ...oauth, scopes: oauth.scopes.split(/[\s,]+/).filter(Boolean) } }),
+    ...(authType === "api_key" && { api_key: apiKey }),
     approval,
     timeout_s: current?.timeout_s ?? 30,
   });

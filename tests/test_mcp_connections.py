@@ -205,3 +205,9 @@ async def test_admin_sets_up_a_per_user_server(make_app):
             r = await api.put("/api/admin/mcp-servers/tix", {**body, "auth_type": "api_key"})
             assert r.status_code == 200, r.text
             assert await h.services.repos.credentials.users_of("tix") == []
+
+            # The settings of a sign-in type not in use may come as null.
+            r = await api.post("/api/admin/mcp-servers/test", {**body, "name": "other", "api_key": None})
+            assert r.status_code == 200, r.text
+            r = await api.put("/api/admin/mcp-servers/tix", {**body, "auth_type": "api_key", "oauth": None})
+            assert r.status_code == 200 and r.json()["server"]["auth_type"] == "api_key", r.text

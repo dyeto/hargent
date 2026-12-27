@@ -49,6 +49,12 @@ class McpServerInput(_Input):
     approval: list[str] | None = None
     timeout_s: float = Field(default=30.0, gt=0, le=300)
 
+    @field_validator("oauth", "api_key", mode="before")
+    @classmethod
+    def _unset(cls, value: object) -> object:
+        """null: not set (the settings of a sign-in type not in use)."""
+        return {} if value is None else value
+
 
 class AgentTools(_Input):
     mcp: list[McpToolsRef] = Field(default_factory=list)
