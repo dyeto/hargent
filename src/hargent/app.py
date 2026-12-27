@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -146,7 +147,7 @@ class Hargent:
             large_result_tokens=s.large_result_tokens,
         )
         registry = AgentRegistry(agents, deps)
-        inbox = InboxService(repos, events)
+        inbox = InboxService(repos, events, expiry_s=s.inbox_expiry_s)
         runs = RunService(repos, events, inbox, registry, policy_provider, s.default_model, model_provider)
         price_of = getattr(model_provider, "price", lambda _ref: None)
         executor = LocalExecutor(
@@ -204,6 +205,7 @@ class Hargent:
 
     def _build_app(self) -> FastAPI:
         svc = self.services
+        s = self.settings
 
         @asynccontextmanager
         async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -212,9 +214,12 @@ class Hargent:
             await _recover_interrupted_runs(svc)
             await svc.auth.prepare_setup()
             await svc.executor.start()
+            expiry = asyncio.create_task(_expire_inbox(svc)) if s.inbox_expiry_s else None
             try:
                 yield
             finally:
+                if expiry is not None:
+                    expiry.cancel()
                 await svc.executor.stop(drain=False)
                 await svc.mcp_pool.close()
                 await svc.checkpoints.close()
@@ -272,6 +277,17 @@ def _check_servers(agents: list[AnyAgent], servers: list[McpServer]) -> list[Mcp
                     f"Hargent(mcp_servers=[...]) or hargent.yaml; declared: {names}"
                 )
     return servers
+
+
+async def _expire_inbox(svc: Services) -> None:
+    """Expire overdue inbox items, checking a few times per expiry period (at most every 30 s)."""
+    interval = min(30.0, max(svc.settings.inbox_expiry_s / 4, 0.1))
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            await svc.runs.expire_inbox()
+        except Exception:
+            log.exception("Inbox expiry failed")
 
 
 async def _startup_checks(svc: Services) -> None:

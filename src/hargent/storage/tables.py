@@ -124,6 +124,7 @@ class InboxItem(Record, Base):
     status: Mapped[str] = mapped_column(String(20), default="pending")
     response: Mapped[dict[str, Any] | None] = mapped_column(default=None)
     responded_by: Mapped[str | None] = mapped_column(String(36), default=None)
+    expires_at: Mapped[datetime | None] = mapped_column(default=None, index=True)
 
 
 class Feedback(Record, Base):

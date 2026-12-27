@@ -125,6 +125,7 @@ class InboxItem(DomainModel):
     status: InboxStatus
     response: dict[str, Any] | None = None
     responded_by: str | None = None
+    expires_at: datetime | None = None
     created_at: datetime
 
 

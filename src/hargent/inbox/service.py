@@ -10,12 +10,14 @@ Interrupt shapes handled:
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 from langgraph.types import Interrupt
 from pydantic import BaseModel
 
 from hargent.domain.errors import Conflict, HargentError, NotFound
+from hargent.domain.ids import utcnow
 from hargent.domain.models import InboxItem, Principal, Run
 from hargent.domain.policy import QueryFilter
 from hargent.events.log import EventLog
@@ -37,10 +39,17 @@ class Answer(BaseModel):
     value: Any = None
 
 
+EXPIRED_APPROVAL = "The approval request expired before anyone answered."
+EXPIRED_QUESTION = "(No answer: the question expired.)"
+
+
 class InboxService:
-    def __init__(self, repos: Repositories, events: EventLog) -> None:
+    """`expiry_s`: pending items expire after this many seconds (0: never)."""
+
+    def __init__(self, repos: Repositories, events: EventLog, expiry_s: float = 0) -> None:
         self.repos = repos
         self.events = events
+        self.expiry_s = expiry_s
 
     # --- creation ------------------------------------------------------------------------------
 
@@ -51,6 +60,11 @@ class InboxService:
         rows: list[dict[str, Any]] = []
         for intr in interrupts:
             rows.extend(self._items_for(run, intr, unused))
+        if self.expiry_s:
+            expires_at = utcnow() + timedelta(seconds=self.expiry_s)
+            for row in rows:
+                row["expires_at"] = expires_at
+                row["payload"] = {**row["payload"], "expires_at": expires_at.isoformat()}
         async with self.repos.transaction():
             items = await self.repos.inbox.create_many(rows)
         for item in items:
@@ -155,6 +169,28 @@ class InboxService:
             return None
         return {"run_id": run_id, "resume": _resume_map(items)}
 
+    async def expire_due(self) -> list[dict[str, Any]]:
+        """Expire pending items past their `expires_at`: approvals are rejected, questions get no answer.
+        Returns `{thread_id, run_id, resume}` for each run whose items are now all settled."""
+        async with self.repos.transaction():
+            expired = await self.repos.inbox.list_expired(utcnow())
+            for item in expired:
+                await self.repos.inbox.update(item.id, status="expired", response=_expired_response(item))
+            runs = {item.run_id: item.thread_id for item in expired}
+            settled = []
+            for run_id, thread_id in runs.items():
+                items = await self.repos.inbox.list_for_run(run_id)
+                if not any(i.status == "pending" for i in items):
+                    settled.append({"thread_id": thread_id, "run_id": run_id, "resume": _resume_map(items)})
+        for item in expired:
+            await self.events.append(
+                item.thread_id,
+                "inbox.expired",
+                {"item_id": item.id, "interrupt_id": item.interrupt_id, "action_index": item.action_index},
+                run_id=item.run_id,
+            )
+        return settled
+
     async def cancel_pending(self, principal: Principal, thread_id: str) -> list[InboxItem]:
         async with self.repos.transaction():
             pending = await self.repos.inbox.list_pending(_owner_filter(principal), thread_id=thread_id)
@@ -165,6 +201,12 @@ class InboxService:
                 thread_id, "inbox.resolved", {"item_id": item.id, "status": "cancelled"}, run_id=item.run_id
             )
         return pending
+
+
+def _expired_response(item: InboxItem) -> dict[str, Any]:
+    if item.kind == "tool_approval":
+        return {"type": "reject", "message": EXPIRED_APPROVAL}
+    return {"type": "respond", "value": EXPIRED_QUESTION}
 
 
 def _owner_filter(principal: Principal) -> QueryFilter:

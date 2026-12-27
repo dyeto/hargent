@@ -207,6 +207,21 @@ class RunService:
         await self._submit(run)
         return run
 
+    async def expire_inbox(self) -> None:
+        """Expire overdue inbox items and resume the runs they were holding."""
+        for settled in await self.inbox.expire_due():
+            thread = await self.repos.threads.get(settled["thread_id"])
+            if thread is None or thread.status != "interrupted":
+                continue
+            try:
+                run = await self._create_run(
+                    thread, resume=settled["resume"], parent_run_id=settled["run_id"], from_interrupted=True
+                )
+            except HargentError:
+                log.warning("Could not resume thread %s after inbox expiry", thread.id, exc_info=True)
+                continue
+            await self._submit(run)
+
     async def cancel_inbox(self, principal: Principal, thread_id: str) -> None:
         thread = await self.thread_for(principal, thread_id, "update")
         await self.inbox.cancel_pending(principal, thread.id)

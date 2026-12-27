@@ -159,6 +159,10 @@ the same through `deps.middleware`.
 With `ask_user`, the model can ask the user a question, optionally with answers to pick from; the run
 waits for the answer, given from the message box or a button, and shows in the inbox meanwhile.
 
+Approvals and questions can expire: with `HARGENT_INBOX_EXPIRY_S` set (seconds; off by default), an item
+left unanswered that long is closed, and the run goes on as if the tool call was rejected or the question
+got no answer.
+
 `limits` caps one run: `max_steps` (model and tool steps) and `timeout_s`; a run that reaches one stops
 with a message in the chat. The defaults come from `HARGENT_MAX_STEPS` (200) and `HARGENT_RUN_TIMEOUT_S`
 (1800).

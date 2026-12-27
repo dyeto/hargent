@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     # Caps on one run, for agents whose `limits` set none.
     max_steps: int = 200
     run_timeout_s: float = 1800
+    # Pending approvals and questions expire after this many seconds (0: never); the run then goes on as
+    # if they were rejected or left unanswered.
+    inbox_expiry_s: float = 0
     # What each answer shows on hover in the chat: comma-separated `tokens`, `cost` (overrides
     # `chat.show_usage` in hargent.yaml; empty: nothing).
     chat_show_usage: str | None = None

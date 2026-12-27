@@ -339,6 +339,20 @@ class SqlInboxRepo(_Repo):
                 update(t.InboxItem).where(t.InboxItem.id == item_id).values(updated_at=utcnow(), **fields)
             )
 
+    async def list_expired(self, now: datetime) -> list[d.InboxItem]:
+        async with self.uow.session() as s:
+            rows = await s.scalars(
+                select(t.InboxItem)
+                .where(
+                    t.InboxItem.tenant_id == self.tenant_id,
+                    t.InboxItem.status == "pending",
+                    t.InboxItem.expires_at.is_not(None),
+                    t.InboxItem.expires_at <= now,
+                )
+                .order_by(t.InboxItem.run_id, t.InboxItem.action_index)
+            )
+            return [d.InboxItem.model_validate(r) for r in rows]
+
 
 _USAGE_SUMS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens")
 
