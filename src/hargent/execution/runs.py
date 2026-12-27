@@ -411,6 +411,7 @@ class RunRunner:
             messages = state.values.get("messages", [])
             last_ai = next((m for m in reversed(messages) if isinstance(m, AIMessage)), None)
             tool_calls = list(last_ai.tool_calls) if last_ai else []
+            tool_calls += translator.subagent_tool_calls.values()
             run_now = await self.repos.runs.get(run.id)
             assert run_now is not None
             await self.inbox.create_items(run_now, interrupts, tool_calls)

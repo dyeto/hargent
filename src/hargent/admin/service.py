@@ -408,10 +408,13 @@ class AdminService:
 
     async def _spec(self, data: AgentInput) -> dict[str, Any]:
         """The versioned part of an agent, checked against the running servers and models."""
-        for ref in data.tools.mcp:
+        for ref in [*data.tools.mcp, *(r for s in data.subagents for r in s.tools.mcp)]:
             if ref.server not in self.mcp.servers:
                 raise HargentError(f"Unknown MCP server '{ref.server}'", code="unknown_mcp_server")
-        for model in [data.model or self.settings.default_model, *data.allowed_models]:
+        if any(s.tools.native or s.tools.client for s in data.subagents):
+            raise HargentError("Subagents take MCP tools only", code="unsupported_tools")
+        own_models = [s.model for s in data.subagents if s.model]
+        for model in [data.model or self.settings.default_model, *data.allowed_models, *own_models]:
             try:
                 await self.agents.deps.models.chat_model(model)
             except Exception as exc:
@@ -425,6 +428,7 @@ class AdminService:
             context=data.context,
             limits=data.limits,
             human_in_the_loop=data.human_in_the_loop,
+            subagents=data.subagents,
         )
         return spec.model_dump(mode="json", by_alias=True)
 

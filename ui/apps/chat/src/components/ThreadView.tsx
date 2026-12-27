@@ -25,7 +25,7 @@ import { MarkdownText } from "./Markdown";
 import { modelOptions, Picker } from "./Picker";
 import { ReasoningGroup, ReasoningText } from "./Reasoning";
 import { ThreadContext, useThread } from "./threadContext";
-import { ToolGroup, ToolLine } from "./ToolGroup";
+import { LooseApprovals, ToolGroup, ToolLine } from "./ToolGroup";
 
 type Props = {
   threadId: string | null;
@@ -125,6 +125,7 @@ export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, 
                 <ThreadPrimitive.Viewport className="relative flex-1 overflow-y-auto">
                   <div className="mx-auto w-full max-w-3xl px-4 py-6">
                     <ThreadPrimitive.Messages components={{ UserMessage, AssistantMessage }} />
+                    <LooseApprovals />
                     {question && (
                       <Question
                         text={question.message ?? JSON.stringify(question.value, null, 2)}

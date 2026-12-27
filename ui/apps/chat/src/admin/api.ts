@@ -46,6 +46,7 @@ export type AgentSpec = {
   context: ContextSpec;
   limits: LimitsSpec;
   human_in_the_loop: { ask_user: boolean };
+  subagents: SubagentSpec[];
 };
 
 export type AdminAgent = {
@@ -62,6 +63,15 @@ export type AdminAgent = {
   spec: AgentSpec | null;
 };
 
+export type SubagentSpec = {
+  name: string;
+  description: string;
+  instructions: string;
+  model: string | null;
+  tools: { mcp: McpRef[] };
+  builtin_tools: BuiltinTools;
+};
+
 export type AgentInput = {
   name: string;
   title: string;
@@ -76,6 +86,7 @@ export type AgentInput = {
   context: ContextSpec;
   limits: LimitsSpec;
   human_in_the_loop: { ask_user: boolean };
+  subagents: SubagentSpec[];
 };
 
 export type AdminUser = { id: string; email: string; name: string; admin: boolean; disabled: boolean };

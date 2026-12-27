@@ -1,6 +1,15 @@
 import { useEffect, useState } from "react";
 import { go } from "../lib/router";
-import { admin, type AdminAgent, type AgentInput, type McpRef, type McpServer, type McpToolInfo, type ModelChoice } from "./api";
+import {
+  admin,
+  type AdminAgent,
+  type AgentInput,
+  type McpRef,
+  type McpServer,
+  type McpToolInfo,
+  type ModelChoice,
+  type SubagentSpec,
+} from "./api";
 import {
   AddButton,
   Badge,
@@ -13,6 +22,7 @@ import {
   PageHeader,
   primary,
   ReadOnlyNotice,
+  secondary,
   Row,
   Section,
   SourceBadge,
@@ -35,6 +45,16 @@ const EMPTY: AgentInput = {
   context: { large_result_tokens: null },
   limits: { max_steps: null, timeout_s: null },
   human_in_the_loop: { ask_user: false },
+  subagents: [],
+};
+
+const NEW_SUBAGENT: SubagentSpec = {
+  name: "",
+  description: "",
+  instructions: "",
+  model: null,
+  tools: { mcp: [] },
+  builtin_tools: { todos: true, files: true },
 };
 
 export function AgentList() {
@@ -86,6 +106,7 @@ function toInput(a: AdminAgent): AgentInput {
     context: spec.context ?? EMPTY.context,
     limits: spec.limits ?? EMPTY.limits,
     human_in_the_loop: spec.human_in_the_loop ?? EMPTY.human_in_the_loop,
+    subagents: spec.subagents ?? [],
   };
 }
 
@@ -237,6 +258,27 @@ export function AgentForm({ name }: { name?: string }) {
           </Field>
         </Section>
 
+        <Section title="Subagents">
+          <p className="text-xs text-zinc-500">
+            Helpers the agent hands tasks to: each works in its own context, with its own tools, and returns one answer.
+          </p>
+          {form.subagents.map((sub, i) => (
+            <SubagentFields
+              key={i}
+              value={sub}
+              servers={servers}
+              disabled={readOnly}
+              onChange={(next) => update({ subagents: form.subagents.map((s, j) => (j === i ? next : s)) })}
+              onRemove={() => update({ subagents: form.subagents.filter((_, j) => j !== i) })}
+            />
+          ))}
+          {!readOnly && (
+            <button className={secondary} onClick={() => update({ subagents: [...form.subagents, NEW_SUBAGENT] })}>
+              Add subagent
+            </button>
+          )}
+        </Section>
+
         <Section title="Limits">
           <p className="text-xs text-zinc-500">A run that reaches a limit stops with a message in the chat. Empty: the server default.</p>
           <div className="flex gap-3">
@@ -293,6 +335,56 @@ export function AgentForm({ name }: { name?: string }) {
         )}
       </div>
     </>
+  );
+}
+
+/** One subagent in the agent form. */
+function SubagentFields(props: {
+  value: SubagentSpec;
+  servers: McpServer[];
+  disabled: boolean;
+  onChange: (value: SubagentSpec) => void;
+  onRemove: () => void;
+}) {
+  const { value, disabled } = props;
+  const set = (patch: Partial<SubagentSpec>) => props.onChange({ ...value, ...patch });
+  const refOf = (server: string) => value.tools.mcp.find((r) => r.server === server);
+  const setRef = (server: string, ref: McpRef | null) => {
+    const others = value.tools.mcp.filter((r) => r.server !== server);
+    set({ tools: { mcp: ref ? (refOf(server) ? value.tools.mcp.map((r) => (r.server === server ? ref : r)) : [...others, ref]) : others } });
+  };
+  return (
+    <div className="space-y-3 rounded-lg border border-zinc-200 p-3">
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="Name" hint="Lowercase letters, digits, - and _">
+          <input className={input} value={value.name} disabled={disabled} onChange={(e) => set({ name: e.target.value })} placeholder="researcher" />
+        </Field>
+        <Field label="Model" hint="Empty: the conversation's model">
+          <input className={input} list="model-choices" value={value.model ?? ""} disabled={disabled} onChange={(e) => set({ model: e.target.value || null })} placeholder="provider:model" />
+        </Field>
+      </div>
+      <Field label="Description" hint="Tells the agent when to hand it a task">
+        <input className={input} value={value.description} disabled={disabled} onChange={(e) => set({ description: e.target.value })} />
+      </Field>
+      <Field label="Instructions">
+        <textarea className={`${input} min-h-20`} value={value.instructions} disabled={disabled} onChange={(e) => set({ instructions: e.target.value })} />
+      </Field>
+      {props.servers.map((s) => (
+        <ServerTools key={s.name} server={s} value={refOf(s.name)} disabled={disabled} onChange={(ref) => setRef(s.name, ref)} />
+      ))}
+      <Toggle
+        label="File tools"
+        hint="Off: read_file only."
+        checked={value.builtin_tools.files === true}
+        disabled={disabled}
+        onChange={(on) => set({ builtin_tools: { ...value.builtin_tools, files: on ? true : ["read_file"] } })}
+      />
+      {!disabled && (
+        <button className={`${danger} text-xs`} onClick={props.onRemove}>
+          Remove subagent
+        </button>
+      )}
+    </div>
   );
 }
 

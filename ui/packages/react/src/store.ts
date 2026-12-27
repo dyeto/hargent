@@ -19,12 +19,21 @@ export type UiMessage = {
   reasoningStartedAt?: number;
 };
 
+/** A subagent at work, keyed by the `task` tool call that runs it; `steps`: its own tool calls. */
+export type SubagentRun = {
+  name: string;
+  description: string;
+  status: "running" | "done" | "error";
+  steps: ToolCall[];
+};
+
 export type ThreadState = {
   thread: Thread | null;
   order: string[];
   messages: Record<string, UiMessage>;
   tools: Record<string, ToolState>;
   inbox: Record<string, InboxItem>;
+  subagents: Record<string, SubagentRun>;
   running: boolean;
   activeRunId: string | null;
   error: string | null;
@@ -38,6 +47,7 @@ export const emptyState: ThreadState = {
   messages: {},
   tools: {},
   inbox: {},
+  subagents: {},
   running: false,
   activeRunId: null,
   error: null,
@@ -98,6 +108,7 @@ export function reduce(state: ThreadState, event: HargentEvent): ThreadState {
   const d = event.data;
   const cursor = event.sub ? `${event.seq}.${event.sub}` : String(event.seq);
   const s = { ...state, cursor };
+  if (event.ns?.length) return reduceSubagent(s, event);
   switch (event.type) {
     case "run.created": {
       const base = d.regenerate ? truncateAfter(s, d.regenerate.message_id) : s;
@@ -146,6 +157,21 @@ export function reduce(state: ThreadState, event: HargentEvent): ThreadState {
     case "tool.completed":
     case "tool.failed":
       return applyApiMessage(s, d.message as ApiMessage);
+    case "subagent.started":
+      return {
+        ...s,
+        subagents: {
+          ...s.subagents,
+          [d.tool_call_id]: { name: d.name, description: d.description ?? "", status: "running", steps: [] },
+        },
+      };
+    case "subagent.completed":
+    case "subagent.failed": {
+      const run = s.subagents[d.tool_call_id];
+      if (!run) return s;
+      const status = event.type === "subagent.failed" ? "error" : "done";
+      return { ...s, subagents: { ...s.subagents, [d.tool_call_id]: { ...run, status } } };
+    }
     case "inbox.created":
       return { ...s, inbox: { ...s.inbox, [d.item_id]: d as InboxItem } };
     case "inbox.resolved":
@@ -153,6 +179,37 @@ export function reduce(state: ThreadState, event: HargentEvent): ThreadState {
       const { [d.item_id]: _, ...rest } = s.inbox;
       return { ...s, inbox: rest };
     }
+    default:
+      return s;
+  }
+}
+
+/** Events from inside a subagent (`ns` = its path): its tool calls become steps of its run. */
+function reduceSubagent(s: ThreadState, event: HargentEvent): ThreadState {
+  const d = event.data;
+  const entry = Object.entries(s.subagents)
+    .reverse()
+    .find(([, run]) => run.name === event.ns[0] && run.status === "running");
+  if (!entry) return s;
+  const [callId, run] = entry;
+  const withSteps = (calls: ToolCall[]): ThreadState => {
+    const known = new Set(run.steps.map((c) => c.id));
+    const added = calls.filter((c) => c.id && !known.has(c.id));
+    if (!added.length) return s;
+    const tools = { ...s.tools };
+    for (const c of added) tools[c.id] ??= { status: "pending" };
+    return { ...s, tools, subagents: { ...s.subagents, [callId]: { ...run, steps: [...run.steps, ...added] } } };
+  };
+  switch (event.type) {
+    case "message.completed":
+      return withSteps((d.message as ApiMessage).tool_calls ?? []);
+    case "tool.started": {
+      const next = withSteps([{ id: d.tool_call_id, name: d.name, args: d.args ?? {} }]);
+      return { ...next, tools: { ...next.tools, [d.tool_call_id]: { status: "running" } } };
+    }
+    case "tool.completed":
+    case "tool.failed":
+      return applyApiMessage(s, d.message as ApiMessage);
     default:
       return s;
   }

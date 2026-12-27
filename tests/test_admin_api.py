@@ -222,3 +222,21 @@ async def test_agent_context_is_versioned(make_app, mcp_url):
         assert (agent["version"], agent["spec"]["context"]) == (2, {"large_result_tokens": 500})
         r = await api.put("/api/admin/agents/helper", agent_body(context={"large_result_tokens": -1}))
         assert r.status_code == 422
+
+
+async def test_agent_subagents(make_app, mcp_url):
+    async with running(app(make_app, mcp_url)) as (api, _):
+        await api.post("/api/admin/mcp-servers", {"name": "tickets", "url": mcp_url})
+        sub = {
+            "name": "researcher",
+            "description": "Looks things up",
+            "tools": {"mcp": [{"server": "tickets"}]},
+        }
+        r = await api.post("/api/admin/agents", agent_body(subagents=[sub]))
+        assert r.status_code == 201, r.text
+        assert r.json()["agent"]["spec"]["subagents"][0]["name"] == "researcher"
+        tools = [t["name"] for t in (await api.get("/api/v1/agents/helper/tools")).json()["tools"]]
+        assert "task" in tools
+        bad = {**sub, "tools": {"mcp": [{"server": "nope"}]}}
+        r = await api.put("/api/admin/agents/helper", agent_body(subagents=[bad]))
+        assert r.status_code == 400 and r.json()["error"]["code"] == "unknown_mcp_server"

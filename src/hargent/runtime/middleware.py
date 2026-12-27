@@ -17,19 +17,21 @@ from hargent.interfaces.model_provider import ModelProvider
 
 class ModelSelectMiddleware(AgentMiddleware):
     """Uses the run's model (`thread.model_override` › agent default) for every model call, and
-    records its ref on the response (usage is counted per model)."""
+    records its ref on the response (usage is counted per model). `fixed`: always `build_ref` (a
+    subagent with its own model)."""
 
-    def __init__(self, models: ModelProvider, build_ref: str) -> None:
+    def __init__(self, models: ModelProvider, build_ref: str, fixed: bool = False) -> None:
         super().__init__()
         self.models = models
         self.build_ref = build_ref
+        self.fixed = fixed
 
     async def awrap_model_call(
         self, request: ModelRequest, handler: Callable[[ModelRequest], Awaitable[ModelResponse]]
     ) -> ModelResponse:
         ctx = request.runtime.context if request.runtime else None
         ref = self.build_ref
-        if isinstance(ctx, RunContext) and ctx.model and ctx.model != self.build_ref:
+        if not self.fixed and isinstance(ctx, RunContext) and ctx.model and ctx.model != self.build_ref:
             ref = ctx.model
             request = request.override(model=await self.models.chat_model(ctx.model, ctx))
         response = await handler(request)

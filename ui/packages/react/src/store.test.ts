@@ -25,6 +25,25 @@ describe("thread store", () => {
     expect(s.order).toEqual(["m1"]);
   });
 
+  it("keeps a subagent's steps out of the conversation", () => {
+    const inner = (type: string, data: Record<string, unknown>) => ({ ...ev(type, data), ns: ["researcher"] });
+    let s = reduce(emptyState, ev("message.completed", {
+      message: { id: "a1", role: "assistant", content: "", tool_calls: [{ id: "t1", name: "task", args: {} }] },
+    }));
+    s = reduce(s, ev("tool.started", { tool_call_id: "t1", name: "task", args: {} }));
+    s = reduce(s, ev("subagent.started", { tool_call_id: "t1", name: "researcher", description: "Weather" }));
+    s = reduce(s, inner("message.started", { message_id: "s1" }));
+    s = reduce(s, inner("message.completed", {
+      message: { id: "s1", role: "assistant", content: "", tool_calls: [{ id: "w1", name: "get_weather", args: {} }] },
+    }));
+    s = reduce(s, inner("tool.completed", { message: { id: "r1", role: "tool", tool_call_id: "w1", content: "Sunny" } }));
+    expect(s.order).toEqual(["a1"]);
+    expect(s.subagents.t1?.steps.map((c) => c.id)).toEqual(["w1"]);
+    expect(s.tools.w1).toEqual({ status: "done", result: "Sunny" });
+    s = reduce(s, ev("subagent.completed", { tool_call_id: "t1", name: "researcher" }));
+    expect(s.subagents.t1?.status).toBe("done");
+  });
+
   it("tracks tool calls, approvals and results", () => {
     let s = reduce(emptyState, ev("message.completed", {
       message: { id: "a1", role: "assistant", content: "", tool_calls: [{ id: "c1", name: "x", args: {} }] },

@@ -145,6 +145,7 @@ Agent(
     context=ContextSpec(large_result_tokens=10_000),     # see below
     limits=LimitsSpec(max_steps=100, timeout_s=600),      # caps on one run
     human_in_the_loop=HumanInTheLoop(ask_user=True),      # the agent may ask the user questions
+    subagents=[Subagent(name="reader", description="Reads long documents")],  # see below
     ...
 )
 ```
@@ -155,6 +156,28 @@ A tool result longer than `large_result_tokens` is stored as a file: the model g
 path, and reads the rest with `read_file`; the chat still shows the full result. The default comes from
 `HARGENT_LARGE_RESULT_TOKENS` (20,000); `0` turns it off. LangGraph graphs built with `create_agent` get
 the same through `deps.middleware`.
+
+`subagents` are helpers the agent hands tasks to with the `task` tool. Each works in its own context, with
+its own tools and instructions, and returns one answer; the chat shows its steps under the task, and its
+approvals and usage count like the agent's. A subagent without `model` uses the conversation's model. The
+`task` tool also offers a general-purpose subagent with the agent's own tools.
+
+```python
+from hargent import Agent, Subagent
+from hargent.tools import mcp_tools
+
+Agent(
+    name="support",
+    subagents=[
+        Subagent(
+            name="researcher",
+            description="Looks up customers and past tickets",
+            instructions="Answer with the facts you found, nothing else.",
+            tools=[mcp_tools("crm", include=["@read_only"])],
+        )
+    ],
+)
+```
 
 With `ask_user`, the model can ask the user a question, optionally with answers to pick from; the run
 waits for the answer, given from the message box or a button, and shows in the inbox meanwhile.

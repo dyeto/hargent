@@ -1,15 +1,18 @@
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
 import { useAuiState } from "@assistant-ui/react";
 import { HargentApiError, pendingFor, type ThreadState } from "@hargent/react";
-import { Check, ChevronRight, Loader2, Pencil, Wrench, X } from "lucide-react";
+import { Bot, Check, ChevronRight, Loader2, Pencil, Wrench, X } from "lucide-react";
 import { createContext, type PropsWithChildren, useContext, useState } from "react";
 import { toolLabel, ToolsContext, useToolLabel } from "../lib/tools";
 import { useThread } from "./threadContext";
 
 type Status = "running" | "approval" | "done" | "error" | "stopped";
 
+const TASK = "task"; // the tool that runs a subagent
+
 function statusOf(state: ThreadState, toolCallId: string): Status {
   if (pendingFor(state, toolCallId)) return "approval";
+  if (state.subagents[toolCallId]?.steps.some((c) => pendingFor(state, c.id))) return "approval";
   const tool = state.tools[toolCallId];
   if (tool?.status === "error") return "error";
   if (tool?.status === "done") return "done";
@@ -30,11 +33,15 @@ export function ToolGroup({ startIndex, endIndex, children }: PropsWithChildren<
 
   const runningIndex = statuses.findIndex((s) => s === "running");
   const errors = statuses.filter((s) => s === "error").length;
-  const single = calls.length === 1 ? toolLabel(calls[0]!.name, tools[calls[0]!.name]).title : null;
+  const subagent = (id: string) => state.subagents[id];
+  const title = (c: { id: string; name: string }) => toolLabel(c.name, tools[c.name]).title;
+  const running = runningIndex >= 0 ? calls[runningIndex]! : null;
+  const single = calls.length === 1 ? calls[0]! : null;
   let header: string;
-  if (runningIndex >= 0) header = `${toolLabel(calls[runningIndex]!.name, tools[calls[runningIndex]!.name]).title}…`;
+  if (running) header = subagent(running.id) ? `${subagent(running.id)!.name} is working…` : `${title(running)}…`;
   else if (statuses.includes("approval")) header = "Waiting for your approval";
-  else header = single ? `Used ${single}` : `Used ${calls.length} tools`;
+  else if (single) header = subagent(single.id) ? `Asked ${subagent(single.id)!.name}` : `Used ${title(single)}`;
+  else header = `Used ${calls.length} tools`;
 
   return (
     <div className="my-2 text-sm">
@@ -55,16 +62,80 @@ export function ToolGroup({ startIndex, endIndex, children }: PropsWithChildren<
   );
 }
 
-/** One tool call: fixed icon, readable name, status on the right; click for arguments and result.
- * A pending approval stays visible when the group is collapsed. */
+/** One tool call of an answer; a `task` call shows the subagent it ran. */
 export const ToolLine: ToolCallMessagePartComponent = ({ toolCallId, toolName, args, result, isError }) => {
   const { state } = useThread();
   const groupOpen = useContext(GroupOpen);
+  if (toolName === TASK && state.subagents[toolCallId]) {
+    return <SubagentLine toolCallId={toolCallId} result={result} isError={isError} visible={groupOpen} />;
+  }
+  return <ToolRow toolCallId={toolCallId} toolName={toolName} args={args} result={result} isError={isError} visible={groupOpen} />;
+};
+
+type RowProps = { toolCallId: string; toolName: string; args: unknown; result?: unknown; isError?: boolean; visible: boolean };
+
+/** A subagent's work: its name and task, its own tool calls when open, and its answer. A pending
+ * approval inside it stays visible when closed. */
+function SubagentLine({ toolCallId, result, isError, visible }: { toolCallId: string; result?: unknown; isError?: boolean; visible: boolean }) {
+  const { state } = useThread();
+  const run = state.subagents[toolCallId]!;
+  const status = statusOf(state, toolCallId);
+  const [open, setOpen] = useState(false);
+  const waiting = run.steps.some((c) => pendingFor(state, c.id));
+  if (!visible && !waiting) return null;
+  const tool = (id: string) => state.tools[id];
+
+  return (
+    <div className="my-1">
+      <button
+        className="flex w-full items-center gap-2 rounded-md px-1 py-1 text-left hover:bg-zinc-50"
+        onClick={() => setOpen(!open)}
+        aria-expanded={open}
+      >
+        <Bot className="size-3.5 shrink-0 text-zinc-400" />
+        <span className="shrink-0 rounded bg-zinc-100 px-1.5 text-xs text-zinc-600">{run.name}</span>
+        <span className="truncate text-zinc-800">{run.description}</span>
+        <span className="ml-auto shrink-0">
+          <StatusMark status={status} />
+        </span>
+      </button>
+      {(open || waiting) && (
+        <div className="mt-1 ml-1.5 border-l border-zinc-200 pl-3">
+          {run.steps.map((c) => (
+            <ToolRow
+              key={c.id}
+              toolCallId={c.id}
+              toolName={c.name}
+              args={c.args}
+              result={tool(c.id)?.result}
+              isError={tool(c.id)?.status === "error"}
+              visible={open}
+            />
+          ))}
+          {open && run.steps.length === 0 && status === "running" && <p className="py-1 text-xs text-zinc-400">Starting…</p>}
+          {open && result !== undefined && (
+            <div className="mt-1 mb-2 rounded-lg bg-zinc-50 p-2 text-xs">
+              <div className="mb-1 font-medium text-zinc-500">{isError ? "Error" : "Answer"}</div>
+              <pre className={`max-h-60 overflow-auto whitespace-pre-wrap ${isError ? "text-red-700" : "text-zinc-700"}`}>
+                {typeof result === "string" ? result : JSON.stringify(result, null, 2)}
+              </pre>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** One tool call: fixed icon, readable name, status on the right; click for arguments and result.
+ * A pending approval stays visible when its group is collapsed. */
+function ToolRow({ toolCallId, toolName, args, result, isError, visible }: RowProps) {
+  const { state } = useThread();
   const label = useToolLabel(toolName);
   const item = pendingFor(state, toolCallId);
   const status = statusOf(state, toolCallId);
   const [open, setOpen] = useState(false);
-  if (!groupOpen && !item) return null;
+  if (!visible && !item) return null;
 
   return (
     <div className="my-1">
@@ -99,7 +170,30 @@ export const ToolLine: ToolCallMessagePartComponent = ({ toolCallId, toolName, a
       {item && <Approval itemId={item.item_id} args={args} allowed={item.allowed_decisions} title={label.title} />}
     </div>
   );
-};
+}
+
+/** Approvals whose tool call is not shown in the conversation (e.g. inside a subagent, after a reload). */
+export function LooseApprovals() {
+  const { state } = useThread();
+  const shown = new Set<string>();
+  for (const id of state.order) for (const c of state.messages[id]?.toolCalls ?? []) shown.add(c.id);
+  for (const run of Object.values(state.subagents)) for (const c of run.steps) shown.add(c.id);
+  const loose = Object.values(state.inbox).filter(
+    (i) => i.kind === "tool_approval" && !(i.tool_call_id && shown.has(i.tool_call_id)),
+  );
+  return (
+    <>
+      {loose.map((i) => (
+        <LooseApproval key={i.item_id} name={i.action?.name ?? ""} itemId={i.item_id} args={i.action?.args ?? {}} allowed={i.allowed_decisions} />
+      ))}
+    </>
+  );
+}
+
+function LooseApproval(props: { name: string; itemId: string; args: unknown; allowed: string[] }) {
+  const label = useToolLabel(props.name);
+  return <Approval itemId={props.itemId} args={props.args} allowed={props.allowed} title={label.title} />;
+}
 
 function StatusMark({ status }: { status: Status }) {
   if (status === "running") return <Loader2 className="size-3.5 animate-spin text-zinc-400" aria-label="Running" />;

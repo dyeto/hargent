@@ -16,7 +16,7 @@ import yaml
 from dotenv import dotenv_values
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from hargent.domain.agent import Agent, AgentSpec, McpTools
+from hargent.domain.agent import Agent, AgentSpec, McpTools, Subagent
 from hargent.domain.mcp import McpServer
 from hargent.domain.model_provider import ModelProviderConfig
 from hargent.domain.usage import ChatSettings
@@ -51,7 +51,7 @@ class AgentEntry(AgentSpec):
     version: int = 1
 
     def to_agent(self) -> Agent:
-        if self.tools.native or self.tools.client:
+        if any(t.native or t.client for t in [self.tools, *(s.tools for s in self.subagents)]):
             raise ValueError(f"agent '{self.name}': tools.native and tools.client are not supported yet")
         return Agent(
             name=self.name,
@@ -67,6 +67,17 @@ class AgentEntry(AgentSpec):
             context=self.context,
             limits=self.limits,
             human_in_the_loop=self.human_in_the_loop,
+            subagents=[
+                Subagent(
+                    name=s.name,
+                    description=s.description,
+                    instructions=s.instructions,
+                    model=s.model,
+                    tools=[McpTools(ref) for ref in s.tools.mcp],
+                    builtin_tools=s.builtin_tools,
+                )
+                for s in self.subagents
+            ],
         )
 
 

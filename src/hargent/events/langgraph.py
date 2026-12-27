@@ -24,6 +24,9 @@ def _ns(raw: tuple[str, ...]) -> list[str]:
     return [part.split(":", 1)[0] for part in raw]
 
 
+TASK_TOOL = "task"  # the tool that runs a subagent
+
+
 class LangGraphTranslator:
     """`model`: the run's model, for responses that do not say which model made them. `view`: what users
     see of each answer's usage."""
@@ -45,6 +48,10 @@ class LangGraphTranslator:
         self.model = model
         self.view = view
         self.usage: dict[str, Usage] = {}  # per model ref
+        # Subagent runs: graph task id of the `task` tool call → (tool call id, subagent name).
+        self._subagents: dict[str, tuple[str, str]] = {}
+        # Tool calls a subagent's model made that have no result yet (approvals inside subagents).
+        self.subagent_tool_calls: dict[str, dict[str, Any]] = {}
 
     async def emit(self, type: str, data: dict[str, Any], ns: list[str] | None = None) -> None:
         await self.flush()
@@ -69,7 +76,7 @@ class LangGraphTranslator:
 
     async def feed(self, chunk: tuple[tuple[str, ...], str, Any]) -> None:
         raw_ns, mode, data = chunk
-        ns = _ns(raw_ns)
+        ns = self._namespace(raw_ns)
         if mode == "messages":
             await self._on_message_chunk(data[0], ns)
         elif mode == "updates":
@@ -81,6 +88,14 @@ class LangGraphTranslator:
             await self.emit(f"custom.{name}", data if isinstance(data, dict) else {"value": data}, ns)
         if self._pending and time.monotonic() - self._last_flush >= DELTA_FLUSH_S:
             await self.flush()
+
+    def _namespace(self, raw: tuple[str, ...]) -> list[str]:
+        """Event `ns`: the subagent path (`["researcher"]`) inside a subagent, else the graph path."""
+        if raw:
+            node, _, task_id = raw[0].partition(":")
+            if node == "tools" and task_id in self._subagents:
+                return [self._subagents[task_id][1], *_ns(raw[1:])]
+        return _ns(raw)
 
     async def _on_message_chunk(self, message: Any, ns: list[str]) -> None:
         if not isinstance(message, AIMessage | AIMessageChunk) or not message.id:
@@ -132,6 +147,10 @@ class LangGraphTranslator:
                 await self.emit("state.todos", {"todos": update["todos"]}, ns)
 
     async def _on_ai_message(self, message: AIMessage, ns: list[str]) -> None:
+        if ns:
+            for call in message.tool_calls:
+                if call.get("id"):
+                    self.subagent_tool_calls[call["id"]] = dict(call)
         serialized = serialize_message(message)
         fingerprint = json.dumps(serialized, sort_keys=True, default=str)
         if self._completed.get(message.id) == fingerprint:
@@ -163,7 +182,14 @@ class LangGraphTranslator:
             "name": message.name,
             "message": serialize_message(message, files),
         }
-        await self.emit("tool.failed" if message.status == "error" else "tool.completed", payload, ns)
+        self.subagent_tool_calls.pop(message.tool_call_id, None)
+        failed = message.status == "error"
+        await self.emit("tool.failed" if failed else "tool.completed", payload, ns)
+        for task_id, (call_id, name) in list(self._subagents.items()):
+            if call_id == message.tool_call_id:
+                del self._subagents[task_id]
+                data = {"tool_call_id": call_id, "name": name}
+                await self.emit("subagent.failed" if failed else "subagent.completed", data, ns)
 
     async def _on_task(self, data: dict[str, Any], ns: list[str]) -> None:
         if data.get("name") != "tools" or "result" in data:
@@ -171,11 +197,22 @@ class LangGraphTranslator:
         for call in _tool_calls_in(data.get("input")):
             if call.get("id") and call["id"] not in self._tools_started:
                 self._tools_started.add(call["id"])
+                args = call.get("args", {})
                 await self.emit(
-                    "tool.started",
-                    {"tool_call_id": call["id"], "name": call.get("name"), "args": call.get("args", {})},
-                    ns,
+                    "tool.started", {"tool_call_id": call["id"], "name": call.get("name"), "args": args}, ns
                 )
+                if call.get("name") == TASK_TOOL and data.get("id"):
+                    name = str(args.get("subagent_type", ""))
+                    self._subagents[data["id"]] = (call["id"], name)
+                    await self.emit(
+                        "subagent.started",
+                        {
+                            "tool_call_id": call["id"],
+                            "name": name,
+                            "description": args.get("description", ""),
+                        },
+                        ns,
+                    )
 
 
 def _tool_calls_in(value: Any) -> list[dict[str, Any]]:
