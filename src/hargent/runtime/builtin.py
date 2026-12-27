@@ -30,7 +30,7 @@ class BuiltinRuntime:
         return create_deep_agent(
             model=await deps.models.chat_model(model_ref),
             tools=tools,
-            system_prompt=spec.instructions,
+            system_prompt="\n\n".join(p for p in (spec.instructions, deps.chat_prompt) if p),
             interrupt_on=deps.policy.interrupt_on(catalog),
             subagents=subagents,
             middleware=[

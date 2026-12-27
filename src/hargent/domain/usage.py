@@ -23,12 +23,24 @@ TOKEN_FIELDS = (
 UsageItem = Literal["tokens", "cost"]
 
 
+MERMAID_PROMPT = (
+    "The chat draws diagrams written in ```mermaid code blocks; use one when a diagram explains "
+    "something better than text."
+)
+
+
 class ChatSettings(BaseModel):
-    """What users see in the chat. `show_usage`: what each answer shows on hover (`tokens`, `cost`)."""
+    """What users see in the chat. `show_usage`: what each answer shows on hover (`tokens`, `cost`).
+    `mermaid`: agents are told the chat draws Mermaid diagrams."""
 
     model_config = ConfigDict(extra="forbid")
 
     show_usage: list[UsageItem] = Field(default_factory=list)
+    mermaid: bool = True
+
+    def prompt(self) -> str:
+        """What agents are told about the chat, after their instructions."""
+        return MERMAID_PROMPT if self.mermaid else ""
 
 
 class Usage(BaseModel):

@@ -126,11 +126,16 @@ export function reduce(state: ThreadState, event: HargentEvent): ThreadState {
       return { ...withStatus(s, "busy"), running: true, activeRunId: event.run_id, error: null };
     case "run.completed":
     case "run.cancelled":
-      return { ...withStatus(s, "idle"), running: false, activeRunId: null };
+      return { ...withStatus(settle(s, event.ts), "idle"), running: false, activeRunId: null };
     case "run.interrupted":
-      return { ...withStatus(s, "interrupted"), running: false, activeRunId: null };
+      return { ...withStatus(settle(s, event.ts), "interrupted"), running: false, activeRunId: null };
     case "run.failed":
-      return { ...withStatus(s, "error"), running: false, activeRunId: null, error: String(d.error ?? "Run failed") };
+      return {
+        ...withStatus(settle(s, event.ts), "error"),
+        running: false,
+        activeRunId: null,
+        error: String(d.error ?? "Run failed"),
+      };
     case "thread.updated":
       return s.thread ? { ...s, thread: { ...s.thread, ...d } } : s;
     case "message.started": {
@@ -194,14 +199,12 @@ export function reduce(state: ThreadState, event: HargentEvent): ThreadState {
   }
 }
 
-/** Events from inside a subagent (`ns` = its path): its tool calls become steps of its run. */
+/** Events from inside a subagent (`ns[0]` = its `task` tool call id): its tool calls become steps of its run. */
 function reduceSubagent(s: ThreadState, event: HargentEvent): ThreadState {
   const d = event.data;
-  const entry = Object.entries(s.subagents)
-    .reverse()
-    .find(([, run]) => run.name === event.ns[0] && run.status === "running");
-  if (!entry) return s;
-  const [callId, run] = entry;
+  const callId = event.ns[0]!;
+  const run = s.subagents[callId];
+  if (!run) return s;
   const withSteps = (calls: ToolCall[]): ThreadState => {
     const known = new Set(run.steps.map((c) => c.id));
     const added = calls.filter((c) => c.id && !known.has(c.id));
@@ -228,6 +231,15 @@ function reduceSubagent(s: ThreadState, event: HargentEvent): ThreadState {
 function endReasoning(msg: UiMessage, ts: string): UiMessage {
   if (msg.reasoningStartedAt === undefined || msg.reasoningMs !== undefined) return msg;
   return { ...msg, reasoningMs: Math.max(0, Date.parse(ts) - msg.reasoningStartedAt) };
+}
+
+/** The run ended: a message still streaming stops there (and its reasoning timer with it). */
+function settle(state: ThreadState, ts: string): ThreadState {
+  const open = Object.values(state.messages).filter((m) => m.status === "streaming");
+  if (!open.length) return state;
+  const messages = { ...state.messages };
+  for (const m of open) messages[m.id] = { ...endReasoning(m, ts), status: "complete" };
+  return { ...state, messages };
 }
 
 /** Drop a user message and everything after it (an edit replaces them). */

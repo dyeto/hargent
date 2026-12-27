@@ -65,7 +65,8 @@ async def test_usage_recorded_per_run_and_shown_in_the_chat(make_app, tmp_path):
         agents = [Agent(name="a", model="gw:small", allowed_models=["gw:free"])]
         h = make_app(agents, model_providers=[provider], chat=ChatSettings(show_usage=["tokens", "cost"]))
         async with running(h) as (api, _):
-            assert (await api.get("/api/v1/config")).json() == {"chat": {"show_usage": ["tokens", "cost"]}}
+            config = (await api.get("/api/v1/config")).json()
+            assert config == {"chat": {"show_usage": ["tokens", "cost"], "mermaid": True}}
             r = await api.post("/api/v1/threads", {"agent": "a", "message": "hello"})
             thread_id = r.json()["thread"]["id"]
             events = await api.events(thread_id, run_ended)
@@ -94,6 +95,9 @@ async def test_usage_recorded_per_run_and_shown_in_the_chat(make_app, tmp_path):
                 "gw:small": (1, 5, 40 / 1e6),
                 "gw:free": (1, 5, None),
             }
+            r = await api.get("/api/admin/usage?group_by=user&days=30")
+            assert r.headers["cache-control"] == "no-store"  # never a stale copy in the browser
+            assert r.json()["rows"][0]["runs"] == 2
             by_user = (await api.get("/api/admin/usage?group_by=user&days=0")).json()["rows"]
             assert by_user[0]["label"] == "Admin" and by_user[0]["runs"] == 2
             assert by_user[0]["cost"] is None  # one run has no price
@@ -103,7 +107,7 @@ async def test_usage_recorded_per_run_and_shown_in_the_chat(make_app, tmp_path):
 
 async def test_usage_hidden_by_default_and_from_the_environment(make_app, tmp_path):
     async with running(make_app([Agent(name="a")])) as (api, _):
-        assert (await api.get("/api/v1/config")).json() == {"chat": {"show_usage": []}}
+        assert (await api.get("/api/v1/config")).json() == {"chat": {"show_usage": [], "mermaid": True}}
         r = await api.post("/api/v1/threads", {"agent": "a", "message": "hello"})
         events = await api.events(r.json()["thread"]["id"], run_ended)
         answer = [e for e in events if e["type"] == "message.completed"][-1]["data"]["message"]
@@ -115,4 +119,5 @@ async def test_usage_hidden_by_default_and_from_the_environment(make_app, tmp_pa
         data_dir=tmp_path / "d2", default_model="fake", chat_show_usage="tokens", _env_file=None
     )
     async with running(make_app([Agent(name="a")], settings=settings)) as (api, _):
-        assert (await api.get("/api/v1/config")).json() == {"chat": {"show_usage": ["tokens"]}}
+        config = (await api.get("/api/v1/config")).json()
+        assert config == {"chat": {"show_usage": ["tokens"], "mermaid": True}}

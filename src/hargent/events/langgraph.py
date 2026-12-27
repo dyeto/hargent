@@ -44,6 +44,8 @@ class LangGraphTranslator:
         self._started: set[str] = set()
         self._completed: dict[str, str] = {}
         self._tools_started: set[str] = set()
+        # Text and reasoning streamed so far per top-level message, until the full message arrives.
+        self._streamed: dict[str, dict[str, str]] = {}
         self._pending: dict[tuple[str, str, str], dict[str, Any]] = {}
         self._last_flush = time.monotonic()
         self.interrupts: dict[str, Interrupt] = {}
@@ -92,11 +94,12 @@ class LangGraphTranslator:
             await self.flush()
 
     def _namespace(self, raw: tuple[str, ...]) -> list[str]:
-        """Event `ns`: the subagent path (`["researcher"]`) inside a subagent, else the graph path."""
+        """Event `ns`: inside a subagent, the id of its `task` tool call first (two runs of one subagent
+        stay apart); else the graph path."""
         if raw:
             node, _, task_id = raw[0].partition(":")
             if node == "tools" and task_id in self._subagents:
-                return [self._subagents[task_id][1], *_ns(raw[1:])]
+                return [self._subagents[task_id][0], *_ns(raw[1:])]
         return _ns(raw)
 
     async def _on_message_chunk(self, message: Any, ns: list[str]) -> None:
@@ -105,9 +108,14 @@ class LangGraphTranslator:
         if message.id not in self._started:
             self._started.add(message.id)
             await self.emit("message.started", {"message_id": message.id, "role": "assistant"}, ns)
-        if text := text_of(message.content):
+        text, reasoning = text_of(message.content), reasoning_of(message)
+        if not ns and (text or reasoning):
+            streamed = self._streamed.setdefault(message.id, {"text": "", "reasoning": ""})
+            streamed["text"] += text
+            streamed["reasoning"] += reasoning
+        if text:
             self._append_delta("message.delta", message.id, "", {"message_id": message.id, "delta": text}, ns)
-        if reasoning := reasoning_of(message):
+        if reasoning:
             self._append_delta(
                 "reasoning.delta", message.id, "", {"message_id": message.id, "delta": reasoning}, ns
             )
@@ -177,6 +185,20 @@ class LangGraphTranslator:
         if self.view is not None:
             serialized = self.view.apply(serialized)
         await self.emit("message.completed", {"message": serialized}, ns)
+
+    def unfinished(self) -> list[AIMessage]:
+        """Top-level messages cut off mid-stream (the run was stopped), as far as they got."""
+        out = []
+        for message_id, streamed in self._streamed.items():
+            if message_id in self._completed:
+                continue
+            extra = {"reasoning_content": streamed["reasoning"]} if streamed["reasoning"] else {}
+            out.append(AIMessage(id=message_id, content=streamed["text"], additional_kwargs=extra))
+        return out
+
+    async def complete(self, message: AIMessage) -> None:
+        """Announce a message the graph did not finish (a stopped run's partial answer)."""
+        await self._on_ai_message(message, [])
 
     def totals(self) -> dict[str, int]:
         """Token counts of the run so far, over all models."""

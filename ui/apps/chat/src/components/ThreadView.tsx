@@ -138,7 +138,7 @@ export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, 
             ) : (
               <>
                 <ThreadPrimitive.Viewport className="relative flex-1 overflow-y-auto">
-                  <div className="mx-auto w-full max-w-3xl px-4 py-6">
+                  <div className="mx-auto w-full max-w-3xl px-4 pt-12 pb-6">
                     <ThreadPrimitive.Messages components={{ UserMessage, AssistantMessage }} />
                     <LooseApprovals />
                     {question && (
@@ -191,7 +191,6 @@ export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, 
                       </button>
                     </div>
                   )}
-                  <Todos todos={thread.state.todos} running={thread.state.running} />
                   {interrupted && (
                     <div className="mb-2 flex items-center justify-between rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">
                       <span>
@@ -412,11 +411,15 @@ function UserMessage() {
       </MessagePrimitive.Root>
     );
   return (
-    <MessagePrimitive.Root className="my-4 flex flex-col items-end">
+    <MessagePrimitive.Root className="group my-4 flex flex-col items-end">
       <div className="max-w-[80%] rounded-3xl bg-zinc-100 px-4 py-2 text-sm whitespace-pre-wrap">
         <MessagePrimitive.Parts />
       </div>
-      <ActionBarPrimitive.Root autohide="never" className="mt-1 flex gap-0.5">
+      {/* Shown on hover or keyboard focus; always on touch screens. */}
+      <ActionBarPrimitive.Root
+        autohide="never"
+        className="mt-1 flex gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100"
+      >
         <ActionBarPrimitive.Copy className={btn} aria-label="Copy message">
           <MessagePrimitive.If copied>
             <Check className="size-4" />
@@ -444,6 +447,7 @@ function UserMessage() {
 function AssistantMessage() {
   return (
     <MessagePrimitive.Root className="group my-4 text-sm leading-relaxed">
+      <TurnTodos />
       <MessagePrimitive.Parts
         components={{
           Text: MarkdownText,
@@ -456,6 +460,13 @@ function AssistantMessage() {
       <MessageActions />
     </MessagePrimitive.Root>
   );
+}
+
+/** The plan this answer wrote, at its top: live while the answer runs, kept after. */
+function TurnTodos() {
+  const todos = useAuiState((s) => (s.message.metadata?.custom as TurnInfo | undefined)?.todos);
+  const running = useAuiState((s) => s.message.status?.type === "running");
+  return todos ? <Todos todos={todos} running={running} /> : null;
 }
 
 function MessageActions() {

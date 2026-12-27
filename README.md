@@ -134,6 +134,9 @@ Admins see totals per user, agent or model in **Settings → Usage**. What users
 (`tokens,cost`) or `Hargent(chat=ChatSettings(show_usage=["tokens"]))`: each answer then shows it on
 hover.
 
+The chat displays Markdown, math and Mermaid diagrams. With `chat.mermaid` (default `true`), agents are told
+in their system prompt that the chat draws Mermaid diagrams; LangGraph agents keep their own prompts.
+
 ### Agent options
 
 ```python

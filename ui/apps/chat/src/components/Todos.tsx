@@ -2,7 +2,7 @@ import type { Todo } from "@hargent/react";
 import { Check, ChevronDown, Circle, ListTodo, Loader2 } from "lucide-react";
 import { useState } from "react";
 
-/** The agent's todo list, above the message box: progress on one line, the items when open. */
+/** The agent's todo list in its answer: progress on one line, the items when open. */
 export function Todos({ todos, running }: { todos: Todo[]; running: boolean }) {
   const [open, setOpen] = useState(true);
   if (!todos.length) return null;
@@ -10,7 +10,7 @@ export function Todos({ todos, running }: { todos: Todo[]; running: boolean }) {
   const current = todos.find((t) => t.status === "in_progress");
 
   return (
-    <div className="mb-2 rounded-xl border border-zinc-200 bg-white text-sm">
+    <div className="my-2 rounded-xl border border-zinc-200 bg-white text-sm">
       <button
         className="flex w-full items-center gap-2 px-3 py-2 text-left text-zinc-600 hover:text-zinc-900"
         onClick={() => setOpen(!open)}
@@ -25,7 +25,7 @@ export function Todos({ todos, running }: { todos: Todo[]; running: boolean }) {
         <ChevronDown className={`ml-auto size-4 shrink-0 transition ${open ? "" : "-rotate-90"}`} />
       </button>
       {open && (
-        <ul className="max-h-48 space-y-1 overflow-y-auto px-3 pb-2">
+        <ul className="space-y-1 px-3 pb-2">
           {todos.map((t, i) => (
             <li key={i} className="flex items-start gap-2">
               <TodoMark status={t.status} running={running} />

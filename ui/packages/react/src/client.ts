@@ -30,6 +30,7 @@ export class HargentClient {
       method,
       headers,
       credentials: "include",
+      cache: "no-store",
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     if (res.status === 204) return undefined as T;

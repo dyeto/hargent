@@ -5,9 +5,12 @@ from __future__ import annotations
 import asyncio
 from typing import ClassVar
 
+import pytest
 from langchain_core.messages import AIMessage, BaseMessage, SystemMessage
 
-from hargent import Agent, McpServer
+from hargent import Agent, ChatSettings, McpServer
+from hargent.domain.usage import MERMAID_PROMPT
+from hargent.events.messages import text_of
 from hargent.testing.models import EchoChatModel, ScriptedChatModel
 from hargent.tools import code_tools, mcp_tools
 from tests.conftest import running
@@ -117,3 +120,20 @@ async def test_agent_tools_display_info(make_app, mcp_url):
         assert by_name["read_file"]["source"] == "builtin"
         agents = (await api.get("/api/v1/agents")).json()["agents"]
         assert agents[0]["starters"] == ["What time is it?"]
+
+
+@pytest.mark.parametrize("chat, told", [(None, True), (ChatSettings(mermaid=False), False)])
+async def test_agents_are_told_the_chat_draws_mermaid(make_app, chat, told):
+    prompts: list[str] = []
+
+    def answer(messages: list[BaseMessage]) -> AIMessage:
+        prompts.append(text_of(messages[0].content))
+        return AIMessage(content="ok")
+
+    model = ScriptedChatModel(script=[answer])
+    h = make_app([Agent(name="a", model="m", instructions="Be brief.")], models={"m": model}, chat=chat)
+    async with running(h) as (api, _):
+        r = await api.post("/api/v1/threads", {"agent": "a", "message": "hi"})
+        await api.events(r.json()["thread"]["id"], run_ended)
+    assert prompts[0].startswith("Be brief.")
+    assert (MERMAID_PROMPT in prompts[0]) is told

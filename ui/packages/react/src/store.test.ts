@@ -25,6 +25,29 @@ describe("thread store", () => {
     expect(s.order).toEqual(["m1"]);
   });
 
+  it("stops a message still streaming when the run is stopped", () => {
+    let s = fromHistory(thread, [], []);
+    s = reduce(s, ev("run.started", {}));
+    s = reduce(s, ev("message.started", { message_id: "m1" }));
+    s = reduce(s, { ...ev("reasoning.delta", { message_id: "m1", delta: "Hmm" }, 1), ts: "2026-01-01T00:00:00Z" });
+    s = reduce(s, { ...ev("run.cancelled", {}), ts: "2026-01-01T00:00:03Z" });
+    expect(s.messages.m1).toMatchObject({ reasoning: "Hmm", status: "complete", reasoningMs: 3000 });
+    expect(toThreadMessages(s)[0]?.status).toEqual({ type: "complete", reason: "stop" });
+  });
+
+  it("makes the turn's last todo list its plan, not a tool step", () => {
+    const plan = (status: string) => ({ todos: [{ content: "Look", status }] });
+    const s = fromHistory(thread, [
+      { id: "u1", role: "user", content: "go" },
+      { id: "a1", role: "assistant", content: "", tool_calls: [{ id: "w1", name: "write_todos", args: plan("in_progress") }] },
+      { id: "a2", role: "assistant", content: "", tool_calls: [{ id: "w2", name: "write_todos", args: plan("completed") }] },
+      { id: "a3", role: "assistant", content: "Done" },
+    ] as never, []);
+    const answer = toThreadMessages(s)[1]!;
+    expect((answer.metadata?.custom as { todos: unknown }).todos).toEqual(plan("completed").todos);
+    expect(answer.content).toEqual([{ type: "text", text: "Done" }]);
+  });
+
   it("drops the edited message and the later ones", () => {
     const user = (id: string) => ({ id, role: "user", content: id });
     let s = fromHistory(thread, [user("u1"), { id: "a1", role: "assistant", content: "A" }, user("u2")] as never, []);
@@ -40,12 +63,12 @@ describe("thread store", () => {
     expect(s.todos[0]?.content).toBe("Old");
     s = reduce(s, ev("state.todos", { todos }));
     expect(s.todos).toEqual(todos);
-    s = reduce(s, { ...ev("state.todos", { todos: [] }), ns: ["researcher"] });
+    s = reduce(s, { ...ev("state.todos", { todos: [] }), ns: ["t1"] });
     expect(s.todos).toEqual(todos); // a subagent's list stays its own
   });
 
   it("keeps a subagent's steps out of the conversation", () => {
-    const inner = (type: string, data: Record<string, unknown>) => ({ ...ev(type, data), ns: ["researcher"] });
+    const inner = (type: string, data: Record<string, unknown>) => ({ ...ev(type, data), ns: ["t1"] });
     let s = reduce(emptyState, ev("message.completed", {
       message: { id: "a1", role: "assistant", content: "", tool_calls: [{ id: "t1", name: "task", args: {} }] },
     }));

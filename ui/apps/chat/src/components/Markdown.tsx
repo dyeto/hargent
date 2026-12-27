@@ -21,7 +21,7 @@ export function MarkdownText() {
       preprocess={mathDelimiters}
       className="prose prose-sm prose-zinc max-w-none prose-pre:m-0 prose-pre:bg-transparent prose-pre:p-0 prose-table:text-sm"
       components={{ CodeHeader, SyntaxHighlighter }}
-      componentsByLanguage={{ mermaid: { SyntaxHighlighter: Mermaid } }}
+      componentsByLanguage={{ mermaid: { CodeHeader: NoHeader, SyntaxHighlighter: Mermaid } }}
     />
   );
 }
@@ -101,51 +101,71 @@ function Mermaid(props: SyntaxHighlighterProps) {
 
   if (!svg || showCode)
     return (
-      <div className="relative">
-        {svg && <Toggle label="Diagram" icon={<Workflow className="size-3.5" />} onClick={() => setShowCode(false)} />}
+      <>
+        <CodeBar language="mermaid" code={code}>
+          {svg && (
+            <button className="flex items-center gap-1 hover:text-zinc-900" onClick={() => setShowCode(false)}>
+              <Workflow className="size-3.5" /> Diagram
+            </button>
+          )}
+        </CodeBar>
         <SyntaxHighlighter {...props} />
         {failed && <p className="not-prose -mt-2 mb-3 text-xs text-zinc-500">This diagram could not be drawn.</p>}
-      </div>
+      </>
     );
+  // The diagram sits in the answer as it is; its buttons stay at its top right.
+  const btn = "flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-zinc-100 hover:text-zinc-900";
   return (
-    <div className="not-prose relative mb-3 rounded-b-lg border border-t-0 border-zinc-100 bg-white p-3">
-      <Toggle label="Code" icon={<Code className="size-3.5" />} onClick={() => setShowCode(true)} />
+    <div className="not-prose my-3">
+      <div className="flex justify-end gap-1 text-xs text-zinc-500">
+        <button className={btn} onClick={() => setShowCode(true)}>
+          <Code className="size-3.5" /> Code
+        </button>
+        <CopyButton code={code} className={btn} />
+      </div>
       <div className="flex justify-center overflow-x-auto" dangerouslySetInnerHTML={{ __html: svg }} />
     </div>
   );
 }
 
-function Toggle(props: { label: string; icon: ReactNode; onClick: () => void }) {
-  return (
-    <button
-      className="absolute top-2 right-2 z-10 flex items-center gap-1 rounded-md border border-zinc-200 bg-white px-2 py-0.5 text-xs text-zinc-600 hover:text-zinc-900"
-      onClick={props.onClick}
-    >
-      {props.icon}
-      {props.label}
-    </button>
-  );
+/** Mermaid blocks draw their own bar: none above the diagram, a code bar in the code view. */
+function NoHeader() {
+  return null;
 }
 
 // --- code -------------------------------------------------------------------------------------
 
 function CodeHeader({ language, code }: CodeHeaderProps) {
-  const [copied, setCopied] = useState(false);
+  return <CodeBar language={language} code={code ?? ""} />;
+}
+
+/** The bar above a code block: its language, then its buttons. */
+function CodeBar({ language, code, children }: { language?: string; code: string; children?: ReactNode }) {
   return (
     <div className="not-prose mt-3 flex items-center justify-between rounded-t-lg bg-zinc-100 px-3 py-1.5 text-xs text-zinc-500">
       <span>{language || "text"}</span>
-      <button
-        className="flex items-center gap-1 hover:text-zinc-900"
-        onClick={async () => {
-          await navigator.clipboard.writeText(code);
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1500);
-        }}
-      >
-        {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-        {copied ? "Copied" : "Copy"}
-      </button>
+      <div className="flex items-center gap-3">
+        {children}
+        <CopyButton code={code} className="flex items-center gap-1 hover:text-zinc-900" />
+      </div>
     </div>
+  );
+}
+
+function CopyButton({ code, className }: { code: string; className: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      className={className}
+      onClick={async () => {
+        await navigator.clipboard.writeText(code);
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1500);
+      }}
+    >
+      {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+      {copied ? "Copied" : "Copy"}
+    </button>
   );
 }
 

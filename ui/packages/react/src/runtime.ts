@@ -5,7 +5,10 @@ import {
 } from "@assistant-ui/react";
 import { useMemo } from "react";
 import type { ThreadState } from "./store";
-import type { MessageUsage } from "./types";
+import type { MessageUsage, Todo } from "./types";
+
+/** The agent's todo-list tool: its calls become the turn's plan, not tool steps. */
+const TODOS_TOOL = "write_todos";
 
 /** assistant-ui runtime over a Hargent thread state (ExternalStoreRuntime). */
 export function useHargentRuntime(
@@ -42,6 +45,8 @@ export type TurnInfo = {
   reasoningMs?: number;
   /** Usage of the turn's model calls, summed (absent when the server shows none). */
   usage?: TurnUsage;
+  /** The plan the turn wrote (its last `write_todos` call). */
+  todos?: Todo[];
 };
 
 /** Summed usage of a turn. `cost` is null when one of its models has no price. */
@@ -107,6 +112,11 @@ export function toThreadMessages(state: ThreadState): ThreadMessageLike[] {
     if (m.reasoning) turn.content.push({ type: "reasoning", text: m.reasoning });
     if (m.text) turn.content.push({ type: "text", text: m.text });
     for (const call of m.toolCalls) {
+      if (call.name === TODOS_TOOL) {
+        const todos = (call.args as { todos?: unknown }).todos;
+        if (Array.isArray(todos)) turn.info.todos = todos as Todo[];
+        continue;
+      }
       const tool = state.tools[call.id];
       turn.content.push({
         type: "tool-call",

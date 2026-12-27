@@ -13,6 +13,8 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from langchain_core.language_models import BaseChatModel
+from starlette.datastructures import MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from hargent.admin.service import AdminService
 from hargent.api import errors
@@ -145,6 +147,7 @@ class Hargent:
             checkpoints=checkpoint_store,
             default_model=s.default_model,
             large_result_tokens=s.large_result_tokens,
+            chat_prompt=chat.prompt(),
         )
         registry = AgentRegistry(agents, deps)
         inbox = InboxService(repos, events, expiry_s=s.inbox_expiry_s)
@@ -226,6 +229,7 @@ class Hargent:
                 await svc.repos.close()
 
         app = FastAPI(title="Hargent", lifespan=lifespan)
+        app.add_middleware(NoStoreApi)
         app.state.hargent = svc
         errors.install(app)
         app.include_router(build_auth_router(svc))
@@ -240,13 +244,36 @@ class Hargent:
         return app
 
 
+class NoStoreApi:
+    """`Cache-Control: no-store` on API answers, so a browser never shows a stale copy."""
+
+    PREFIXES = ("/api/", "/auth/", "/setup")
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or not scope["path"].startswith(self.PREFIXES):
+            await self.app(scope, receive, send)
+            return
+
+        async def send_no_store(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers.setdefault("cache-control", "no-store")
+            await send(message)
+
+        await self.app(scope, receive, send_no_store)
+
+
 def _chat_settings(chat: ChatSettings | None, s: Settings, file: HargentConfig) -> ChatSettings:
     """Code > environment (`HARGENT_CHAT_SHOW_USAGE`) > hargent.yaml > defaults."""
     if chat is not None:
         return chat
+    base = file.chat or ChatSettings()
     if (show := s.chat_show_usage_list) is not None:
-        return ChatSettings.model_validate({"show_usage": show})
-    return file.chat or ChatSettings()
+        return ChatSettings.model_validate({**base.model_dump(), "show_usage": show})
+    return base
 
 
 def _merge(kind: str, from_code: list, from_file: list) -> list:

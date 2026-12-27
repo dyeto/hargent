@@ -434,10 +434,14 @@ class RunRunner:
             config["configurable"]["checkpoint_id"] = run_input["edit_from"]
         else:
             graph_input = {"messages": [run_input["message"]]}
-        async for chunk in graph.astream(
-            graph_input, config, context=ctx, stream_mode=STREAM_MODES, subgraphs=True
-        ):
-            await translator.feed(chunk)
+        try:
+            async for chunk in graph.astream(
+                graph_input, config, context=ctx, stream_mode=STREAM_MODES, subgraphs=True
+            ):
+                await translator.feed(chunk)
+        except asyncio.CancelledError:  # stopped by the user or the time limit
+            await self._keep_unfinished(graph, thread, translator)
+            raise
         await translator.flush()
 
         state = await graph.aget_state(config)
@@ -462,6 +466,19 @@ class RunRunner:
         await self._finish(
             run, thread, "completed", "run.completed", {"usage": translator.totals()}, translator
         )
+
+    async def _keep_unfinished(self, graph: Any, thread: Thread, translator: LangGraphTranslator) -> None:
+        """Save what a stopped answer had streamed (text and reasoning), so it survives a reload."""
+        messages = translator.unfinished()
+        if not messages:
+            return
+        try:
+            await graph.aupdate_state({"configurable": {"thread_id": thread.id}}, {"messages": messages})
+        except Exception:
+            log.warning("Could not save the stopped answer of thread %s", thread.id, exc_info=True)
+            return
+        for message in messages:
+            await translator.complete(message)
 
     async def _finish(
         self,

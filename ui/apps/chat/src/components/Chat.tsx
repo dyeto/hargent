@@ -65,6 +65,24 @@ export function Chat({ onSignOut }: { onSignOut: () => void }) {
     [reloadInbox],
   );
 
+  const openThread = current ? threads.find((t) => t.id === current) : undefined;
+  const openAgent = openThread && (agents.find((a) => a.name === openThread.agent_id)?.title ?? openThread.agent_id);
+  const sidebarButtons = (
+    <>
+      <button className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-100" aria-label="Open sidebar" onClick={() => setSidebar(true)}>
+        <PanelLeft className="size-5" />
+      </button>
+      <button
+        className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-100"
+        aria-label="New chat"
+        title={`New chat (${HINTS["new-chat"]})`}
+        onClick={() => select(null)}
+      >
+        <SquarePen className="size-5" />
+      </button>
+    </>
+  );
+
   return (
     <div className="relative flex h-full">
       {sidebar && (
@@ -105,30 +123,24 @@ export function Chat({ onSignOut }: { onSignOut: () => void }) {
         </>
       )}
       <main className="relative flex min-w-0 flex-1 flex-col">
-        {!sidebar && (
-          <div className="absolute top-3 left-3 z-10 flex gap-1">
-            <button className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-100" aria-label="Open sidebar" onClick={() => setSidebar(true)}>
-              <PanelLeft className="size-5" />
-            </button>
-            <button
-              className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-100"
-              aria-label="New chat"
-              title={`New chat (${HINTS["new-chat"]})`}
-              onClick={() => select(null)}
-            >
-              <SquarePen className="size-5" />
-            </button>
+        {(openAgent || !sidebar) && (
+          // Floats over the conversation, which scrolls under it and fades out; the agent's name in an open chat.
+          <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex h-12 items-center gap-1 bg-linear-to-b from-white to-transparent px-3">
+            {!sidebar && <div className="pointer-events-auto flex gap-1">{sidebarButtons}</div>}
+            {openAgent && <span className="truncate px-1 text-sm font-medium text-zinc-700">{openAgent}</span>}
           </div>
         )}
-        <ThreadView
-          key={current ?? "new"}
-          threadId={current}
-          agents={agents}
-          agent={agent}
-          onAgentChange={setAgent}
-          onCreated={created}
-          onThreadChange={changed}
-        />
+        <div className="min-h-0 flex-1">
+          <ThreadView
+            key={current ?? "new"}
+            threadId={current}
+            agents={agents}
+            agent={agent}
+            onAgentChange={setAgent}
+            onCreated={created}
+            onThreadChange={changed}
+          />
+        </div>
       </main>
     </div>
   );

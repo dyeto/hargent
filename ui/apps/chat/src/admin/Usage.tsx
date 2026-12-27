@@ -16,8 +16,17 @@ export function Usage() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    // An answer that arrives after the view changed is dropped.
+    let current = true;
     setRows(null);
-    admin.usage(groupBy, days).then(setRows, (e) => setError(message(e)));
+    setError(null);
+    admin.usage(groupBy, days).then(
+      (r) => current && setRows(r),
+      (e) => current && setError(message(e)),
+    );
+    return () => {
+      current = false;
+    };
   }, [groupBy, days]);
 
   const total = rows?.reduce(
