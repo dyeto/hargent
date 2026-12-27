@@ -22,6 +22,9 @@ class Settings(BaseSettings):
     config: Path | None = None  # hargent.yaml to load
     auto_migrate: bool = True  # false: startup fails while migrations are pending (`hargent db upgrade`)
     log_level: str = "info"
+    # MCP servers added in the admin console may only use these hosts (comma-separated, globs
+    # allowed, e.g. `mcp.example.com,*.internal.example.com`); empty: any host.
+    mcp_allowed_hosts: str = ""
 
     @cached_property
     def resolved_database_url(self) -> str:
@@ -46,6 +49,10 @@ class Settings(BaseSettings):
             path.write_text(secrets.token_urlsafe(48))
             path.chmod(0o600)
         return path.read_text().strip()
+
+    @property
+    def mcp_allowed_host_list(self) -> list[str]:
+        return [h.strip().lower() for h in self.mcp_allowed_hosts.split(",") if h.strip()]
 
     @property
     def secure_cookies(self) -> bool:

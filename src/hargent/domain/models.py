@@ -38,6 +38,7 @@ class User(DomainModel):
     roles: list[str]
     password_hash: str | None = None
     disabled: bool = False
+    created_at: datetime | None = None
 
     def to_principal(self) -> Principal:
         return Principal(
@@ -137,3 +138,41 @@ class ExternalIdentity(DomainModel):
     name: str = ""
     groups: list[str] = Field(default_factory=list)
     claims: dict[str, Any] = Field(default_factory=dict)
+
+
+# --- resources created in the admin console (secrets stay sealed at this level) ----------------
+
+
+class StoredAgent(DomainModel):
+    id: str
+    name: str
+    title: str
+    description: str
+    starters: list[str]
+    version: int  # latest published version
+    enabled: bool
+    updated_at: datetime
+
+
+class StoredMcpServer(DomainModel):
+    name: str
+    title: str
+    description: str
+    transport: str
+    url: str
+    headers: str | None = None  # sealed JSON object
+    approval: list[str] | None = None
+    timeout_s: float
+    version: int
+    updated_at: datetime
+
+
+class StoredModelProvider(DomainModel):
+    name: str
+    type: str
+    base_url: str | None = None
+    api_key: str | None = None  # sealed
+    headers: str | None = None  # sealed JSON object
+    models: list[dict[str, Any]]
+    version: int
+    updated_at: datetime

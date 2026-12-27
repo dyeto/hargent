@@ -1,0 +1,69 @@
+"""What the admin API accepts. Secret values sent back masked (`••••1234`) keep the stored value."""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from hargent.domain.agent import BuiltinTools, McpToolsRef
+from hargent.domain.model_provider import ModelEntry, ProviderType
+
+NAME = r"^[a-z0-9][a-z0-9_-]*$"
+
+
+class _Input(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class ModelProviderInput(_Input):
+    name: str = Field(pattern=NAME, max_length=64)
+    type: ProviderType = "openai_compatible"
+    base_url: str | None = None
+    api_key: str | None = None
+    headers: dict[str, str] = Field(default_factory=dict)
+    models: list[ModelEntry] = Field(default_factory=list)
+
+
+class McpServerInput(_Input):
+    """Servers added in the admin console connect over the network only (no stdio)."""
+
+    name: str = Field(pattern=NAME, max_length=64)
+    title: str = ""
+    description: str = ""
+    transport: Literal["http", "sse"] = "http"
+    url: str = Field(min_length=1)
+    headers: dict[str, str] = Field(default_factory=dict)
+    approval: list[str] | None = None
+    timeout_s: float = Field(default=30.0, gt=0, le=300)
+
+
+class AgentTools(_Input):
+    mcp: list[McpToolsRef] = Field(default_factory=list)
+
+
+class AgentInput(_Input):
+    name: str = Field(pattern=NAME, max_length=100)
+    title: str = ""
+    description: str = ""
+    starters: list[str] = Field(default_factory=list)
+    enabled: bool = True
+    model: str | None = None
+    allowed_models: list[str] = Field(default_factory=list)
+    instructions: str = "You are a helpful assistant."
+    tools: AgentTools = Field(default_factory=AgentTools)
+    builtin_tools: BuiltinTools = Field(default_factory=BuiltinTools)
+
+
+class UserCreate(_Input):
+    email: str = Field(min_length=3, max_length=320)
+    name: str = ""
+    password: str
+    admin: bool = False
+
+
+class UserUpdate(_Input):
+    name: str | None = None
+    admin: bool | None = None
+    disabled: bool | None = None
+    password: str | None = None

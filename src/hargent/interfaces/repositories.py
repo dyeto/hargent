@@ -11,7 +11,17 @@ from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 from typing import Any, Protocol
 
-from hargent.domain.models import AuthSession, Event, InboxItem, Run, Thread, User
+from hargent.domain.models import (
+    AuthSession,
+    Event,
+    InboxItem,
+    Run,
+    StoredAgent,
+    StoredMcpServer,
+    StoredModelProvider,
+    Thread,
+    User,
+)
 from hargent.domain.policy import QueryFilter
 
 
@@ -24,6 +34,8 @@ class UserRepo(Protocol):
     async def get(self, user_id: str) -> User | None: ...
     async def get_by_email(self, email: str) -> User | None: ...
     async def create(self, *, email: str, name: str, roles: list[str], password_hash: str | None) -> User: ...
+    async def list(self) -> list[User]: ...
+    async def update(self, user_id: str, **fields: Any) -> None: ...
 
 
 class SessionRepo(Protocol):
@@ -48,6 +60,7 @@ class ThreadRepo(Protocol):
     async def list(self, where: QueryFilter, *, archived: bool = False, limit: int = 100) -> list[Thread]: ...
     async def update(self, thread_id: str, **fields: Any) -> None: ...
     async def delete(self, thread_id: str) -> None: ...
+    async def count_for_agent(self, agent_id: str) -> int: ...
 
     async def next_seq(self, thread_id: str) -> int:
         """Atomically increment and return the thread's event sequence."""
@@ -96,6 +109,52 @@ class FeedbackRepo(Protocol):
         ...
 
 
+class AgentRepo(Protocol):
+    """Agents created in the admin console, with one frozen spec per published version."""
+
+    async def list(self) -> list[StoredAgent]: ...
+    async def get(self, name: str) -> StoredAgent | None: ...
+    async def create(
+        self,
+        *,
+        name: str,
+        title: str,
+        description: str,
+        starters: list[str],
+        spec: dict[str, Any],
+        created_by: str | None,
+    ) -> StoredAgent: ...
+    async def update(self, name: str, **fields: Any) -> None:
+        """Fields that are not versioned: title, description, starters, enabled."""
+        ...
+
+    async def publish(self, name: str, spec: dict[str, Any], created_by: str | None) -> int:
+        """Store `spec` as the next version; returns its number."""
+        ...
+
+    async def spec(self, name: str, version: int) -> dict[str, Any] | None: ...
+    async def delete(self, name: str) -> None: ...
+
+
+class McpServerRepo(Protocol):
+    async def list(self) -> list[StoredMcpServer]: ...
+    async def get(self, name: str) -> StoredMcpServer | None: ...
+    async def create(self, **fields: Any) -> StoredMcpServer: ...
+    async def update(self, name: str, /, **fields: Any) -> StoredMcpServer:
+        """Also increments `version` (connections and tool catalogs are keyed by it)."""
+        ...
+
+    async def delete(self, name: str) -> None: ...
+
+
+class ModelProviderRepo(Protocol):
+    async def list(self) -> list[StoredModelProvider]: ...
+    async def get(self, name: str) -> StoredModelProvider | None: ...
+    async def create(self, **fields: Any) -> StoredModelProvider: ...
+    async def update(self, name: str, /, **fields: Any) -> StoredModelProvider: ...
+    async def delete(self, name: str) -> None: ...
+
+
 class Repositories(Protocol):
     users: UserRepo
     sessions: SessionRepo
@@ -104,6 +163,9 @@ class Repositories(Protocol):
     events: EventRepo
     inbox: InboxRepo
     feedback: FeedbackRepo
+    agents: AgentRepo
+    mcp_servers: McpServerRepo
+    model_providers: ModelProviderRepo
 
     def transaction(self) -> AbstractAsyncContextManager[None]: ...
     async def migrate(self) -> None: ...

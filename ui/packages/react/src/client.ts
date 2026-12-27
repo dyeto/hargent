@@ -64,6 +64,9 @@ export class HargentClient {
   createThread = (agent: string, message?: string, model?: string | null) =>
     this.request<{ thread: Thread; run?: Run }>("POST", "/api/v1/threads", { agent, message, model });
   /** Model of the thread's next runs; null → the agent's default. */
+  /** Move the thread to its agent's latest version. */
+  upgradeThread = async (id: string) =>
+    (await this.request<{ thread: Thread }>("POST", `/api/v1/threads/${id}/upgrade`)).thread;
   setThreadModel = (id: string, model: string | null) =>
     this.request<{ thread: Thread }>("PATCH", `/api/v1/threads/${id}`, { model });
   renameThread = (id: string, title: string) => this.request("PATCH", `/api/v1/threads/${id}`, { title });

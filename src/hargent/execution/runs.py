@@ -85,6 +85,8 @@ class RunService:
         self, principal: Principal, agent_name: str, title: str | None = None, model: str | None = None
     ) -> Thread:
         agent = self.agents.get(agent_name)
+        if agent.name in self.agents.disabled:
+            raise Forbidden("This agent is disabled", code="agent_disabled")
         decision = await self.policy.check(principal, "use", ResourceRef(type="agent", id=agent.name))
         if not decision.allowed:
             raise Forbidden("You cannot use this agent", code="agent_forbidden")

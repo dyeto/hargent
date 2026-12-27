@@ -28,6 +28,9 @@ class McpServer(BaseModel):
     title: str = ""
     description: str = ""
     headers: dict[str, str] = Field(default_factory=dict)
+    # Tools that ask for approval when an agent's `mcp_tools(...)` sets no `approval`: tool names,
+    # globs or tags; None → the policy default (`@write`, `@destructive`).
+    approval: list[str] | None = None
     timeout_s: float = 30.0
     sse_read_timeout_s: float = 300.0
     version: int = 1

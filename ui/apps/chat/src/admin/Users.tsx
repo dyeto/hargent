@@ -1,0 +1,167 @@
+import { MoreHorizontal } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { client } from "../client";
+import { admin, type AdminUser } from "./api";
+import { Badge, ErrorText, Field, input, message, PageHeader, primary, secondary, Section, Toggle } from "./ui";
+
+export function Users() {
+  const [users, setUsers] = useState<AdminUser[] | null>(null);
+  const [meId, setMeId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [form, setForm] = useState({ name: "", email: "", password: "", admin: false });
+
+  const reload = useCallback(() => admin.users().then(setUsers, (e) => setError(message(e))), []);
+  useEffect(() => {
+    void reload();
+    void client.me().then((me) => setMeId(me.id));
+  }, [reload]);
+
+  const act = async (action: () => Promise<unknown>) => {
+    setError(null);
+    try {
+      await action();
+      await reload();
+    } catch (e) {
+      setError(message(e));
+    }
+  };
+
+  return (
+    <>
+      <PageHeader
+        title="Users"
+        action={
+          !adding && (
+            <button className={primary} onClick={() => setAdding(true)}>
+              Add user
+            </button>
+          )
+        }
+      />
+      {adding && (
+        <div className="mb-4">
+          <Section title="New user">
+            <Field label="Name">
+              <input className={input} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+            </Field>
+            <Field label="Email">
+              <input className={input} type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
+            </Field>
+            <Field label="Password" hint="At least 10 characters">
+              <input className={input} type="password" autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
+            </Field>
+            <Toggle label="Admin" checked={form.admin} onChange={(v) => setForm({ ...form, admin: v })} />
+            <div className="flex gap-2">
+              <button
+                className={primary}
+                disabled={!form.email || !form.password}
+                onClick={() =>
+                  act(async () => {
+                    await admin.createUser(form);
+                    setAdding(false);
+                    setForm({ name: "", email: "", password: "", admin: false });
+                  })
+                }
+              >
+                Create
+              </button>
+              <button className={secondary} onClick={() => setAdding(false)}>
+                Cancel
+              </button>
+            </div>
+          </Section>
+        </div>
+      )}
+      <ErrorText error={error} />
+      {users && (
+        <div className="rounded-xl border border-zinc-200 bg-white">
+          <table className="w-full text-left text-sm">
+            <thead className="border-b border-zinc-200 text-xs text-zinc-500">
+              <tr>
+                <th className="px-4 py-2 font-medium">Name</th>
+                <th className="px-4 py-2 font-medium">Email</th>
+                <th className="px-4 py-2 font-medium">Role</th>
+                <th className="px-4 py-2 font-medium">Status</th>
+                <th className="w-12 px-2 py-2">
+                  <span className="sr-only">Actions</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-zinc-100">
+              {users.map((u) => (
+                <tr key={u.id}>
+                  <td className="px-4 py-2.5">
+                    <span className="font-medium">{u.name || "—"}</span>
+                    {u.id === meId && <span className="ml-2 text-xs text-zinc-500">(you)</span>}
+                  </td>
+                  <td className="px-4 py-2.5 text-zinc-600">{u.email}</td>
+                  <td className="px-4 py-2.5">{u.admin ? "Admin" : "User"}</td>
+                  <td className="px-4 py-2.5">
+                    {u.disabled ? <Badge tone="red">Disabled</Badge> : <Badge tone="green">Active</Badge>}
+                  </td>
+                  <td className="px-2 py-2.5 text-right">
+                    {u.id !== meId && (
+                      <UserMenu
+                        user={u}
+                        onRole={() => act(() => admin.updateUser(u.id, { admin: !u.admin }))}
+                        onStatus={() => act(() => admin.updateUser(u.id, { disabled: !u.disabled }))}
+                      />
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
+  );
+}
+
+/** Row actions: change the role, disable or enable. */
+function UserMenu(props: { user: AdminUser; onRole: () => void; onStatus: () => void }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onClick = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false);
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    document.addEventListener("mousedown", onClick);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onClick);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  const item = "flex w-full rounded-md px-2 py-1.5 text-left text-sm hover:bg-zinc-100";
+  return (
+    <div className="relative inline-block" ref={ref}>
+      <button
+        className="rounded-md p-1 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900"
+        aria-label={`Actions for ${props.user.email}`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        <MoreHorizontal className="size-4" />
+      </button>
+      {open && (
+        <div role="menu" className="absolute top-8 right-0 z-20 w-40 rounded-xl border border-zinc-200 bg-white p-1 shadow-lg">
+          <button role="menuitem" className={item} onClick={() => (setOpen(false), props.onRole())}>
+            {props.user.admin ? "Remove admin" : "Make admin"}
+          </button>
+          <button
+            role="menuitem"
+            className={`${item} ${props.user.disabled ? "" : "text-red-600"}`}
+            onClick={() => (setOpen(false), props.onStatus())}
+          >
+            {props.user.disabled ? "Enable" : "Disable"}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}

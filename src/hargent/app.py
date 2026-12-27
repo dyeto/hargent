@@ -13,11 +13,14 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from langchain_core.language_models import BaseChatModel
 
+from hargent.admin.service import AdminService
 from hargent.api import errors
+from hargent.api.admin import router as admin_router
 from hargent.api.auth import build_auth_router
 from hargent.api.v1 import router as v1_router
 from hargent.auth.local import LocalLogin
 from hargent.auth.policy import DefaultPolicy
+from hargent.auth.secret_box import LocalSecretBox
 from hargent.auth.service import AuthService
 from hargent.auth.sessions import SessionManager
 from hargent.config.loader import HargentConfig, load_config
@@ -68,6 +71,7 @@ class Services:
     executor: LocalExecutor
     sessions: SessionManager
     auth: AuthService
+    admin: AdminService
 
 
 class Hargent:
@@ -100,11 +104,17 @@ class Hargent:
         file = load_config(config) if config is not None else HargentConfig()
         if file.default_model and "default_model" not in s.model_fields_set:
             s.default_model = file.default_model
-        agents = _merge("agent", agents or [], file.build_agents())
+        file_agents = file.build_agents()
+        agents = _merge("agent", agents or [], file_agents)
         if not agents:
             agents = [Agent(name="assistant", title="Assistant")]
         mcp_servers = _merge("MCP server", mcp_servers or [], file.mcp_servers)
         model_providers = _merge("model provider", model_providers or [], file.models)
+        declared = {
+            "agent": _sources(agents, file_agents),
+            "mcp_server": _sources(mcp_servers, file.mcp_servers),
+            "model_provider": _sources(model_providers, file.models),
+        }
         # `login` in hargent.yaml picks providers by name; `local`, the default, is the only one so far.
         if policy is None and file.default_approval is not None:
             policy = DefaultPolicy(default_ask=file.default_approval)
@@ -118,7 +128,8 @@ class Hargent:
         else:
             model_provider = DefaultModelProvider(model_providers, models)
         pool = SessionPool()
-        tool_provider = DefaultToolProvider(McpToolProvider(_check_servers(agents, mcp_servers), pool))
+        mcp_provider = McpToolProvider(_check_servers(agents, mcp_servers), pool)
+        tool_provider = DefaultToolProvider(mcp_provider)
         policy_provider = policy or DefaultPolicy()
         deps = RuntimeDeps(
             models=model_provider,
@@ -134,6 +145,15 @@ class Hargent:
         runs.executor = executor
         sessions = SessionManager(repos, s.resolved_secret_key, secure=s.secure_cookies)
         auth = AuthService(repos, sessions, login if login is not None else [LocalLogin(repos)])
+        admin = AdminService(
+            repos,
+            LocalSecretBox(s.resolved_secret_key),
+            s,
+            model_provider if isinstance(model_provider, DefaultModelProvider) else None,
+            mcp_provider,
+            registry,
+            declared,  # type: ignore[arg-type]
+        )
 
         self.services = Services(
             settings=s,
@@ -151,6 +171,7 @@ class Hargent:
             executor=executor,
             sessions=sessions,
             auth=auth,
+            admin=admin,
         )
         self._app: FastAPI | None = None
 
@@ -183,6 +204,7 @@ class Hargent:
         errors.install(app)
         app.include_router(build_auth_router(svc))
         app.include_router(v1_router)
+        app.include_router(admin_router)
 
         @app.get("/healthz", include_in_schema=False)
         async def healthz() -> dict[str, str]:
@@ -198,6 +220,12 @@ def _merge(kind: str, from_code: list, from_file: list) -> list:
     if both:
         raise ValueError(f"{kind} {both} defined both in code and in hargent.yaml")
     return [*from_code, *from_file]
+
+
+def _sources(resources: list, from_file: list) -> dict[str, str]:
+    """Name → where it is declared: `file` (hargent.yaml) or `code`."""
+    in_file = {r.name for r in from_file}
+    return {r.name: "file" if r.name in in_file else "code" for r in resources}
 
 
 def _check_servers(agents: list[AnyAgent], servers: list[McpServer]) -> list[McpServer]:
@@ -231,7 +259,8 @@ async def _startup_checks(svc: Services) -> None:
             "(or use a secret manager) so sessions survive losing the data directory.",
             s.data_dir / "secret.key",
         )
-    for agent in svc.agents.agents.values():
+    await svc.admin.load()
+    for agent in [a for a in svc.agents.agents.values() if a.name in svc.agents.declared]:
         for ref in [agent.spec.model or s.default_model, *agent.spec.allowed_models]:
             try:
                 await svc.models.chat_model(ref)

@@ -102,7 +102,7 @@ async def agents(request: Request, p: CurrentPrincipal) -> dict[str, Any]:
                 "model": choice(svc.runs.default_model_of(a)),
                 "allowed_models": [choice(ref) for ref in a.allowed_models],
             }
-            for a in svc.agents.agents.values()
+            for a in svc.agents.visible()
         ]
     }
 

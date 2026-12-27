@@ -3,11 +3,14 @@ import { useCallback, useEffect, useState } from "react";
 import { client } from "./client";
 import { Chat } from "./components/Chat";
 import { Login, Setup } from "./components/Auth";
+import { Admin } from "./admin/Admin";
+import { usePath } from "./lib/router";
 
 type Screen = "loading" | "setup" | "login" | "chat";
 
 export function App() {
   const [screen, setScreen] = useState<Screen>("loading");
+  const path = usePath();
 
   const refresh = useCallback(async () => {
     const methods = await client.authMethods();
@@ -28,5 +31,6 @@ export function App() {
   if (screen === "loading") return <div className="grid h-full place-items-center text-zinc-400">Loading…</div>;
   if (screen === "setup") return <Setup onDone={refresh} />;
   if (screen === "login") return <Login onDone={refresh} />;
+  if (path === "/admin" || path.startsWith("/admin/")) return <Admin path={path} />;
   return <Chat onSignOut={refresh} />;
 }
