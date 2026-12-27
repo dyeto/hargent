@@ -148,6 +148,21 @@ export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, 
                   {thread.connection === "reconnecting" && (
                     <p className="mb-2 rounded-lg bg-zinc-100 px-3 py-1.5 text-xs text-zinc-600">Reconnecting…</p>
                   )}
+                  {current && agentInfo && current.agent_version < agentInfo.version && !thread.state.running && !interrupted && (
+                    <div className="mb-2 flex items-center justify-between rounded-lg bg-zinc-100 px-3 py-2 text-xs text-zinc-700">
+                      <span>This agent has a newer version.</span>
+                      <button
+                        className="underline"
+                        onClick={() =>
+                          client
+                            .upgradeThread(current.id)
+                            .catch((err) => setSendError(err instanceof HargentApiError ? err.message : String(err)))
+                        }
+                      >
+                        Use latest version
+                      </button>
+                    </div>
+                  )}
                   {interrupted && (
                     <div className="mb-2 flex items-center justify-between rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">
                       <span>
