@@ -90,11 +90,13 @@ export function Row(props: { onClick?: () => void; title: ReactNode; meta?: Reac
 
 export function Field({ label, hint, children }: { label: string; hint?: ReactNode; children: ReactNode }) {
   return (
-    <label className="block">
-      <span className="mb-1 block text-sm font-medium">{label}</span>
-      {children}
-      {hint && <span className="mt-1 block text-xs text-zinc-500">{hint}</span>}
-    </label>
+    <div>
+      <label className="block">
+        <span className="mb-1 block text-sm font-medium">{label}</span>
+        {children}
+      </label>
+      {hint && <p className="mt-1 text-xs text-zinc-500">{hint}</p>}
+    </div>
   );
 }
 
