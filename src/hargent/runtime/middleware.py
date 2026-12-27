@@ -7,15 +7,17 @@ from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware, ModelRequest, ModelResponse
 from langchain.agents.middleware.types import ToolCallRequest
-from langchain_core.messages import ToolMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.types import Command
 
 from hargent.domain.context import RunContext
+from hargent.domain.usage import MODEL_KEY
 from hargent.interfaces.model_provider import ModelProvider
 
 
 class ModelSelectMiddleware(AgentMiddleware):
-    """Uses the run's model (`thread.model_override` › agent default) for every model call."""
+    """Uses the run's model (`thread.model_override` › agent default) for every model call, and
+    records its ref on the response (usage is counted per model)."""
 
     def __init__(self, models: ModelProvider, build_ref: str) -> None:
         super().__init__()
@@ -26,9 +28,15 @@ class ModelSelectMiddleware(AgentMiddleware):
         self, request: ModelRequest, handler: Callable[[ModelRequest], Awaitable[ModelResponse]]
     ) -> ModelResponse:
         ctx = request.runtime.context if request.runtime else None
+        ref = self.build_ref
         if isinstance(ctx, RunContext) and ctx.model and ctx.model != self.build_ref:
+            ref = ctx.model
             request = request.override(model=await self.models.chat_model(ctx.model, ctx))
-        return await handler(request)
+        response = await handler(request)
+        for message in response.result:
+            if isinstance(message, AIMessage):
+                message.response_metadata.setdefault(MODEL_KEY, ref)
+        return response
 
 
 class ToolFilterMiddleware(AgentMiddleware):

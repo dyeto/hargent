@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from datetime import timedelta
 from fnmatch import fnmatchcase
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -31,6 +32,7 @@ from hargent.config.loader import AgentEntry
 from hargent.config.settings import Settings
 from hargent.domain.agent import Agent, AgentSpec, AnyAgent, ToolsSpec
 from hargent.domain.errors import Conflict, HargentError, NotFound
+from hargent.domain.ids import utcnow
 from hargent.domain.mcp import McpServer
 from hargent.domain.model_provider import ModelProviderConfig
 from hargent.domain.models import Principal, StoredAgent, StoredMcpServer, StoredModelProvider, User
@@ -454,6 +456,23 @@ class AdminService:
             "code_tools": [t.name for c in agent.code_tools for t in c.tools],
             "spec": spec,
         }
+
+    # --- usage -----------------------------------------------------------------------------------
+
+    async def usage(self, group_by: Literal["user", "agent", "model"], days: int | None) -> dict[str, Any]:
+        """Token counts and cost per user, agent or model, over the last `days` (None: all time)."""
+        since = utcnow() - timedelta(days=days) if days else None
+        rows = await self.repos.usage.totals(group_by, since)
+        labels: dict[str, str] = {}
+        if group_by == "user":
+            labels = {u.id: u.name or u.email for u in await self.repos.users.list()}
+        elif group_by == "agent":
+            labels = {a.name: a.title or a.name for a in self.agents.agents.values()}
+        elif group_by == "model":
+            labels = {m.ref: m.title for m in await self.agents.deps.models.list_models()}
+        for row in rows:
+            row["label"] = labels.get(row["key"], row["key"])
+        return {"group_by": group_by, "days": days, "rows": rows}
 
     # --- users -----------------------------------------------------------------------------------
 

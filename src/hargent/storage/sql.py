@@ -340,6 +340,57 @@ class SqlInboxRepo(_Repo):
             )
 
 
+_USAGE_SUMS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens")
+
+
+class SqlUsageRepo(_Repo):
+    async def add(self, rows: list[dict[str, Any]]) -> None:
+        async with self.uow.session() as s:
+            s.add_all([t.RunUsage(tenant_id=self.tenant_id, **row) for row in rows])
+            await s.flush()
+
+    def _sums(self) -> list[Any]:
+        sums = [func.sum(getattr(t.RunUsage, name)).label(name) for name in _USAGE_SUMS]
+        # A cost is known when every row priced it; otherwise it stays unknown (None).
+        priced = func.count(t.RunUsage.cost) == func.count()
+        return [*sums, func.sum(t.RunUsage.cost).label("cost"), priced.label("priced")]
+
+    @staticmethod
+    def _row(row: Any) -> dict[str, Any]:
+        out = {name: int(getattr(row, name) or 0) for name in _USAGE_SUMS}
+        out["cost"] = float(row.cost) if row.priced and row.cost is not None else None
+        return out
+
+    async def for_runs(self, run_ids: list[str]) -> dict[str, dict[str, Any]]:
+        if not run_ids:
+            return {}
+        async with self.uow.session() as s:
+            rows = await s.execute(
+                select(t.RunUsage.run_id, *self._sums())
+                .where(t.RunUsage.tenant_id == self.tenant_id, t.RunUsage.run_id.in_(run_ids))
+                .group_by(t.RunUsage.run_id)
+            )
+            return {row.run_id: self._row(row) for row in rows}
+
+    async def totals(self, group_by: str, since: datetime | None = None) -> list[dict[str, Any]]:
+        column = {"user": t.RunUsage.user_id, "agent": t.RunUsage.agent_id, "model": t.RunUsage.model}[
+            group_by
+        ]
+        query = (
+            select(
+                column.label("key"), func.count(func.distinct(t.RunUsage.run_id)).label("runs"), *self._sums()
+            )
+            .where(t.RunUsage.tenant_id == self.tenant_id)
+            .group_by(column)
+        )
+        if since is not None:
+            query = query.where(t.RunUsage.created_at >= since)
+        async with self.uow.session() as s:
+            rows = await s.execute(query)
+            out = [{"key": row.key, "runs": int(row.runs), **self._row(row)} for row in rows]
+        return sorted(out, key=lambda r: (-(r["cost"] or 0), -(r["input_tokens"] + r["output_tokens"])))
+
+
 class SqlFeedbackRepo(_Repo):
     async def set(
         self, *, thread_id: str, message_id: str, user_id: str, rating: str | None, comment: str
@@ -544,6 +595,7 @@ class SqlRepositories:
         self.agents = SqlAgentRepo(self._uow, tenant_id)
         self.mcp_servers = SqlMcpServerRepo(self._uow, tenant_id)
         self.model_providers = SqlModelProviderRepo(self._uow, tenant_id)
+        self.usage = SqlUsageRepo(self._uow, tenant_id)
 
     def transaction(self):  # -> AbstractAsyncContextManager[None]
         return self._uow.transaction()

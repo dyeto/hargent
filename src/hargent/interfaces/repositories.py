@@ -155,6 +155,21 @@ class ModelProviderRepo(Protocol):
     async def delete(self, name: str) -> None: ...
 
 
+class UsageRepo(Protocol):
+    async def add(self, rows: list[dict[str, Any]]) -> None:
+        """One row per run and model: `run_id`, `thread_id`, `user_id`, `agent_id`, `model`, token
+        counts and `cost`."""
+        ...
+
+    async def for_runs(self, run_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """Token counts and cost per run (summed over models)."""
+        ...
+
+    async def totals(self, group_by: str, since: datetime | None = None) -> list[dict[str, Any]]:
+        """Sums per `user_id`, `agent_id` or `model` (key `key`), largest cost first."""
+        ...
+
+
 class Repositories(Protocol):
     users: UserRepo
     sessions: SessionRepo
@@ -166,6 +181,7 @@ class Repositories(Protocol):
     agents: AgentRepo
     mcp_servers: McpServerRepo
     model_providers: ModelProviderRepo
+    usage: UsageRepo
 
     def transaction(self) -> AbstractAsyncContextManager[None]: ...
     async def migrate(self) -> None: ...

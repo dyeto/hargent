@@ -181,6 +181,7 @@ async def test_thread_crud_and_upgrade(demo):
     r = await api.post(f"/api/v1/threads/{thread_id}/upgrade")
     assert r.status_code == 200 and r.json()["thread"]["agent_version"] == 1
     runs = (await api.get(f"/api/v1/threads/{thread_id}/runs")).json()["runs"]
-    assert len(runs) == 1 and runs[0]["status"] == "completed" and runs[0]["usage"]["total_tokens"] > 0
+    assert len(runs) == 1 and runs[0]["status"] == "completed"
+    assert runs[0]["usage"] is None  # chat.show_usage is empty by default
     assert (await api.delete(f"/api/v1/threads/{thread_id}")).status_code == 204
     assert (await api.get(f"/api/v1/threads/{thread_id}")).status_code == 404

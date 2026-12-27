@@ -119,6 +119,21 @@ Agent(name="assistant", model="openrouter:openai/gpt-4.1-mini",
 
 ![Model selector](docs/screenshots/model-menu.png)
 
+### Usage
+
+Every run records its token counts per model (input, output, cached, reasoning). A model's `price`
+(USD per million tokens) adds the cost:
+
+```python
+{"key": "openai/gpt-4.1-mini", "title": "GPT-4.1 mini",
+ "price": {"input": 0.4, "output": 1.6, "cache_read": 0.1}}   # cache prices default to the input price
+```
+
+Admins see totals per user, agent or model in **Settings → Usage**. What users see is set by
+`chat.show_usage` in `hargent.yaml` (`[tokens, cost]`, default `[]`: nothing), `HARGENT_CHAT_SHOW_USAGE`
+(`tokens,cost`) or `Hargent(chat=ChatSettings(show_usage=["tokens"]))`: each answer then shows it on
+hover.
+
 ### Agent options
 
 ```python

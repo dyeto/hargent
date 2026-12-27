@@ -19,7 +19,7 @@ from langchain_openai import ChatOpenAI
 
 from hargent.domain.context import RunContext
 from hargent.domain.errors import HargentError
-from hargent.domain.model_provider import ModelProviderConfig
+from hargent.domain.model_provider import ModelPrice, ModelProviderConfig
 from hargent.interfaces.model_provider import ModelInfo
 from hargent.testing.models import EchoChatModel
 
@@ -75,6 +75,16 @@ class DefaultModelProvider:
                 )
             return build_client(provider, model)
         return init_chat_model(target)
+
+    def price(self, ref: str) -> ModelPrice | None:
+        """The price of a listed model (`<provider>:<key>`), if it has one."""
+        target = self.aliases.get(ref, ref)
+        if not isinstance(target, str):
+            return None
+        provider_name, _, key = target.partition(":")
+        provider = self.providers.get(provider_name)
+        entry = next((m for m in provider.models if m.key == key), None) if provider else None
+        return entry.price if entry else None
 
     async def list_models(self) -> list[ModelInfo]:
         infos = [ModelInfo(ref="fake", provider="fake", key="fake", title="fake")]

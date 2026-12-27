@@ -7,6 +7,8 @@ from typing import Any
 from deepagents.middleware.filesystem import sanitize_tool_call_id
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 
+from hargent.domain.usage import Usage
+
 LARGE_RESULTS = "/large_tool_results/"
 
 
@@ -59,8 +61,11 @@ def stored_result(message: ToolMessage, files: dict[str, Any] | None) -> tuple[s
     return path, data["content"]
 
 
-def serialize_message(message: BaseMessage, files: dict[str, Any] | None = None) -> dict[str, Any]:
-    """`files`: the graph's files; a tool result stored there is shown in full (the model saw a preview)."""
+def serialize_message(
+    message: BaseMessage, files: dict[str, Any] | None = None, model: str = ""
+) -> dict[str, Any]:
+    """`files`: the graph's files; a tool result stored there is shown in full (the model saw a preview).
+    `model`: the model ref for responses that do not record theirs (usage)."""
     out: dict[str, Any] = {"id": message.id, "role": role_of(message), "content": text_of(message.content)}
     if isinstance(message, AIMessage):
         out["tool_calls"] = [
@@ -68,6 +73,8 @@ def serialize_message(message: BaseMessage, files: dict[str, Any] | None = None)
         ]
         if reasoning := reasoning_of(message):
             out["reasoning"] = reasoning
+        if usage := Usage.of(message, default_model=model):
+            out["usage"] = usage.model_dump()
     if isinstance(message, ToolMessage):
         out["tool_call_id"] = message.tool_call_id
         out["name"] = message.name

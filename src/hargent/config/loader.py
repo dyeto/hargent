@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from hargent.domain.agent import Agent, AgentSpec, McpTools
 from hargent.domain.mcp import McpServer
 from hargent.domain.model_provider import ModelProviderConfig
+from hargent.domain.usage import ChatSettings
 
 _VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 
@@ -75,6 +76,7 @@ class HargentConfig(_Strict):
     agents: list[AgentEntry] = Field(default_factory=list)
     login: list[LoginEntry] | None = Field(default=None, min_length=1)
     default_approval: list[str] | None = None  # rules for tools whose source has no `approval` list
+    chat: ChatSettings | None = None
 
     def build_agents(self) -> list[Agent]:
         return [a.to_agent() for a in self.agents]

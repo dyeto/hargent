@@ -9,11 +9,22 @@ from pydantic import BaseModel, Field, SecretStr, field_validator
 ProviderType = Literal["openai_compatible", "anthropic", "google"]
 
 
+class ModelPrice(BaseModel):
+    """USD per million tokens. Cache prices default to the input price."""
+
+    input: float = Field(ge=0)
+    output: float = Field(ge=0)
+    cache_read: float | None = Field(default=None, ge=0)
+    cache_write: float | None = Field(default=None, ge=0)
+
+
 class ModelEntry(BaseModel):
-    """A model a provider offers: `key` is its id at the provider, `title` what users see."""
+    """A model a provider offers: `key` is its id at the provider, `title` what users see, `price`
+    what its tokens cost (usage reports show a cost only for models with a price)."""
 
     key: str = Field(min_length=1)
     title: str = ""
+    price: ModelPrice | None = None
 
     @property
     def label(self) -> str:

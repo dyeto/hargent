@@ -30,6 +30,15 @@ class Settings(BaseSettings):
     # Caps on one run, for agents whose `limits` set none.
     max_steps: int = 200
     run_timeout_s: float = 1800
+    # What each answer shows on hover in the chat: comma-separated `tokens`, `cost` (overrides
+    # `chat.show_usage` in hargent.yaml; empty: nothing).
+    chat_show_usage: str | None = None
+
+    @property
+    def chat_show_usage_list(self) -> list[str] | None:
+        if self.chat_show_usage is None:
+            return None
+        return [item.strip() for item in self.chat_show_usage.split(",") if item.strip()]
 
     @cached_property
     def resolved_database_url(self) -> str:

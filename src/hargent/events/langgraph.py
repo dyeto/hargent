@@ -12,6 +12,7 @@ from typing import Any
 from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 from langgraph.types import Interrupt
 
+from hargent.domain.usage import Usage, UsageView
 from hargent.events.log import EventLog
 from hargent.events.messages import reasoning_of, serialize_message, text_of
 
@@ -24,7 +25,12 @@ def _ns(raw: tuple[str, ...]) -> list[str]:
 
 
 class LangGraphTranslator:
-    def __init__(self, log: EventLog, thread_id: str, run_id: str) -> None:
+    """`model`: the run's model, for responses that do not say which model made them. `view`: what users
+    see of each answer's usage."""
+
+    def __init__(
+        self, log: EventLog, thread_id: str, run_id: str, model: str = "", view: UsageView | None = None
+    ) -> None:
         self.log = log
         self.thread_id = thread_id
         self.run_id = run_id
@@ -36,7 +42,9 @@ class LangGraphTranslator:
         self._pending: dict[tuple[str, str, str], dict[str, Any]] = {}
         self._last_flush = time.monotonic()
         self.interrupts: dict[str, Interrupt] = {}
-        self.usage: dict[str, int] = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+        self.model = model
+        self.view = view
+        self.usage: dict[str, Usage] = {}  # per model ref
 
     async def emit(self, type: str, data: dict[str, Any], ns: list[str] | None = None) -> None:
         await self.flush()
@@ -130,11 +138,22 @@ class LangGraphTranslator:
             return
         first_time = message.id not in self._completed
         self._completed[message.id] = fingerprint
-        if first_time and message.id in self._started and message.usage_metadata:
-            for key in self.usage:
-                self.usage[key] += int(message.usage_metadata.get(key, 0) or 0)
-            await self.emit("usage.updated", dict(self.usage), ns)
+        usage = Usage.of(message, self.model)
+        if usage is not None:
+            serialized["usage"] = usage.model_dump()
+        if first_time and message.id in self._started and usage is not None:
+            self.usage.setdefault(usage.model, Usage(model=usage.model)).add(usage)
+            await self.emit("usage.updated", self.totals(), ns)
+        if self.view is not None:
+            serialized = self.view.apply(serialized)
         await self.emit("message.completed", {"message": serialized}, ns)
+
+    def totals(self) -> dict[str, int]:
+        """Token counts of the run so far, over all models."""
+        total = Usage(model="")
+        for usage in self.usage.values():
+            total.add(usage)
+        return {**total.tokens(), "total_tokens": total.input_tokens + total.output_tokens}
 
     async def _on_tool_message(
         self, message: ToolMessage, ns: list[str], files: dict[str, Any] | None = None

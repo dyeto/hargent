@@ -29,6 +29,7 @@ from hargent.domain.agent import Agent, AnyAgent
 from hargent.domain.ids import utcnow
 from hargent.domain.mcp import McpServer
 from hargent.domain.model_provider import ModelProviderConfig
+from hargent.domain.usage import ChatSettings, UsageView
 from hargent.events.bus import InMemoryEventBus
 from hargent.events.log import EventLog
 from hargent.execution.local import LocalExecutor
@@ -57,6 +58,8 @@ STATIC_DIR = Path(__file__).parent / "static"
 @dataclass
 class Services:
     settings: Settings
+    chat: ChatSettings
+    usage_view: UsageView
     repos: Repositories
     bus: EventBus
     events: EventLog
@@ -97,6 +100,7 @@ class Hargent:
         event_bus: EventBus | None = None,
         checkpoints: CheckpointStore | None = None,
         settings: Settings | None = None,
+        chat: ChatSettings | None = None,
     ) -> None:
         self.settings = settings or Settings()
         s = self.settings
@@ -118,6 +122,8 @@ class Hargent:
         # `login` in hargent.yaml picks providers by name; `local`, the default, is the only one so far.
         if policy is None and file.default_approval is not None:
             policy = DefaultPolicy(default_ask=file.default_approval)
+
+        chat = _chat_settings(chat, s, file)
 
         repos = repositories or SqlRepositories(s.resolved_database_url)
         bus = event_bus or InMemoryEventBus()
@@ -142,8 +148,18 @@ class Hargent:
         registry = AgentRegistry(agents, deps)
         inbox = InboxService(repos, events)
         runs = RunService(repos, events, inbox, registry, policy_provider, s.default_model, model_provider)
+        price_of = getattr(model_provider, "price", lambda _ref: None)
         executor = LocalExecutor(
-            RunRunner(repos, events, inbox, registry, max_steps=s.max_steps, timeout_s=s.run_timeout_s)
+            RunRunner(
+                repos,
+                events,
+                inbox,
+                registry,
+                max_steps=s.max_steps,
+                timeout_s=s.run_timeout_s,
+                price_of=price_of,
+                usage_view=UsageView(chat.show_usage, price_of),
+            )
         )
         runs.executor = executor
         sessions = SessionManager(repos, s.resolved_secret_key, secure=s.secure_cookies)
@@ -160,6 +176,8 @@ class Hargent:
 
         self.services = Services(
             settings=s,
+            chat=chat,
+            usage_view=UsageView(chat.show_usage, price_of),
             repos=repos,
             bus=bus,
             events=events,
@@ -215,6 +233,15 @@ class Hargent:
 
         _mount_ui(app)
         return app
+
+
+def _chat_settings(chat: ChatSettings | None, s: Settings, file: HargentConfig) -> ChatSettings:
+    """Code > environment (`HARGENT_CHAT_SHOW_USAGE`) > hargent.yaml > defaults."""
+    if chat is not None:
+        return chat
+    if (show := s.chat_show_usage_list) is not None:
+        return ChatSettings.model_validate({"show_usage": show})
+    return file.chat or ChatSettings()
 
 
 def _merge(kind: str, from_code: list, from_file: list) -> list:

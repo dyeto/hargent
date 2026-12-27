@@ -16,6 +16,7 @@ from hargent.domain.errors import Conflict, Forbidden, HargentError, NotFound
 from hargent.domain.ids import new_id, utcnow
 from hargent.domain.models import Principal, Run, Thread
 from hargent.domain.policy import ResourceRef
+from hargent.domain.usage import PriceOf, UsageView
 from hargent.events.langgraph import STREAM_MODES, LangGraphTranslator
 from hargent.events.log import EventLog
 from hargent.events.messages import text_of
@@ -286,6 +287,8 @@ class RunRunner:
         *,
         max_steps: int = 200,
         timeout_s: float = 1800,
+        price_of: PriceOf = lambda _ref: None,
+        usage_view: UsageView | None = None,
     ) -> None:
         self.repos = repos
         self.events = events
@@ -293,6 +296,8 @@ class RunRunner:
         self.agents = agents
         self.max_steps = max_steps
         self.timeout_s = timeout_s
+        self.price_of = price_of
+        self.usage_view = usage_view
 
     async def __call__(self, job: RunJob) -> None:
         if not await self.repos.runs.transition(job.run_id, ["pending"], "running", started_at=utcnow()):
@@ -300,7 +305,9 @@ class RunRunner:
         run = await self.repos.runs.get(job.run_id)
         thread = await self.repos.threads.get(job.thread_id)
         assert run is not None and thread is not None
-        translator = LangGraphTranslator(self.events, thread.id, run.id)
+        translator = LangGraphTranslator(
+            self.events, thread.id, run.id, model=run.model or "", view=self.usage_view
+        )
         await translator.emit("run.started", {"run_id": run.id, "model": run.model})
         max_steps, timeout_s = await self._limits(thread, run)
         deadline = asyncio.timeout(timeout_s)
@@ -323,6 +330,22 @@ class RunRunner:
             await self._finish(
                 run, thread, "failed", "run.failed", {"error": error, "code": code}, translator, error=error
             )
+
+    async def _record_usage(self, run: Run, thread: Thread, translator: LangGraphTranslator) -> None:
+        """One usage row per model the run called, whatever its outcome (the tokens were spent)."""
+        rows = [
+            {
+                "run_id": run.id,
+                "thread_id": thread.id,
+                "user_id": thread.owner_id,
+                "agent_id": thread.agent_id,
+                **usage.model_dump(),
+                "cost": usage.cost(self.price_of(usage.model)),
+            }
+            for usage in translator.usage.values()
+        ]
+        if rows:
+            await self.repos.usage.add(rows)
 
     async def _limits(self, thread: Thread, run: Run) -> tuple[int, float]:
         """The run's step and time limits: the agent version's, else the server's."""
@@ -385,7 +408,9 @@ class RunRunner:
                 translator,
             )
             return
-        await self._finish(run, thread, "completed", "run.completed", {"usage": translator.usage}, translator)
+        await self._finish(
+            run, thread, "completed", "run.completed", {"usage": translator.totals()}, translator
+        )
 
     async def _finish(
         self,
@@ -400,10 +425,11 @@ class RunRunner:
         thread_status = {"interrupted": "interrupted", "failed": "error"}.get(status, "idle")
         async with self.repos.transaction():
             changed = await self.repos.runs.transition(
-                run.id, ["running"], status, ended_at=utcnow(), error=error, usage=translator.usage
+                run.id, ["running"], status, ended_at=utcnow(), error=error
             )
             if changed:
                 await self.repos.threads.update(thread.id, status=thread_status)
+                await self._record_usage(run, thread, translator)
         if not changed:
             return
         await translator.emit(event, data)
