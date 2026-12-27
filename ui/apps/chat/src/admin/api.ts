@@ -1,0 +1,111 @@
+import { client } from "../client";
+
+export type Source = "code" | "file" | "admin";
+export type ModelEntry = { key: string; title: string };
+
+export type Provider = {
+  name: string;
+  type: "openai_compatible" | "anthropic" | "google";
+  base_url: string | null;
+  api_key: string | null;
+  headers: Record<string, string>;
+  models: ModelEntry[];
+  source: Source;
+  editable: boolean;
+  version: number;
+};
+
+export type McpServer = {
+  name: string;
+  title: string;
+  description: string;
+  transport: "http" | "sse" | "stdio";
+  url: string | null;
+  command: string | null;
+  headers: Record<string, string>;
+  approval: string[] | null;
+  timeout_s: number;
+  source: Source;
+  editable: boolean;
+  version: number;
+};
+
+export type McpToolInfo = { name: string; title: string; description: string; tags: string[] };
+
+export type McpRef = { server: string; include: string[]; exclude: string[]; approval: string[] | null };
+export type BuiltinTools = { todos: boolean | string[]; files: boolean | string[] };
+export type AgentSpec = {
+  model: string | null;
+  allowed_models: string[];
+  instructions: string;
+  tools: { mcp: McpRef[] };
+  builtin_tools: BuiltinTools;
+};
+
+export type AdminAgent = {
+  name: string;
+  title: string;
+  description: string;
+  starters: string[];
+  kind: "builtin" | "langgraph";
+  version: number;
+  enabled: boolean;
+  source: Source;
+  editable: boolean;
+  code_tools: string[];
+  spec: AgentSpec | null;
+};
+
+export type AgentInput = {
+  name: string;
+  title: string;
+  description: string;
+  starters: string[];
+  enabled: boolean;
+  model: string | null;
+  allowed_models: string[];
+  instructions: string;
+  tools: { mcp: McpRef[] };
+  builtin_tools: BuiltinTools;
+};
+
+export type AdminUser = { id: string; email: string; name: string; admin: boolean; disabled: boolean };
+export type ModelChoice = { ref: string; title: string };
+
+const r = client.request.bind(client);
+const enc = encodeURIComponent;
+
+export const admin = {
+  providers: async () => (await r<{ providers: Provider[] }>("GET", "/api/admin/models")).providers,
+  modelChoices: async () => (await r<{ models: ModelChoice[] }>("GET", "/api/admin/models/choices")).models,
+  testProvider: async (body: unknown) => (await r<{ models: string[] }>("POST", "/api/admin/models/test", body)).models,
+  saveProvider: async (body: unknown, name?: string) =>
+    name
+      ? (await r<{ provider: Provider }>("PUT", `/api/admin/models/${enc(name)}`, body)).provider
+      : (await r<{ provider: Provider }>("POST", "/api/admin/models", body)).provider,
+  deleteProvider: (name: string) => r("DELETE", `/api/admin/models/${enc(name)}`),
+
+  servers: async () => (await r<{ servers: McpServer[] }>("GET", "/api/admin/mcp-servers")).servers,
+  testServer: async (body: unknown) =>
+    (await r<{ tools: McpToolInfo[] }>("POST", "/api/admin/mcp-servers/test", body)).tools,
+  serverTools: async (name: string) =>
+    (await r<{ tools: McpToolInfo[] }>("GET", `/api/admin/mcp-servers/${enc(name)}/tools`)).tools,
+  saveServer: async (body: unknown, name?: string) =>
+    name
+      ? (await r<{ server: McpServer }>("PUT", `/api/admin/mcp-servers/${enc(name)}`, body)).server
+      : (await r<{ server: McpServer }>("POST", "/api/admin/mcp-servers", body)).server,
+  deleteServer: (name: string) => r("DELETE", `/api/admin/mcp-servers/${enc(name)}`),
+
+  agents: async () => (await r<{ agents: AdminAgent[] }>("GET", "/api/admin/agents")).agents,
+  agent: async (name: string) => (await r<{ agent: AdminAgent }>("GET", `/api/admin/agents/${enc(name)}`)).agent,
+  saveAgent: async (body: AgentInput, name?: string) =>
+    name
+      ? (await r<{ agent: AdminAgent }>("PUT", `/api/admin/agents/${enc(name)}`, body)).agent
+      : (await r<{ agent: AdminAgent }>("POST", "/api/admin/agents", body)).agent,
+  deleteAgent: (name: string) => r("DELETE", `/api/admin/agents/${enc(name)}`),
+
+  users: async () => (await r<{ users: AdminUser[] }>("GET", "/api/admin/users")).users,
+  createUser: async (body: unknown) => (await r<{ user: AdminUser }>("POST", "/api/admin/users", body)).user,
+  updateUser: async (id: string, body: unknown) =>
+    (await r<{ user: AdminUser }>("PATCH", `/api/admin/users/${enc(id)}`, body)).user,
+};

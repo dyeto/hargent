@@ -1,5 +1,17 @@
 import type { Me, Thread } from "@hargent/react";
-import { Archive, ArchiveRestore, LogOut, MoreHorizontal, PanelLeft, Pencil, Search, SquarePen, Trash2 } from "lucide-react";
+import {
+  Archive,
+  ArchiveRestore,
+  LogOut,
+  MoreHorizontal,
+  PanelLeft,
+  Pencil,
+  Search,
+  Settings,
+  SquarePen,
+  Trash2,
+} from "lucide-react";
+import { go } from "../lib/router";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 type Props = {
@@ -199,6 +211,15 @@ function UserMenu({ me, onSignOut }: { me: Me | null; onSignOut: () => void }) {
       {open && (
         <div role="menu" className="absolute bottom-11 left-0 z-20 w-full rounded-xl border border-zinc-200 bg-white p-1 shadow-lg">
           <div className="truncate px-2 py-1.5 text-xs text-zinc-500">{me?.email}</div>
+          {me?.roles.includes("admin") && (
+            <button
+              role="menuitem"
+              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-zinc-100"
+              onClick={() => go("/admin")}
+            >
+              <Settings className="size-4" /> Admin
+            </button>
+          )}
           <button
             role="menuitem"
             className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-zinc-100"

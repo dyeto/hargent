@@ -1,0 +1,300 @@
+import { useEffect, useState } from "react";
+import { go } from "../lib/router";
+import { admin, type AdminAgent, type AgentInput, type McpRef, type McpServer, type McpToolInfo, type ModelChoice } from "./api";
+import {
+  AddButton,
+  Badge,
+  danger,
+  ErrorText,
+  Field,
+  input,
+  List,
+  message,
+  PageHeader,
+  primary,
+  ReadOnlyNotice,
+  Row,
+  Section,
+  SourceBadge,
+  StringList,
+  Toggle,
+  ToolTags,
+} from "./ui";
+
+const EMPTY: AgentInput = {
+  name: "",
+  title: "",
+  description: "",
+  starters: [],
+  enabled: true,
+  model: null,
+  allowed_models: [],
+  instructions: "You are a helpful assistant.",
+  tools: { mcp: [] },
+  builtin_tools: { todos: true, files: true },
+};
+
+export function AgentList() {
+  const [agents, setAgents] = useState<AdminAgent[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    admin.agents().then(setAgents, (e) => setError(message(e)));
+  }, []);
+  return (
+    <>
+      <PageHeader title="Agents" action={<AddButton label="Add agent" to="/admin/agents/new" />} />
+      <ErrorText error={error} />
+      {agents && (
+        <List empty="No agents yet.">
+          {agents.map((a) => (
+            <Row
+              key={a.name}
+              onClick={() => go(`/admin/agents/${encodeURIComponent(a.name)}`)}
+              title={a.title || a.name}
+              badges={
+                <>
+                  <SourceBadge source={a.source} />
+                  {a.kind === "langgraph" && <Badge>LangGraph</Badge>}
+                  {!a.enabled && <Badge tone="red">Disabled</Badge>}
+                </>
+              }
+              meta={`${a.name} · version ${a.version}${a.spec?.model ? ` · ${a.spec.model}` : ""}`}
+            />
+          ))}
+        </List>
+      )}
+    </>
+  );
+}
+
+function toInput(a: AdminAgent): AgentInput {
+  const spec = a.spec ?? EMPTY;
+  return {
+    name: a.name,
+    title: a.title,
+    description: a.description,
+    starters: a.starters,
+    enabled: a.enabled,
+    model: spec.model,
+    allowed_models: spec.allowed_models,
+    instructions: spec.instructions,
+    tools: { mcp: spec.tools.mcp },
+    builtin_tools: spec.builtin_tools,
+  };
+}
+
+export function AgentForm({ name }: { name?: string }) {
+  const [current, setCurrent] = useState<AdminAgent | null>(null);
+  const [form, setForm] = useState<AgentInput>(EMPTY);
+  const [servers, setServers] = useState<McpServer[]>([]);
+  const [choices, setChoices] = useState<ModelChoice[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    admin.servers().then(setServers, () => {});
+    admin.modelChoices().then(setChoices, () => {});
+    if (name)
+      admin.agent(name).then((a) => {
+        setCurrent(a);
+        setForm(toInput(a));
+      }, (e) => setError(message(e)));
+  }, [name]);
+
+  const readOnly = current ? !current.editable : false;
+  const update = (patch: Partial<AgentInput>) => setForm({ ...form, ...patch });
+  const refOf = (server: string) => form.tools.mcp.find((r) => r.server === server);
+  const setRef = (server: string, ref: McpRef | null) =>
+    update({
+      tools: {
+        mcp: ref
+          ? refOf(server)
+            ? form.tools.mcp.map((r) => (r.server === server ? ref : r))
+            : [...form.tools.mcp, ref]
+          : form.tools.mcp.filter((r) => r.server !== server),
+      },
+    });
+  const filesOn = form.builtin_tools.files === true;
+  const todosOn = form.builtin_tools.todos === true || (Array.isArray(form.builtin_tools.todos) && form.builtin_tools.todos.length > 0);
+
+  const save = async () => {
+    setBusy(true);
+    setError(null);
+    setSaved(null);
+    try {
+      const body = {
+        ...form,
+        model: form.model || null,
+        starters: form.starters.filter((s) => s.trim()),
+        allowed_models: form.allowed_models.filter((s) => s.trim()),
+      };
+      const agent = await admin.saveAgent(body, name);
+      if (!name) return go(`/admin/agents/${encodeURIComponent(agent.name)}`);
+      setCurrent(agent);
+      setForm(toInput(agent));
+      setSaved(agent.version !== current?.version ? `Saved: version ${agent.version} published.` : "Saved.");
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (current?.kind === "langgraph")
+    return (
+      <>
+        <PageHeader title={current.title || current.name} back="/admin/agents" />
+        <ReadOnlyNotice source={current.source} />
+        <p className="text-sm text-zinc-600">A LangGraph graph written in code. Its tools and models are set in code.</p>
+      </>
+    );
+
+  return (
+    <>
+      <PageHeader title={name ? current?.title || name : "New agent"} back="/admin/agents">
+        {current && <p className="mt-1 text-sm text-zinc-500">Version {current.version}. Saving a changed configuration publishes a new version; conversations move to it with "Use latest version".</p>}
+      </PageHeader>
+      {current && <ReadOnlyNotice source={current.source} />}
+      <datalist id="model-choices">
+        {choices.map((c) => (
+          <option key={c.ref} value={c.ref}>
+            {c.title}
+          </option>
+        ))}
+      </datalist>
+      <div className="space-y-4">
+        <Section title="Agent">
+          <Field label="Name" hint="Lowercase letters, digits, - and _; cannot change later">
+            <input className={input} value={form.name} disabled={!!name} onChange={(e) => update({ name: e.target.value })} placeholder="support" />
+          </Field>
+          <Field label="Title" hint="Shown in the agent selector">
+            <input className={input} value={form.title} disabled={readOnly} onChange={(e) => update({ title: e.target.value })} />
+          </Field>
+          <Field label="Description">
+            <input className={input} value={form.description} disabled={readOnly} onChange={(e) => update({ description: e.target.value })} />
+          </Field>
+          <Field label="Instructions">
+            <textarea className={`${input} min-h-32`} value={form.instructions} disabled={readOnly} onChange={(e) => update({ instructions: e.target.value })} />
+          </Field>
+          <Field label="Suggested prompts" hint="Shown on the new-conversation screen">
+            <StringList values={form.starters} onChange={(starters) => update({ starters })} disabled={readOnly} />
+          </Field>
+          <Toggle label="Enabled" hint="Disabled agents are hidden from new conversations; existing ones keep working." checked={form.enabled} disabled={readOnly} onChange={(enabled) => update({ enabled })} />
+        </Section>
+
+        <Section title="Models">
+          <Field label="Default model" hint="Empty: the server's default model (HARGENT_DEFAULT_MODEL)">
+            <input className={input} list="model-choices" value={form.model ?? ""} disabled={readOnly} onChange={(e) => update({ model: e.target.value || null })} placeholder="provider:model" />
+          </Field>
+          <Field label="Other models users can pick" hint="Shown in the model selector of the message box">
+            <StringList values={form.allowed_models} onChange={(allowed_models) => update({ allowed_models })} disabled={readOnly} listId="model-choices" placeholder="provider:model" />
+          </Field>
+        </Section>
+
+        <Section title="Tools">
+          {servers.length === 0 && <p className="text-xs text-zinc-500">No MCP servers yet.</p>}
+          {servers.map((s) => (
+            <ServerTools key={s.name} server={s} value={refOf(s.name)} disabled={readOnly} onChange={(ref) => setRef(s.name, ref)} />
+          ))}
+          {current && current.code_tools.length > 0 && <p className="text-xs text-zinc-500">Python tools from code: {current.code_tools.join(", ")}</p>}
+          <div className="space-y-2 border-t border-zinc-100 pt-3">
+            <Toggle label="Todo list" hint="write_todos" checked={todosOn} disabled={readOnly} onChange={(on) => update({ builtin_tools: { ...form.builtin_tools, todos: on } })} />
+            <Toggle
+              label="File tools"
+              hint="ls, read_file, write_file, edit_file, delete, glob, grep. Off: read_file only (large tool results are stored as files)."
+              checked={filesOn}
+              disabled={readOnly}
+              onChange={(on) => update({ builtin_tools: { ...form.builtin_tools, files: on ? true : ["read_file"] } })}
+            />
+          </div>
+        </Section>
+
+        <ErrorText error={error} />
+        {saved && <p className="text-sm text-emerald-700">{saved}</p>}
+        {!readOnly && (
+          <div className="flex justify-between">
+            <button className={primary} disabled={busy || !form.name} onClick={save}>
+              {name ? "Save" : "Create agent"}
+            </button>
+            {name && (
+              <button
+                className={danger}
+                disabled={busy}
+                onClick={async () => {
+                  if (!confirm(`Delete agent '${name}'?`)) return;
+                  try {
+                    await admin.deleteAgent(name);
+                    go("/admin/agents");
+                  } catch (e) {
+                    setError(message(e));
+                  }
+                }}
+              >
+                Delete
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    </>
+  );
+}
+
+/** One MCP server in the agent form: used or not, all tools or the checked ones. */
+function ServerTools(props: { server: McpServer; value: McpRef | undefined; disabled: boolean; onChange: (ref: McpRef | null) => void }) {
+  const { server, value } = props;
+  const [tools, setTools] = useState<McpToolInfo[] | null>(null);
+  const all = !value || value.include.includes("*");
+
+  useEffect(() => {
+    if (value && !all && tools === null) admin.serverTools(server.name).then(setTools, () => setTools([]));
+  }, [value, all, tools, server.name]);
+
+  const ref = (include: string[]): McpRef => ({ server: server.name, include, exclude: value?.exclude ?? [], approval: value?.approval ?? null });
+  return (
+    <div className="rounded-lg border border-zinc-200 p-3">
+      <Toggle
+        label={server.title || server.name}
+        hint={server.name}
+        checked={!!value}
+        disabled={props.disabled}
+        onChange={(on) => props.onChange(on ? ref(["*"]) : null)}
+      />
+      {value && (
+        <div className="mt-2 ml-6 space-y-1 text-sm">
+          <label className="flex items-center gap-2">
+            <input type="radio" className="accent-zinc-900" checked={all} disabled={props.disabled} onChange={() => props.onChange(ref(["*"]))} />
+            All tools
+          </label>
+          <label className="flex items-center gap-2">
+            <input type="radio" className="accent-zinc-900" checked={!all} disabled={props.disabled} onChange={() => props.onChange(ref([]))} />
+            Only these tools
+          </label>
+          {!all &&
+            (tools === null ? (
+              <p className="text-xs text-zinc-500">Loading tools…</p>
+            ) : (
+              <div className="ml-6 space-y-1">
+                {tools.map((t) => (
+                  <label key={t.name} className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      className="size-4 accent-zinc-900"
+                      checked={value.include.includes(t.name)}
+                      disabled={props.disabled}
+                      onChange={(e) =>
+                        props.onChange(ref(e.target.checked ? [...value.include, t.name] : value.include.filter((n) => n !== t.name)))
+                      }
+                    />
+                    <span>{t.title || t.name}</span>
+                    <ToolTags tags={t.tags} />
+                  </label>
+                ))}
+              </div>
+            ))}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -22,3 +22,20 @@ export function useThreadRoute(): [string | null, (id: string | null) => void] {
 
   return [threadId, navigate];
 }
+
+/** Go to an app path; listeners of `popstate` (the routes) follow. */
+export function go(path: string) {
+  if (window.location.pathname !== path) window.history.pushState(null, "", path);
+  window.dispatchEvent(new PopStateEvent("popstate"));
+}
+
+/** The current path, updated on navigation. */
+export function usePath(): string {
+  const [path, setPath] = useState(window.location.pathname);
+  useEffect(() => {
+    const onPop = () => setPath(window.location.pathname);
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+  return path;
+}
