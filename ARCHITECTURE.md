@@ -68,15 +68,14 @@ hargent/
 ├── ui/                        # pnpm workspace
 │   ├── packages/react/        # @hargent/react: runtime hook, SSE client, store, components
 │   ├── packages/embed/        # @hargent/embed: script-tag widget (shadow DOM)
-│   ├── apps/chat/             # ChatGPT-like app
-│   └── apps/admin/            # admin console
+│   └── apps/chat/             # ChatGPT-like app, with the admin console at /admin
 ├── catalog/                   # plugin catalog (YAML): MCP servers, skills, plugins
 ├── deploy/                    # Dockerfile, docker-compose.yml, Helm chart
 ├── examples/                  # custom LangGraph agent, custom auth, custom sandbox
 └── docs/
 ```
 
-The chat app and admin app are built into static assets served by the FastAPI app (single container), and are also published as packages for custom front ends.
+The chat app (admin console included) is built into static assets served by the FastAPI app (single container), and are also published as packages for custom front ends.
 
 ---
 

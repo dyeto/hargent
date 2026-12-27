@@ -79,7 +79,7 @@ uv run hargent serve --app main:app
 - `mcp_tools("<server>")` uses an MCP server declared in `mcp_servers`, by name; `include`, `exclude` and
   `approval` take tool names, globs or tags (`@read_only`, `@write`, `@destructive`). Without `approval`,
   tools not annotated read-only ask for approval. `McpServer` connects over `http` (default), `sse` or
-  `stdio`.
+  `stdio`; its `approval` list applies to agents that set none.
 - `code_tools([...])` takes Python functions (name, docstring and type hints become the tool) and LangChain
   tools. A parameter `runtime: ToolRuntime` gives access to the run context (user, thread). They ask for
   approval only when listed in `approval=[...]`.
@@ -196,6 +196,23 @@ agents:
 `hargent serve` loads `./hargent.yaml`, or the file named by `--config` or `HARGENT_CONFIG`. In code,
 `Hargent(config="hargent.yaml", ...)` merges the file with what code declares; Python tools are declared
 in code only.
+
+## Admin console
+
+Admins open **Admin** from the user menu (`/admin`) to manage, without restart:
+
+- **MCP servers**: URL, headers, *Test & discover* to list the tools, and which tools ask for approval;
+- **Models**: providers (OpenAI-compatible, Anthropic, Google), API key, *Test*, and the models agents can use;
+- **Agents**: instructions, default and other models, MCP servers (all or chosen tools), built-in tools,
+  suggested prompts, enabled. Saving a changed configuration publishes a new version: conversations keep
+  their version and move with *Use latest version*;
+- **Users**: add, admin role, disable.
+
+Models, MCP servers and agents declared in code or `hargent.yaml` show read-only; a new entry cannot reuse
+their names. API keys and headers are stored encrypted with `HARGENT_SECRET_KEY` (or the key generated in
+the data directory). MCP server URLs need `https`, or `http` on localhost (any host in development);
+`HARGENT_MCP_ALLOWED_HOSTS` limits the hosts (comma-separated, globs such as `*.example.com`). The same
+operations are available under `/api/admin`.
 
 ## Examples
 
