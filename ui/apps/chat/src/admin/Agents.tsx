@@ -34,6 +34,7 @@ const EMPTY: AgentInput = {
   builtin_tools: { todos: true, files: true },
   context: { large_result_tokens: null },
   limits: { max_steps: null, timeout_s: null },
+  human_in_the_loop: { ask_user: false },
 };
 
 export function AgentList() {
@@ -84,6 +85,7 @@ function toInput(a: AdminAgent): AgentInput {
     builtin_tools: spec.builtin_tools,
     context: spec.context ?? EMPTY.context,
     limits: spec.limits ?? EMPTY.limits,
+    human_in_the_loop: spec.human_in_the_loop ?? EMPTY.human_in_the_loop,
   };
 }
 
@@ -203,6 +205,13 @@ export function AgentForm({ name }: { name?: string }) {
           ))}
           {current && current.code_tools.length > 0 && <p className="text-xs text-zinc-500">Python tools from code: {current.code_tools.join(", ")}</p>}
           <div className="space-y-2 border-t border-zinc-100 pt-3">
+            <Toggle
+              label="Questions to the user"
+              hint="ask_user: the agent asks when it needs information or a decision, and waits for the answer."
+              checked={form.human_in_the_loop.ask_user}
+              disabled={readOnly}
+              onChange={(on) => update({ human_in_the_loop: { ask_user: on } })}
+            />
             <Toggle label="Todo list" hint="write_todos" checked={todosOn} disabled={readOnly} onChange={(on) => update({ builtin_tools: { ...form.builtin_tools, todos: on } })} />
             <Toggle
               label="File tools"

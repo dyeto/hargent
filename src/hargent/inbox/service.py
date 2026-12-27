@@ -4,8 +4,8 @@ Interrupt shapes handled:
 - batch approval (`HumanInTheLoopMiddleware`, deepagents `interrupt_on`): `{action_requests, review_configs}`,
   one item per action, resumed with `{"decisions": [...]}` in action order;
 - per-call approval: `{type: "tool_approval", tool_call_id, name, args, ...}`, resumed with one decision;
-- anything else (e.g. a question from `interrupt(...)` in a graph): one `question` item, resumed with the
-  `value` of the answer.
+- `{kind: "question", question, options}` (the `ask_user` tool) and anything else (e.g. a question from
+  `interrupt(...)` in a graph): one `question` item, resumed with the `value` of the answer.
 """
 
 from __future__ import annotations
@@ -95,12 +95,14 @@ class InboxService:
                     "payload": {**_approval_payload(intr.id, 0, action, allowed, call), "mode": "per_call"},
                 }
             ]
+        asked = isinstance(value, dict) and value.get("kind") == "question"
         payload = {
             "interrupt_id": intr.id,
             "action_index": 0,
             "kind": "question",
             "reason": "question",
-            "message": value if isinstance(value, str) else None,
+            "message": value.get("question") if asked else value if isinstance(value, str) else None,
+            "options": list(value.get("options") or []) if asked else [],
             "value": value,
             "allowed_decisions": ["respond"],
             "expires_at": None,

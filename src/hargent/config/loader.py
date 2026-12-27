@@ -66,6 +66,7 @@ class AgentEntry(AgentSpec):
             builtin_tools=self.builtin_tools,
             context=self.context,
             limits=self.limits,
+            human_in_the_loop=self.human_in_the_loop,
         )
 
 

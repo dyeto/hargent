@@ -45,6 +45,7 @@ export type AgentSpec = {
   builtin_tools: BuiltinTools;
   context: ContextSpec;
   limits: LimitsSpec;
+  human_in_the_loop: { ask_user: boolean };
 };
 
 export type AdminAgent = {
@@ -74,6 +75,7 @@ export type AgentInput = {
   builtin_tools: BuiltinTools;
   context: ContextSpec;
   limits: LimitsSpec;
+  human_in_the_loop: { ask_user: boolean };
 };
 
 export type AdminUser = { id: string; email: string; name: string; admin: boolean; disabled: boolean };

@@ -424,6 +424,7 @@ class AdminService:
             builtin_tools=data.builtin_tools,
             context=data.context,
             limits=data.limits,
+            human_in_the_loop=data.human_in_the_loop,
         )
         return spec.model_dump(mode="json", by_alias=True)
 

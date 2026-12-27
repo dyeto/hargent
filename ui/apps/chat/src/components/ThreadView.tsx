@@ -125,7 +125,17 @@ export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, 
                 <ThreadPrimitive.Viewport className="relative flex-1 overflow-y-auto">
                   <div className="mx-auto w-full max-w-3xl px-4 py-6">
                     <ThreadPrimitive.Messages components={{ UserMessage, AssistantMessage }} />
-                    {question && <Question text={question.message ?? JSON.stringify(question.value, null, 2)} />}
+                    {question && (
+                      <Question
+                        text={question.message ?? JSON.stringify(question.value, null, 2)}
+                        options={question.options ?? []}
+                        onPick={(value) =>
+                          thread
+                            .answer(question.item_id, { type: "respond", value })
+                            .catch((err) => setSendError(err instanceof HargentApiError ? err.message : String(err)))
+                        }
+                      />
+                    )}
                     {waiting && <Working />}
                     {thread.state.error && !thread.state.running && (
                       <div className="my-3 flex items-center justify-between gap-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
@@ -251,13 +261,26 @@ function Working() {
   );
 }
 
-function Question({ text }: { text: string }) {
+function Question({ text, options, onPick }: { text: string; options: string[]; onPick: (value: string) => void }) {
   return (
     <div className="my-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950">
       <p className="mb-1 flex items-center gap-1.5 text-xs font-medium text-amber-800">
         <MessageCircleQuestion className="size-3.5" /> Question
       </p>
       <p className="whitespace-pre-wrap">{text}</p>
+      {options.length > 0 && (
+        <div className="mt-2 flex flex-wrap gap-2">
+          {options.map((option) => (
+            <button
+              key={option}
+              className="rounded-full border border-amber-300 bg-white px-3 py-1 text-sm hover:bg-amber-100"
+              onClick={() => onPick(option)}
+            >
+              {option}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

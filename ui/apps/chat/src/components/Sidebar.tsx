@@ -86,7 +86,7 @@ export function Sidebar(props: Props) {
             className="mt-1 flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-sm text-amber-900 hover:bg-amber-50"
             onClick={props.onOpenPending}
           >
-            <span>Waiting for your approval</span>
+            <span>Waiting for you</span>
             <span className="rounded-full bg-amber-500 px-1.5 text-xs font-medium text-white">{props.pending}</span>
           </button>
         )}

@@ -10,6 +10,9 @@ from langchain_core.tools import BaseTool
 from hargent.domain.agent import AgentSpec, CodeTools
 from hargent.domain.tools import ToolInfo
 from hargent.mcp.provider import McpToolProvider
+from hargent.runtime.ask_user import NAME as ASK_USER
+from hargent.runtime.ask_user import TITLE as ASK_USER_TITLE
+from hargent.runtime.ask_user import ask_user_tool
 
 
 class DefaultToolProvider:
@@ -19,7 +22,10 @@ class DefaultToolProvider:
     async def tools_for(self, spec: AgentSpec, code: Sequence[CodeTools] = ()) -> list[BaseTool]:
         """Tools Hargent binds into the graph; built-in tools come from the agent framework."""
         tools = await self.mcp.tools(spec.tools.mcp)
-        return [*tools, *(t for source in code for t in source.tools)]
+        tools = [*tools, *(t for source in code for t in source.tools)]
+        if spec.human_in_the_loop.ask_user:
+            tools.append(ask_user_tool())
+        return tools
 
     async def catalog_for(self, spec: AgentSpec, code: Sequence[CodeTools] = ()) -> list[ToolInfo]:
         infos = await self.mcp.infos(spec.tools.mcp)
@@ -37,6 +43,8 @@ class DefaultToolProvider:
                 )
         builtin = spec.builtin_tools.enabled() if spec.builtin_tools else []
         infos.extend(ToolInfo(name=n, source="builtin") for n in builtin)
+        if spec.human_in_the_loop.ask_user:
+            infos.append(ToolInfo(name=ASK_USER, title=ASK_USER_TITLE, source="builtin", approval=False))
         names = [i.name for i in infos]
         duplicates = sorted({n for n in names if names.count(n) > 1})
         if duplicates:

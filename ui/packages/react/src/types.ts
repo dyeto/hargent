@@ -53,6 +53,8 @@ export type InboxItem = {
   tool_call_id?: string | null;
   action?: { name: string; args: Record<string, unknown> };
   allowed_decisions: Decision[];
+  /** Answers to pick from (questions asked with `ask_user`). */
+  options?: string[];
   value?: unknown;
   metadata: Record<string, unknown>;
 };
