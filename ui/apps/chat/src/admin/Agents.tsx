@@ -33,6 +33,7 @@ const EMPTY: AgentInput = {
   tools: { mcp: [] },
   builtin_tools: { todos: true, files: true },
   context: { large_result_tokens: null },
+  limits: { max_steps: null, timeout_s: null },
 };
 
 export function AgentList() {
@@ -82,6 +83,7 @@ function toInput(a: AdminAgent): AgentInput {
     tools: { mcp: spec.tools.mcp },
     builtin_tools: spec.builtin_tools,
     context: spec.context ?? EMPTY.context,
+    limits: spec.limits ?? EMPTY.limits,
   };
 }
 
@@ -224,6 +226,34 @@ export function AgentForm({ name }: { name?: string }) {
               onChange={(e) => update({ context: { large_result_tokens: e.target.value === "" ? null : Number(e.target.value) } })}
             />
           </Field>
+        </Section>
+
+        <Section title="Limits">
+          <p className="text-xs text-zinc-500">A run that reaches a limit stops with a message in the chat. Empty: the server default.</p>
+          <div className="flex gap-3">
+            <Field label="Steps per run">
+              <input
+                className={input}
+                type="number"
+                min={1}
+                placeholder="Server default"
+                value={form.limits.max_steps ?? ""}
+                disabled={readOnly}
+                onChange={(e) => update({ limits: { ...form.limits, max_steps: e.target.value === "" ? null : Number(e.target.value) } })}
+              />
+            </Field>
+            <Field label="Time per run (seconds)">
+              <input
+                className={input}
+                type="number"
+                min={1}
+                placeholder="Server default"
+                value={form.limits.timeout_s ?? ""}
+                disabled={readOnly}
+                onChange={(e) => update({ limits: { ...form.limits, timeout_s: e.target.value === "" ? null : Number(e.target.value) } })}
+              />
+            </Field>
+          </div>
         </Section>
 
         <ErrorText error={error} />

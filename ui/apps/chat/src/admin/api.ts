@@ -35,6 +35,7 @@ export type McpToolInfo = { name: string; title: string; description: string; ta
 export type McpRef = { server: string; include: string[]; exclude: string[]; approval: string[] | null };
 export type BuiltinTools = { todos: boolean | string[]; files: boolean | string[] };
 export type ContextSpec = { large_result_tokens: number | null };
+export type LimitsSpec = { max_steps: number | null; timeout_s: number | null };
 export type AgentSpec = {
   model: string | null;
   allowed_models: string[];
@@ -42,6 +43,7 @@ export type AgentSpec = {
   tools: { mcp: McpRef[] };
   builtin_tools: BuiltinTools;
   context: ContextSpec;
+  limits: LimitsSpec;
 };
 
 export type AdminAgent = {
@@ -70,6 +72,7 @@ export type AgentInput = {
   tools: { mcp: McpRef[] };
   builtin_tools: BuiltinTools;
   context: ContextSpec;
+  limits: LimitsSpec;
 };
 
 export type AdminUser = { id: string; email: string; name: string; admin: boolean; disabled: boolean };

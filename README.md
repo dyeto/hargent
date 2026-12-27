@@ -128,6 +128,7 @@ Agent(
     description="Digs into a topic.",                     # shown under the title
     starters=["Summarize the latest tickets"],            # suggested first messages
     context=ContextSpec(large_result_tokens=10_000),     # see below
+    limits=LimitsSpec(max_steps=100, timeout_s=600),      # caps on one run
     ...
 )
 ```
@@ -138,6 +139,10 @@ A tool result longer than `large_result_tokens` is stored as a file: the model g
 path, and reads the rest with `read_file`; the chat still shows the full result. The default comes from
 `HARGENT_LARGE_RESULT_TOKENS` (20,000); `0` turns it off. LangGraph graphs built with `create_agent` get
 the same through `deps.middleware`.
+
+`limits` caps one run: `max_steps` (model and tool steps) and `timeout_s`; a run that reaches one stops
+with a message in the chat. The defaults come from `HARGENT_MAX_STEPS` (200) and `HARGENT_RUN_TIMEOUT_S`
+(1800).
 
 ### Your own LangGraph graph
 

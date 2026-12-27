@@ -83,6 +83,15 @@ class ContextSpec(BaseModel):
     large_result_tokens: int | None = Field(default=None, ge=0)
 
 
+class LimitsSpec(BaseModel):
+    """Caps on one run; None → the server default (HARGENT_MAX_STEPS, HARGENT_RUN_TIMEOUT_S)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_steps: int | None = Field(default=None, ge=1)  # graph steps (model calls, tool calls)
+    timeout_s: float | None = Field(default=None, gt=0)  # wall-clock time of one run
+
+
 class AgentSpec(BaseModel):
     model: str | None = None  # default model; None → HARGENT_DEFAULT_MODEL
     allowed_models: list[str] = Field(default_factory=list)  # users may pick these per thread
@@ -90,6 +99,7 @@ class AgentSpec(BaseModel):
     tools: ToolsSpec = Field(default_factory=ToolsSpec)
     builtin_tools: BuiltinTools | None = Field(default_factory=BuiltinTools)  # None: no built-in tools
     context: ContextSpec = Field(default_factory=ContextSpec)
+    limits: LimitsSpec = Field(default_factory=LimitsSpec)
 
 
 @dataclass(frozen=True)
@@ -121,6 +131,7 @@ class _AgentBase(BaseModel):
     starters: list[str] = Field(default_factory=list)  # suggested first messages in the chat UI
     tools: list[McpTools | CodeTools] = Field(default_factory=list)
     context: ContextSpec = Field(default_factory=ContextSpec)
+    limits: LimitsSpec = Field(default_factory=LimitsSpec)
 
     @field_validator("tools", mode="before")
     @classmethod
@@ -177,6 +188,7 @@ class Agent(_AgentBase):
             tools=ToolsSpec(mcp=self.mcp_refs),
             builtin_tools=self.builtin_tools,
             context=self.context,
+            limits=self.limits,
         )
 
     def current(self) -> AgentVersion:
@@ -207,6 +219,7 @@ class LangGraphAgent(_AgentBase):
             tools=ToolsSpec(mcp=self.mcp_refs),
             builtin_tools=None,
             context=self.context,
+            limits=self.limits,
         )
 
     def current(self) -> AgentVersion:

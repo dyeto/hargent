@@ -7,6 +7,7 @@ import logging
 from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 
 from hargent.domain.agent import AnyAgent
@@ -29,7 +30,6 @@ log = logging.getLogger(__name__)
 
 DEFAULT_TITLE = "New conversation"
 TITLE_LENGTH = 60
-RECURSION_LIMIT = 200
 TITLE_INPUT_CHARS = 1000
 TITLE_TIMEOUT_S = 30
 TITLE_PROMPT = (
@@ -278,12 +278,21 @@ class RunRunner:
     """Executes one run: graph stream → events; interrupts → inbox; final status."""
 
     def __init__(
-        self, repos: Repositories, events: EventLog, inbox: InboxService, agents: AgentRegistry
+        self,
+        repos: Repositories,
+        events: EventLog,
+        inbox: InboxService,
+        agents: AgentRegistry,
+        *,
+        max_steps: int = 200,
+        timeout_s: float = 1800,
     ) -> None:
         self.repos = repos
         self.events = events
         self.inbox = inbox
         self.agents = agents
+        self.max_steps = max_steps
+        self.timeout_s = timeout_s
 
     async def __call__(self, job: RunJob) -> None:
         if not await self.repos.runs.transition(job.run_id, ["pending"], "running", started_at=utcnow()):
@@ -293,26 +302,39 @@ class RunRunner:
         assert run is not None and thread is not None
         translator = LangGraphTranslator(self.events, thread.id, run.id)
         await translator.emit("run.started", {"run_id": run.id, "model": run.model})
+        max_steps, timeout_s = await self._limits(thread, run)
+        deadline = asyncio.timeout(timeout_s)
         try:
-            await self._execute(run, thread, translator)
+            async with deadline:
+                await self._execute(run, thread, translator, max_steps)
         except asyncio.CancelledError:
             await translator.flush()
             await self._finish(run, thread, "cancelled", "run.cancelled", {"reason": "cancelled"}, translator)
             raise
         except Exception as exc:
-            log.exception("Run %s failed", run.id)
             await translator.flush()
+            if isinstance(exc, GraphRecursionError):
+                code, error = "step_limit", f"The agent stopped after {max_steps} steps, its step limit."
+            elif isinstance(exc, TimeoutError) and deadline.expired():
+                code, error = "time_limit", f"The agent stopped after {_duration(timeout_s)}, its time limit."
+            else:
+                log.exception("Run %s failed", run.id)
+                code, error = "run_failed", str(exc)[:2000]
             await self._finish(
-                run,
-                thread,
-                "failed",
-                "run.failed",
-                {"error": str(exc)[:2000]},
-                translator,
-                error=str(exc)[:2000],
+                run, thread, "failed", "run.failed", {"error": error, "code": code}, translator, error=error
             )
 
-    async def _execute(self, run: Run, thread: Thread, translator: LangGraphTranslator) -> None:
+    async def _limits(self, thread: Thread, run: Run) -> tuple[int, float]:
+        """The run's step and time limits: the agent version's, else the server's."""
+        try:
+            limits = (await self.agents.version(thread.agent_id, run.agent_version)).spec.limits
+        except Exception:  # the graph lookup in _execute reports a missing agent
+            return self.max_steps, self.timeout_s
+        return limits.max_steps or self.max_steps, limits.timeout_s or self.timeout_s
+
+    async def _execute(
+        self, run: Run, thread: Thread, translator: LangGraphTranslator, max_steps: int
+    ) -> None:
         graph = await self.agents.graph(thread.agent_id, run.agent_version)
         owner = await self.repos.users.get(thread.owner_id)
         assert owner is not None
@@ -328,7 +350,7 @@ class RunRunner:
         )
         config = {
             "configurable": {"thread_id": thread.id},
-            "recursion_limit": RECURSION_LIMIT,
+            "recursion_limit": max_steps,
             "metadata": {"run_id": run.id, "user_id": owner.id},
         }
         run_input = run.input or {}
@@ -392,6 +414,13 @@ class RunRunner:
                 title = _title_from(message["content"])
                 await self.repos.threads.update(thread.id, title=title)
                 await self.events.append(thread.id, "thread.updated", {"title": title}, run_id=run.id)
+
+
+def _duration(seconds: float) -> str:
+    if seconds >= 60 and seconds % 60 == 0:
+        minutes = int(seconds // 60)
+        return f"{minutes} minute{'s' if minutes > 1 else ''}"
+    return f"{seconds:g} seconds"
 
 
 def _title_from(text: str) -> str:

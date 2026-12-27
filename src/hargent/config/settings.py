@@ -27,6 +27,9 @@ class Settings(BaseSettings):
     mcp_allowed_hosts: str = ""
     # Tool results over this many tokens are stored as files (agents may set their own limit; 0: never).
     large_result_tokens: int = 20000
+    # Caps on one run, for agents whose `limits` set none.
+    max_steps: int = 200
+    run_timeout_s: float = 1800
 
     @cached_property
     def resolved_database_url(self) -> str:

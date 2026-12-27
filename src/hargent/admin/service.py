@@ -421,6 +421,7 @@ class AdminService:
             tools=ToolsSpec(mcp=data.tools.mcp),
             builtin_tools=data.builtin_tools,
             context=data.context,
+            limits=data.limits,
         )
         return spec.model_dump(mode="json", by_alias=True)
 

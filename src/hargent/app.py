@@ -142,7 +142,9 @@ class Hargent:
         registry = AgentRegistry(agents, deps)
         inbox = InboxService(repos, events)
         runs = RunService(repos, events, inbox, registry, policy_provider, s.default_model, model_provider)
-        executor = LocalExecutor(RunRunner(repos, events, inbox, registry))
+        executor = LocalExecutor(
+            RunRunner(repos, events, inbox, registry, max_steps=s.max_steps, timeout_s=s.run_timeout_s)
+        )
         runs.executor = executor
         sessions = SessionManager(repos, s.resolved_secret_key, secure=s.secure_cookies)
         auth = AuthService(repos, sessions, login if login is not None else [LocalLogin(repos)])

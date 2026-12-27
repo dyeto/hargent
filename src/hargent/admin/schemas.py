@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from hargent.domain.agent import BuiltinTools, ContextSpec, McpToolsRef
+from hargent.domain.agent import BuiltinTools, ContextSpec, LimitsSpec, McpToolsRef
 from hargent.domain.model_provider import ModelEntry, ProviderType
 
 NAME = r"^[a-z0-9][a-z0-9_-]*$"
@@ -54,6 +54,7 @@ class AgentInput(_Input):
     tools: AgentTools = Field(default_factory=AgentTools)
     builtin_tools: BuiltinTools = Field(default_factory=BuiltinTools)
     context: ContextSpec = Field(default_factory=ContextSpec)
+    limits: LimitsSpec = Field(default_factory=LimitsSpec)
 
 
 class UserCreate(_Input):
