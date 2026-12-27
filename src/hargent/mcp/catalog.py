@@ -6,6 +6,7 @@ import asyncio
 
 from hargent.domain.mcp import ConnectionScope, McpServer, McpToolSchema
 from hargent.interfaces.mcp_connection_pool import McpConnectionPool
+from hargent.mcp.errors import McpAuthRequired
 
 MAX_TOOLS = 500
 MAX_PAGES = 20
@@ -17,6 +18,10 @@ class McpToolCatalog:
         self._cache: dict[tuple[str, int], list[McpToolSchema]] = {}
         self._locks: dict[tuple[str, int], asyncio.Lock] = {}
 
+    def has(self, server: McpServer) -> bool:
+        """Whether the server's tools are known (listed once for its current version)."""
+        return (server.id, server.version) in self._cache
+
     async def tools(self, server: McpServer) -> list[McpToolSchema]:
         key = (server.id, server.version)
         async with self._locks.setdefault(key, asyncio.Lock()):
@@ -25,7 +30,7 @@ class McpToolCatalog:
             return self._cache[key]
 
     async def discover(self, server: McpServer) -> list[McpToolSchema]:
-        session = await self.pool.session(server, ConnectionScope(kind="app"))
+        session = await self.pool.session(server, await self._scope(server))
         schemas: list[McpToolSchema] = []
         cursor: str | None = None
         for _ in range(MAX_PAGES):
@@ -46,6 +51,17 @@ class McpToolCatalog:
             if not cursor or len(schemas) >= MAX_TOOLS:
                 break
         return schemas[:MAX_TOOLS]
+
+    async def _scope(self, server: McpServer) -> ConnectionScope:
+        """A per-user server lists its tools with a connected user's credentials (tool lists are the same
+        for everyone); until someone connects, it has none."""
+        if server.scope_kind == "app":
+            return ConnectionScope(kind="app")
+        connections = self.pool.connections
+        users = await connections.users(server) if connections is not None else []
+        if not users:
+            raise McpAuthRequired(server.name)
+        return ConnectionScope(kind="user", user_id=users[0])
 
     def invalidate(self, server_id: str) -> None:
         for key in [k for k in self._cache if k[0] == server_id]:

@@ -161,10 +161,33 @@ class StoredMcpServer(DomainModel):
     transport: str
     url: str
     headers: str | None = None  # sealed JSON object
+    auth_type: str = "none"
+    oauth: str | None = None  # sealed JSON object
+    api_key: dict[str, Any] | None = None
     approval: list[str] | None = None
     timeout_s: float
     version: int
     updated_at: datetime
+
+
+class StoredCredential(DomainModel):
+    """A user's connection to a per-user MCP server; `secret` is sealed."""
+
+    user_id: str
+    server: str
+    kind: str
+    secret: str
+    expires_at: datetime | None = None
+    last_used_at: datetime | None = None
+    created_at: datetime
+
+
+class StoredOAuthFlow(DomainModel):
+    state: str
+    user_id: str
+    server: str
+    secret: str  # sealed
+    expires_at: datetime
 
 
 class StoredModelProvider(DomainModel):

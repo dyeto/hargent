@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from fnmatch import fnmatchcase
 
 from langchain_core.tools import BaseTool
@@ -11,7 +12,10 @@ from hargent.domain.mcp import McpServer, McpToolSchema
 from hargent.domain.tools import ToolInfo
 from hargent.interfaces.mcp_connection_pool import McpConnectionPool
 from hargent.mcp.catalog import McpToolCatalog
+from hargent.mcp.errors import McpAuthRequired
 from hargent.mcp.tools import McpTool, model_tool_name
+
+log = logging.getLogger(__name__)
 
 
 def matches(selector: str, name: str, tags: list[str]) -> bool:
@@ -64,7 +68,13 @@ class McpToolProvider:
     async def schemas(self, refs: list[McpToolsRef]) -> list[tuple[McpToolsRef, McpToolSchema]]:
         out: list[tuple[McpToolsRef, McpToolSchema]] = []
         for ref in refs:
-            for schema in selected(ref, await self.catalog.tools(self.server(ref.server))):
+            try:
+                tools = await self.catalog.tools(self.server(ref.server))
+            except McpAuthRequired:
+                # A per-user server nobody has connected to yet: its tools appear once someone does.
+                log.info("MCP server %s has no tools until a user connects to it", ref.server)
+                continue
+            for schema in selected(ref, tools):
                 out.append((ref, schema))
         return out
 

@@ -15,7 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from hargent.domain import models as d
-from hargent.domain.ids import DEFAULT_TENANT, utcnow
+from hargent.domain.ids import DEFAULT_TENANT, as_utc, utcnow
 from hargent.domain.policy import QueryFilter
 from hargent.interfaces.repositories import ActiveRunExists
 from hargent.storage import tables as t
@@ -593,6 +593,115 @@ class SqlModelProviderRepo(_NamedRepo):
     domain = d.StoredModelProvider
 
 
+class SqlCredentialRepo(_Repo):
+    def _where(self, user_id: str, server: str) -> Any:
+        c = t.McpCredential
+        return (c.tenant_id == self.tenant_id, c.user_id == user_id, c.server == server)
+
+    async def get(self, user_id: str, server: str) -> d.StoredCredential | None:
+        async with self.uow.session() as s:
+            row = await s.scalar(select(t.McpCredential).where(*self._where(user_id, server)))
+            return d.StoredCredential.model_validate(row) if row else None
+
+    async def put(
+        self, user_id: str, server: str, *, kind: str, secret: str, expires_at: datetime | None
+    ) -> None:
+        async with self.uow.session() as s:
+            row = await s.scalar(select(t.McpCredential).where(*self._where(user_id, server)))
+            if row is None:
+                row = t.McpCredential(tenant_id=self.tenant_id, user_id=user_id, server=server)
+                s.add(row)
+            row.kind, row.secret, row.expires_at = kind, secret, expires_at
+            await s.flush()
+
+    async def touch(self, user_id: str, server: str) -> None:
+        async with self.uow.session() as s:
+            await s.execute(
+                update(t.McpCredential).where(*self._where(user_id, server)).values(last_used_at=utcnow())
+            )
+
+    async def delete(self, user_id: str, server: str) -> None:
+        async with self.uow.session() as s:
+            await s.execute(delete(t.McpCredential).where(*self._where(user_id, server)))
+
+    async def delete_server(self, server: str) -> None:
+        c = t.McpCredential
+        async with self.uow.session() as s:
+            await s.execute(delete(c).where(c.tenant_id == self.tenant_id, c.server == server))
+
+    async def for_user(self, user_id: str) -> list[d.StoredCredential]:
+        c = t.McpCredential
+        async with self.uow.session() as s:
+            rows = await s.scalars(
+                select(c).where(c.tenant_id == self.tenant_id, c.user_id == user_id).order_by(c.server)
+            )
+            return [d.StoredCredential.model_validate(r) for r in rows]
+
+    async def users_of(self, server: str) -> list[str]:
+        c = t.McpCredential
+        async with self.uow.session() as s:
+            rows = await s.scalars(
+                select(c.user_id)
+                .where(c.tenant_id == self.tenant_id, c.server == server)
+                .order_by(c.last_used_at.desc().nulls_last(), c.created_at.desc())
+            )
+            return list(rows)
+
+
+class SqlOAuthFlowRepo(_Repo):
+    async def create(
+        self, *, state: str, user_id: str, server: str, secret: str, expires_at: datetime
+    ) -> None:
+        async with self.uow.session() as s:
+            s.add(
+                t.OAuthFlow(
+                    tenant_id=self.tenant_id,
+                    state=state,
+                    user_id=user_id,
+                    server=server,
+                    secret=secret,
+                    expires_at=expires_at,
+                )
+            )
+            await s.flush()
+
+    async def claim(self, state: str, now: datetime) -> d.StoredOAuthFlow | None:
+        f = t.OAuthFlow
+        async with self.uow.session() as s:
+            row = await s.scalar(select(f).where(f.tenant_id == self.tenant_id, f.state == state))
+            if row is None:
+                return None
+            flow = d.StoredOAuthFlow.model_validate(row)
+            # Deleting the row claims it: a second callback with the same state finds nothing.
+            deleted = await s.execute(delete(f).where(f.id == row.id))
+            await s.execute(delete(f).where(f.tenant_id == self.tenant_id, f.expires_at < now))
+            if deleted.rowcount != 1 or as_utc(flow.expires_at) < now:
+                return None
+            return flow
+
+
+class SqlOAuthClientRepo(_Repo):
+    async def get(self, server: str) -> str | None:
+        c = t.McpOAuthClient
+        async with self.uow.session() as s:
+            return await s.scalar(select(c.secret).where(c.tenant_id == self.tenant_id, c.server == server))
+
+    async def put(self, server: str, secret: str) -> None:
+        c = t.McpOAuthClient
+        async with self.uow.session() as s:
+            row = await s.scalar(select(c).where(c.tenant_id == self.tenant_id, c.server == server))
+            if row is None:
+                s.add(c(tenant_id=self.tenant_id, server=server, secret=secret))
+            else:
+                row.secret = secret
+            await s.flush()
+
+    async def delete(self, server: str) -> None:
+        c = t.McpOAuthClient
+        async with self.uow.session() as s:
+            await s.execute(delete(c).where(c.tenant_id == self.tenant_id, c.server == server))
+
+
 class SqlRepositories:
     """`Repositories` backed by SQLAlchemy async: SQLite (development) or PostgreSQL."""
 
@@ -610,6 +719,9 @@ class SqlRepositories:
         self.mcp_servers = SqlMcpServerRepo(self._uow, tenant_id)
         self.model_providers = SqlModelProviderRepo(self._uow, tenant_id)
         self.usage = SqlUsageRepo(self._uow, tenant_id)
+        self.credentials = SqlCredentialRepo(self._uow, tenant_id)
+        self.oauth_flows = SqlOAuthFlowRepo(self._uow, tenant_id)
+        self.oauth_clients = SqlOAuthClientRepo(self._uow, tenant_id)
 
     def transaction(self):  # -> AbstractAsyncContextManager[None]
         return self._uow.transaction()

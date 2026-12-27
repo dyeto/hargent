@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class ConnectionScope(BaseModel):
@@ -14,9 +14,34 @@ class ConnectionScope(BaseModel):
     user_id: str | None = None
 
 
+class OAuthSettings(BaseModel):
+    """Sign-in with OAuth. Without `client_id`, Hargent registers itself with the server's
+    authorization server (dynamic client registration)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    client_id: str | None = None
+    client_secret: str | None = None
+    scopes: list[str] = Field(default_factory=list)
+
+
+class ApiKeySettings(BaseModel):
+    """A personal API key: sent in `header`, after `scheme` and a space when `scheme` is set.
+    `help_url`: where users get a key."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    header: str = Field(default="Authorization", min_length=1)
+    scheme: str = "Bearer"
+    help_url: str = ""
+
+
 class McpServer(BaseModel):
     """An MCP server. `http` (streamable HTTP) and `sse` connect to `url`; `stdio` starts `command`
-    as a child process of the server and talks over its standard input and output."""
+    as a child process of the server and talks over its standard input and output.
+
+    `auth_type`: `none`, one connection for everyone (with `headers`, if any); `oauth`, each user
+    signs in with their own account; `api_key`, each user enters their own key."""
 
     name: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$", max_length=64)
     transport: Literal["http", "sse", "stdio"] = "http"
@@ -28,6 +53,9 @@ class McpServer(BaseModel):
     title: str = ""
     description: str = ""
     headers: dict[str, str] = Field(default_factory=dict)
+    auth_type: Literal["none", "oauth", "api_key"] = "none"
+    oauth: OAuthSettings = Field(default_factory=OAuthSettings)
+    api_key: ApiKeySettings = Field(default_factory=ApiKeySettings)
     # Tools that ask for approval when an agent's `mcp_tools(...)` sets no `approval`: tool names,
     # globs or tags; None → the policy default (`@write`, `@destructive`).
     approval: list[str] | None = None
@@ -42,6 +70,8 @@ class McpServer(BaseModel):
                 raise ValueError(f"MCP server '{self.name}': transport stdio needs `command`")
         elif not self.url:
             raise ValueError(f"MCP server '{self.name}': transport {self.transport} needs `url`")
+        if self.transport == "stdio" and self.auth_type != "none":
+            raise ValueError(f"MCP server '{self.name}': per-user sign-in needs transport http or sse")
         return self
 
     @property
@@ -50,7 +80,8 @@ class McpServer(BaseModel):
 
     @property
     def scope_kind(self) -> Literal["app", "user"]:
-        return "app"
+        """`user` when each user connects with their own account or key."""
+        return "app" if self.auth_type == "none" else "user"
 
 
 class McpToolSchema(BaseModel):

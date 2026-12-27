@@ -97,7 +97,7 @@ The chat app (admin console included) is built into static assets served by the 
 │  Scheduler           │  Hargent middleware      │  Translators (Hargent, AG-UI, LG)   │
 ├──────────────────────┴──────────────────────────┴─────────────────────────────────────┤
 │ Interfaces: LoginMethod · PolicyProvider · Repositories · CheckpointStore ·          │
-│ ToolProvider · McpConnectionPool · TokenStore · SkillProvider · SandboxProvider ·     │
+│ ToolProvider · McpConnectionPool · SkillProvider · SandboxProvider ·                  │
 │ ModelProvider · SecretBox · AuditSink · Executor · EventBus                           │
 ├───────────────────────────────────────────────────────────────────────────────────────┤
 │ Defaults: Postgres/SQLite · Redis/in-process · Docker sandbox · OIDC/JWT/API keys ·   │
@@ -193,8 +193,9 @@ Agent(
 
 | Entity | Fields |
 |---|---|
-| **McpServer** | `name` (unique per tenant), `title`, `description`, `icon`, `transport` (`http` \| `sse` \| `stdio`), `url`, `command`/`args`/`env`/`cwd` (stdio, admin + YAML only), `headers` (secret), `auth_type` (`none` \| `header` \| `oauth` \| `obo`), `api_key` (`{source: admin\|user, scheme, header, help_url}`), `oauth` (`client_id`, `client_secret` secret, `scopes`, `audience`, optional endpoints), `oauth_registration` (secret; the client registration Hargent made with the server, shared by all users), `tool_filter` (`include`, `exclude`; glob or regex), `approval_rules`, `timeouts` (`connect`, `call`, `sse_read`), `scope` (derived: `app` \| `user`), `source` (`yaml` \| `ui` \| `plugin`), `enabled`, `version`, `owner_id` |
+| **McpServer** | `name` (unique per tenant), `title`, `description`, `icon`, `transport` (`http` \| `sse` \| `stdio`), `url`, `command`/`args`/`env`/`cwd` (stdio, admin + YAML only), `headers` (secret), `auth_type` (`none`: one shared connection, with `headers` \| `oauth` \| `api_key`: each user's own key \| `obo`), `api_key` (`{header, scheme, help_url}`), `oauth` (`client_id`, `client_secret` secret, `scopes`, `audience`, optional endpoints), `tool_filter` (`include`, `exclude`; glob or regex), `approval_rules`, `timeouts` (`connect`, `call`, `sse_read`), `scope` (derived: `app` \| `user`), `source` (`yaml` \| `ui` \| `plugin`), `enabled`, `version`, `owner_id` |
 | **McpCredential** | `user_id`, `server_id`, `kind` (`oauth` \| `api_key`), `secret` (encrypted: the OAuth access and refresh tokens, or the key), `expires_at`, `last_used_at`; unique `(user, server)`, so a refresh rewrites one row |
+| **McpOAuthClient** | `server`, `secret` (the client registration Hargent made with the server's authorization server, shared by all users); unique per server |
 | **OAuthFlow** | `state`, `user_id`, `server_id`, `code_verifier` (secret), `return_to`, `inbox_item_id`, `expires_at` (TTL 15 min) |
 | **Skill** | `name`, `title`, `description`, `body` (SKILL.md), `frontmatter`, `allowed_tools`, `category`, `source` (`inline` \| `upload` \| `git`), `source_ref` (`repo`, `ref`, `path`, `sha`), `always_apply`, `model_invocable`, `user_invocable`, `version`, `owner_id` |
 | **SkillFile** | `skill_id`, `path`, `content` or `blob_key`, `mime_type`, `is_binary`, `is_executable` |
@@ -337,10 +338,8 @@ class McpConnectionPool(Protocol):
     async def invalidate(self, server_id: str, user_id: str | None = None) -> None: ...
     async def close(self) -> None: ...
 
-class TokenStore(Protocol):                          # backs the MCP SDK TokenStorage
-    async def get(self, user_id: str, server_id: str) -> OAuthTokens | None: ...
-    async def set(self, user_id: str, server_id: str, tokens: OAuthTokens) -> None: ...
-    async def refresh_lock(self, user_id: str, server_id: str) -> AsyncContextManager[None]: ...
+# A user-scope session signs its requests with the user's own token or key, read fresh from
+# `Connections` (hargent.mcp.connections), which keeps them sealed through `Repositories.credentials`.
 
 class SkillProvider(Protocol):
     async def catalog(self, ctx: RunContext, spec: AgentSpec) -> list[SkillMeta]: ...
@@ -562,7 +561,8 @@ All sources fill one server registry keyed by `name`. The name is required (tool
 
 ### 11.2 Connection scope and pool
 
-- `scope = user` when `auth_type in {oauth, obo}` or `api_key.source == user`; otherwise `app`. Only admins add servers.
+- `scope = user` when `auth_type` is `oauth`, `api_key` or `obo`; otherwise `app`. Only admins add servers.
+- A user-scope server lists its tools with a connected user's credentials (the list is the same for everyone); until someone connects, it has no tools.
 - Pool key: `(server_id, server.version)` for app scope, `(server_id, server.version, user_id)` for user scope.
 - Persistent `ClientSession`s with idle timeout (default 15 min), serialized lifecycle per key, max concurrent connects, circuit breaker with exponential backoff (30 s → 5 min).
 - `tools/list` capped (pages, count, bytes, time) and cached per key; invalidated on version change or `notifications/tools/list_changed`.
@@ -583,11 +583,11 @@ Tools bound into a cached graph must not hold a session. Hargent therefore creat
 
 ### 11.4 OAuth
 
-- MCP SDK `OAuthClientProvider` with Hargent `TokenStore` (DB, encrypted).
-- Discovery → dynamic client registration (made once per server, kept in `oauth_registration`) or pre-configured client → PKCE → `OAuthFlow` row → `GET /auth/mcp/callback` (claims the flow atomically) → tokens stored per `(user, server)`.
-- Refresh under `TokenStore.refresh_lock` (one in-flight refresh per user/server, DB or Redis lease).
-- Errors: `McpAuthRequired` (→ inbox item with authorization URL) vs `McpTemporarilyUnavailable` (→ retry/backoff); a 401 during a call triggers `McpAuthRequired`.
-- Personal API keys (`api_key.source: user`): the connect card asks for the key (with `help_url`); it is stored in `McpCredential` and sent in `api_key.header` with `scheme`; a 401 drops it and asks again.
+- `Connections` runs the flow with the MCP SDK discovery helpers; tokens and keys are sealed in `McpCredential`.
+- Discovery → dynamic client registration (made once per server, kept in `McpOAuthClient`) or pre-configured client → PKCE → `OAuthFlow` row → `GET /auth/mcp/callback` (claims the flow atomically) → tokens stored per `(user, server)`.
+- A token is refreshed shortly before it expires, under a lock per (user, server): in-process with one instance, a DB or Redis lease with several.
+- Errors: `McpAuthRequired` (→ `mcp_auth` inbox item: the chat's connect card) vs `McpTemporarilyUnavailable` (→ retry/backoff); a 401 during a call triggers `McpAuthRequired`.
+- Personal API keys (`auth_type: api_key`): the connect card asks for the key (with `help_url`); it is stored in `McpCredential` and sent in `api_key.header` with `scheme`; a 401 drops it and asks again.
 - `obo`: exchange the user's IdP token for a downstream token (token exchange), using the IdP tokens kept at login (`IdentityToken`).
 
 ### 11.5 Approval rules

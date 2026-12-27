@@ -2,12 +2,13 @@
 
 from hargent.app import Hargent
 from hargent.domain.agent import Agent, ContextSpec, HumanInTheLoop, LangGraphAgent, LimitsSpec, Subagent
-from hargent.domain.mcp import McpServer
+from hargent.domain.mcp import ApiKeySettings, McpServer, OAuthSettings
 from hargent.domain.model_provider import ModelEntry, ModelPrice, ModelProviderConfig
 from hargent.domain.usage import ChatSettings
 
 __all__ = [
     "Agent",
+    "ApiKeySettings",
     "ChatSettings",
     "ContextSpec",
     "Hargent",
@@ -19,5 +20,6 @@ __all__ = [
     "ModelEntry",
     "ModelPrice",
     "ModelProviderConfig",
+    "OAuthSettings",
 ]
 __version__ = "0.1.0.dev0"

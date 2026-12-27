@@ -4,6 +4,8 @@ Interrupt shapes handled:
 - batch approval (`HumanInTheLoopMiddleware`, deepagents `interrupt_on`): `{action_requests, review_configs}`,
   one item per action, resumed with `{"decisions": [...]}` in action order;
 - per-call approval: `{type: "tool_approval", tool_call_id, name, args, ...}`, resumed with one decision;
+- `{kind: "mcp_auth", server, title, auth_type, help_url}` (an MCP tool whose user has not connected
+  to its per-user server): one `mcp_auth` item, resumed with "connected" once they have;
 - `{kind: "question", question, options}` (the `ask_user` tool) and anything else (e.g. a question from
   `interrupt(...)` in a graph): one `question` item, resumed with the `value` of the answer.
 """
@@ -107,6 +109,30 @@ class InboxService:
                     "kind": "tool_approval",
                     "allowed_decisions": allowed,
                     "payload": {**_approval_payload(intr.id, 0, action, allowed, call), "mode": "per_call"},
+                }
+            ]
+        if isinstance(value, dict) and value.get("kind") == "mcp_auth":
+            payload = {
+                "interrupt_id": intr.id,
+                "action_index": 0,
+                "kind": "mcp_auth",
+                "reason": "mcp_auth",
+                "message": f"Connect your {value['title']} account to continue.",
+                "server": value["server"],
+                "title": value["title"],
+                "auth_type": value["auth_type"],
+                "help_url": value.get("help_url") or "",
+                "allowed_decisions": ["respond"],
+                "expires_at": None,
+                "metadata": {},
+            }
+            return [
+                {
+                    **base,
+                    "action_index": 0,
+                    "kind": "mcp_auth",
+                    "allowed_decisions": ["respond"],
+                    "payload": payload,
                 }
             ]
         asked = isinstance(value, dict) and value.get("kind") == "question"
@@ -273,7 +299,7 @@ def _resume_map(items: list[InboxItem]) -> dict[str, Any]:
     for interrupt_id, group in by_interrupt.items():
         group.sort(key=lambda i: i.action_index)
         first = group[0]
-        if first.kind == "question":
+        if first.kind in ("question", "mcp_auth"):
             resume[interrupt_id] = (first.response or {}).get("value")
         elif first.payload.get("mode") == "per_call":
             resume[interrupt_id] = first.response or {"type": "reject"}
