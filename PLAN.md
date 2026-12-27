@@ -84,6 +84,8 @@ Built so far: local login + setup (CSRF, setup token), threads and runs (one act
 ## 7. Identity and access (13.1, 13.3, 5.4)
 - Login methods: OIDC, LDAP, SAML; `ServiceTokenVerifier` for external service tokens; dev-only `none` mode
 - Roles, groups, ACL entries, thread sharing; `PolicyProvider.filter` on every list endpoint
+- Local accounts: the admin's new-user form generates a random password (copy button, shown once, can be typed
+  instead); users change their own password, and a password set by an admin must be changed at first sign-in
 - Done when: a user signs in with OIDC, sees only their own and shared threads, and an API client uses a service token
 
 ## 8. Skills and plugins (12)
