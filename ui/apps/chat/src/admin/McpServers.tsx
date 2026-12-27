@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { HargentApiError } from "@hargent/react";
 import { go } from "../lib/router";
 import { admin, type McpServer, type McpToolInfo } from "./api";
 import {
@@ -54,6 +55,10 @@ export function McpServerForm({ name }: { name?: string }) {
   const [current, setCurrent] = useState<McpServer | null>(null);
   const [form, setForm] = useState({ name: "", title: "", description: "", transport: "http", url: "" });
   const [headers, setHeaders] = useState<[string, string][]>([]);
+  const [authType, setAuthType] = useState<McpServer["auth_type"]>("none");
+  const [oauth, setOauth] = useState({ client_id: "", client_secret: "", scopes: "" });
+  const [apiKey, setApiKey] = useState({ header: "Authorization", scheme: "Bearer", help_url: "" });
+  const [note, setNote] = useState<string | null>(null);
   const [approval, setApproval] = useState<string[] | null>(null);
   const [tools, setTools] = useState<McpToolInfo[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -67,15 +72,23 @@ export function McpServerForm({ name }: { name?: string }) {
       setCurrent(s);
       setForm({ name: s.name, title: s.title, description: s.description, transport: s.transport, url: s.url ?? "" });
       setHeaders(Object.entries(s.headers));
+      setAuthType(s.auth_type);
+      if (s.oauth) setOauth({ ...s.oauth, scopes: s.oauth.scopes.join(" ") });
+      if (s.api_key) setApiKey(s.api_key);
       setApproval(s.approval);
-      admin.serverTools(s.name).then(setTools, (e) => setError(message(e)));
+      admin.serverTools(s.name).then(setTools, (e) =>
+        e instanceof HargentApiError && e.code === "mcp_not_connected" ? setNote(e.message) : setError(message(e)),
+      );
     }, (e) => setError(message(e)));
   }, [name]);
 
   const readOnly = current ? !current.editable : false;
   const body = () => ({
     ...form,
-    headers: Object.fromEntries(headers.filter(([k]) => k.trim())),
+    headers: authType === "none" ? Object.fromEntries(headers.filter(([k]) => k.trim())) : {},
+    auth_type: authType,
+    oauth: authType === "oauth" ? { ...oauth, scopes: oauth.scopes.split(/[\s,]+/).filter(Boolean) } : null,
+    api_key: authType === "api_key" ? apiKey : null,
     approval,
     timeout_s: current?.timeout_s ?? 30,
   });
@@ -126,19 +139,78 @@ export function McpServerForm({ name }: { name?: string }) {
               </div>
             </div>
           )}
-          <Field label="Headers" hint={current && Object.keys(current.headers).length ? "Stored values are masked; leave them to keep them." : undefined}>
-            <Pairs values={headers} onChange={setHeaders} keyPlaceholder="Authorization" valuePlaceholder="Bearer …" disabled={readOnly} />
-          </Field>
+          {current?.transport !== "stdio" && (
+            <Field label="Sign-in">
+              <select className={select} value={authType} onChange={(e) => setAuthType(e.target.value as McpServer["auth_type"])} disabled={readOnly}>
+                <option value="none">Shared: one connection for everyone</option>
+                <option value="oauth">Each user signs in (OAuth)</option>
+                <option value="api_key">Each user enters their own API key</option>
+              </select>
+            </Field>
+          )}
+          {authType === "none" && (
+            <Field label="Headers" hint={current && Object.keys(current.headers).length ? "Stored values are masked; leave them to keep them." : undefined}>
+              <Pairs values={headers} onChange={setHeaders} keyPlaceholder="Authorization" valuePlaceholder="Bearer …" disabled={readOnly} />
+            </Field>
+          )}
+          {authType === "oauth" && (
+            <>
+              <div className="flex gap-2">
+                <div className="flex-1">
+                  <Field label="Client ID" hint="Leave empty if the server lets Hargent register itself">
+                    <input className={input} value={oauth.client_id} onChange={(e) => setOauth({ ...oauth, client_id: e.target.value })} disabled={readOnly} />
+                  </Field>
+                </div>
+                <div className="flex-1">
+                  <Field label="Client secret" hint={current?.oauth?.client_secret ? "Stored value is masked; leave it to keep it." : "Optional"}>
+                    <input className={input} type="password" value={oauth.client_secret} onChange={(e) => setOauth({ ...oauth, client_secret: e.target.value })} disabled={readOnly} />
+                  </Field>
+                </div>
+              </div>
+              <Field label="Scopes" hint="Separated by spaces; empty asks for the server's default">
+                <input className={input} value={oauth.scopes} onChange={(e) => setOauth({ ...oauth, scopes: e.target.value })} disabled={readOnly} />
+              </Field>
+              <p className="text-xs text-zinc-500">
+                Redirect URI to register with the provider: <code>{location.origin}/auth/mcp/callback</code>
+              </p>
+            </>
+          )}
+          {authType === "api_key" && (
+            <>
+              <div className="flex gap-2">
+                <div className="flex-1">
+                  <Field label="Header">
+                    <input className={input} value={apiKey.header} onChange={(e) => setApiKey({ ...apiKey, header: e.target.value })} disabled={readOnly} />
+                  </Field>
+                </div>
+                <div className="flex-1">
+                  <Field label="Scheme" hint="Written before the key; empty sends the key alone">
+                    <input className={input} value={apiKey.scheme} onChange={(e) => setApiKey({ ...apiKey, scheme: e.target.value })} disabled={readOnly} />
+                  </Field>
+                </div>
+              </div>
+              <Field label="Where users get a key" hint="Link shown next to the key field">
+                <input className={input} value={apiKey.help_url} onChange={(e) => setApiKey({ ...apiKey, help_url: e.target.value })} disabled={readOnly} placeholder="https://example.com/settings/api-keys" />
+              </Field>
+            </>
+          )}
           {!readOnly && (
             <div className="flex items-center gap-2">
               <button
                 className={secondary}
                 disabled={busy || !form.name || !form.url}
-                onClick={() => run(async () => setTools(await admin.testServer(body())))}
+                onClick={() =>
+                  run(async () => {
+                    const tested = await admin.testServer(body());
+                    setNote(tested.note ?? null);
+                    setTools(tested.note ? null : tested.tools);
+                  })
+                }
               >
                 Test & discover
               </button>
               {tools && <span className="text-sm text-emerald-700">Connected: {tools.length} tools</span>}
+              {!tools && note && <span className="text-sm text-zinc-600">{note}</span>}
             </div>
           )}
         </Section>
@@ -155,7 +227,9 @@ export function McpServerForm({ name }: { name?: string }) {
             </label>
           </div>
           {tools === null ? (
-            <p className="text-xs text-zinc-500">Test the connection to see the tools.</p>
+            <p className="text-xs text-zinc-500">
+              {authType === "none" ? "Test the connection to see the tools." : "The tools are listed once a user has connected."}
+            </p>
           ) : (
             <div className="divide-y divide-zinc-100 rounded-lg border border-zinc-200">
               {tools.map((t) => (

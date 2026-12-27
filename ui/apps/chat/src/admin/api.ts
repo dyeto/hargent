@@ -24,6 +24,10 @@ export type McpServer = {
   url: string | null;
   command: string | null;
   headers: Record<string, string>;
+  /** none: one connection shared by everyone; oauth or api_key: each user connects with their own account. */
+  auth_type: "none" | "oauth" | "api_key";
+  oauth: { client_id: string; client_secret: string; scopes: string[] } | null;
+  api_key: { header: string; scheme: string; help_url: string } | null;
   approval: string[] | null;
   timeout_s: number;
   source: Source;
@@ -118,8 +122,8 @@ export const admin = {
   deleteProvider: (name: string) => r("DELETE", `/api/admin/models/${enc(name)}`),
 
   servers: async () => (await r<{ servers: McpServer[] }>("GET", "/api/admin/mcp-servers")).servers,
-  testServer: async (body: unknown) =>
-    (await r<{ tools: McpToolInfo[] }>("POST", "/api/admin/mcp-servers/test", body)).tools,
+  /** Tools of a shared server; for a per-user one, a note on how users sign in. */
+  testServer: (body: unknown) => r<{ tools: McpToolInfo[]; note?: string }>("POST", "/api/admin/mcp-servers/test", body),
   serverTools: async (name: string) =>
     (await r<{ tools: McpToolInfo[] }>("GET", `/api/admin/mcp-servers/${enc(name)}/tools`)).tools,
   saveServer: async (body: unknown, name?: string) =>

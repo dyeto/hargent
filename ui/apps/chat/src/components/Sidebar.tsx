@@ -7,12 +7,14 @@ import {
   PanelLeft,
   Pencil,
   Search,
+  Plug,
   Settings,
   SquarePen,
   Trash2,
 } from "lucide-react";
 import { go } from "../lib/router";
 import { HINTS } from "../lib/shortcuts";
+import { ConnectionsDialog } from "./Connect";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 type Props = {
@@ -202,6 +204,7 @@ function ThreadRow(props: Props & { thread: Thread; active: boolean; archived: b
 
 function UserMenu({ me, onSignOut }: { me: Me | null; onSignOut: () => void }) {
   const [open, setOpen] = useState(false);
+  const [connections, setConnections] = useState(false);
   const name = me?.name || me?.email || "";
   const initials = name
     .split(/[\s@.]+/)
@@ -214,6 +217,13 @@ function UserMenu({ me, onSignOut }: { me: Me | null; onSignOut: () => void }) {
       {open && (
         <div role="menu" className="absolute bottom-11 left-0 z-20 w-full rounded-xl border border-zinc-200 bg-white p-1 shadow-lg">
           <div className="truncate px-2 py-1.5 text-xs text-zinc-500">{me?.email}</div>
+          <button
+            role="menuitem"
+            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-zinc-100"
+            onClick={() => (setOpen(false), setConnections(true))}
+          >
+            <Plug className="size-4" /> Connections
+          </button>
           {me?.roles.includes("admin") && (
             <button
               role="menuitem"
@@ -241,6 +251,7 @@ function UserMenu({ me, onSignOut }: { me: Me | null; onSignOut: () => void }) {
         <span className="grid size-7 place-items-center rounded-full bg-zinc-800 text-xs font-medium text-white">{initials || "?"}</span>
         <span className="truncate">{name}</span>
       </button>
+      {connections && <ConnectionsDialog onClose={() => setConnections(false)} />}
     </div>
   );
 }
