@@ -12,11 +12,15 @@
     "@assistant-ui/react": "^0.16.0",
     "@assistant-ui/react-markdown": "^0.14.31",
     "@hargent/react": "workspace:*",
+    "katex": "^0.19.3",
     "lucide-react": "^1.96.0",
+    "mermaid": "^13.0.0",
     "prism-react-renderer": "^2.4.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "remark-gfm": "^4.0.1"
+    "rehype-katex": "^7.0.1",
+    "remark-gfm": "^4.0.1",
+    "remark-math": "^6.0.0"
   },
   "devDependencies": {
     "@tailwindcss/typography": "^0.5.20",

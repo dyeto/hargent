@@ -4,6 +4,7 @@ import { HargentApiError, pendingFor, type ThreadState } from "@hargent/react";
 import { Bot, Check, ChevronRight, Loader2, Pencil, Wrench, X } from "lucide-react";
 import { createContext, type PropsWithChildren, useContext, useState } from "react";
 import { toolLabel, ToolsContext, useToolLabel } from "../lib/tools";
+import { CodeView } from "./CodeView";
 import { useThread } from "./threadContext";
 
 type Status = "running" | "approval" | "done" | "error" | "stopped";
@@ -116,9 +117,7 @@ function SubagentLine({ toolCallId, result, isError, visible }: { toolCallId: st
           {open && result !== undefined && (
             <div className="mt-1 mb-2 rounded-lg bg-zinc-50 p-2 text-xs">
               <div className="mb-1 font-medium text-zinc-500">{isError ? "Error" : "Answer"}</div>
-              <pre className={`max-h-60 overflow-auto whitespace-pre-wrap ${isError ? "text-red-700" : "text-zinc-700"}`}>
-                {typeof result === "string" ? result : JSON.stringify(result, null, 2)}
-              </pre>
+              <CodeView value={result} error={isError} className="max-h-60" />
             </div>
           )}
         </div>
@@ -155,14 +154,12 @@ function ToolRow({ toolCallId, toolName, args, result, isError, visible }: RowPr
         <div className="mt-1 mb-2 space-y-2 rounded-lg bg-zinc-50 p-2 text-xs">
           <div>
             <div className="mb-1 font-medium text-zinc-500">Arguments</div>
-            <pre className="overflow-x-auto text-zinc-700">{JSON.stringify(args, null, 2)}</pre>
+            <CodeView value={args} />
           </div>
           {result !== undefined && (
             <div>
               <div className="mb-1 font-medium text-zinc-500">{isError ? "Error" : "Result"}</div>
-              <pre className={`max-h-60 overflow-auto whitespace-pre-wrap ${isError ? "text-red-700" : "text-zinc-700"}`}>
-                {typeof result === "string" ? result : JSON.stringify(result, null, 2)}
-              </pre>
+              <CodeView value={result} error={isError} className="max-h-60" />
             </div>
           )}
         </div>
@@ -237,9 +234,7 @@ function Approval(props: { itemId: string; args: unknown; allowed: string[]; tit
         Allow <strong>{props.title}</strong> to run?
       </p>
       {mode === "buttons" && (
-        <pre className="mb-2 max-h-40 overflow-auto rounded-lg bg-white/70 p-2 text-xs text-zinc-700">
-          {JSON.stringify(props.args, null, 2)}
-        </pre>
+        <CodeView value={props.args} className="mb-2 max-h-40 rounded-lg bg-white/70 p-2 text-xs" />
       )}
       {mode === "edit" && (
         <textarea
