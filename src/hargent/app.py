@@ -156,6 +156,12 @@ class Hargent:
             chat_prompt=chat.prompt(),
         )
         registry = AgentRegistry(agents, deps)
+
+        def tools_changed(server: McpServer) -> None:
+            mcp_provider.catalog.invalidate(server.id)
+            registry.invalidate()
+
+        pool.on_tools_changed = tools_changed
         inbox = InboxService(repos, events, expiry_s=s.inbox_expiry_s)
         runs = RunService(repos, events, inbox, registry, policy_provider, s.default_model, model_provider)
         price_of = getattr(model_provider, "price", lambda _ref: None)

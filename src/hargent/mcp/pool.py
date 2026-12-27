@@ -6,7 +6,7 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -15,6 +15,7 @@ from mcp import ClientSession
 from mcp.client.sse import sse_client
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.client.streamable_http import streamable_http_client
+from mcp.types import ServerNotification, ToolListChangedNotification
 
 from hargent.domain.mcp import ConnectionScope, McpServer
 from hargent.mcp.errors import McpAuthRequired, McpTemporarilyUnavailable
@@ -25,6 +26,25 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 PoolKey = tuple[str, int, str | None]
+BACKOFF_S = (30.0, 300.0)  # wait after a failed connect: doubles from the first value up to the second
+
+
+@dataclass
+class _Breaker:
+    """Failed connects to a server version: new attempts wait, so a down server fails fast."""
+
+    failures: int = 0
+    retry_at: float = 0.0
+
+    def check(self, server: McpServer) -> None:
+        wait = self.retry_at - time.monotonic()
+        if wait > 0:
+            raise McpTemporarilyUnavailable(f"{server.name} is unavailable; retrying in {int(wait) + 1} s")
+
+    def failed(self) -> None:
+        self.failures += 1
+        first, last = BACKOFF_S
+        self.retry_at = time.monotonic() + min(first * 2 ** (self.failures - 1), last)
 
 
 @dataclass
@@ -57,23 +77,35 @@ class UserAuth(httpx.Auth):
         if response.status_code == 401:
             await self.connections.rejected(self.server, self.user_id)
 
+    async def dropped(self) -> bool:
+        """Whether the user no longer has credentials (none yet, or refused)."""
+        return await self.connections.headers(self.server, self.user_id) is None
+
 
 class SessionPool:
     """`McpConnectionPool`: one long-lived `ClientSession` per key, opened and closed by its own task
     (anyio contexts must exit in the task that entered them). A user-scope connection signs its requests
-    with the user's own credentials (`connections`)."""
+    with the user's own credentials (`connections`).
+
+    At most `max_connects` connections open at once. After a failed connect to a server version, new
+    attempts fail at once for a while (`BACKOFF_S`). `on_tools_changed` is called when a server says its
+    tool list changed."""
 
     def __init__(
         self,
         idle_timeout_s: float = 900,
         connect_timeout_s: float = 20,
         connections: Connections | None = None,
+        max_connects: int = 16,
     ) -> None:
         self.idle_timeout_s = idle_timeout_s
         self.connect_timeout_s = connect_timeout_s
         self.connections = connections
+        self.on_tools_changed: Callable[[McpServer], None] | None = None
         self._conns: dict[PoolKey, _Connection] = {}
         self._locks: dict[PoolKey, asyncio.Lock] = {}
+        self._connects = asyncio.Semaphore(max_connects)
+        self._breakers: dict[tuple[str, int], _Breaker] = {}
 
     @staticmethod
     def key(server: McpServer, scope: ConnectionScope) -> PoolKey:
@@ -85,7 +117,18 @@ class SessionPool:
         async with self._locks.setdefault(key, asyncio.Lock()):
             conn = self._conns.get(key)
             if conn is None or not conn.alive:
-                conn = await self._open(server, self._auth(server, scope))
+                breaker = self._breakers.setdefault((server.id, server.version), _Breaker())
+                breaker.check(server)
+                auth = self._auth(server, scope)
+                async with self._connects:
+                    try:
+                        conn = await self._open(server, auth)
+                    except McpTemporarilyUnavailable as exc:
+                        if isinstance(auth, UserAuth) and await auth.dropped():
+                            raise McpAuthRequired(server.name) from exc  # only this user's token was refused
+                        breaker.failed()
+                        raise
+                self._breakers.pop((server.id, server.version), None)
                 self._conns[key] = conn
             conn.last_used = time.monotonic()
             return conn.session
@@ -98,6 +141,9 @@ class SessionPool:
         return UserAuth(self.connections, server, scope.user_id)
 
     async def invalidate(self, server_id: str, user_id: str | None = None) -> None:
+        if user_id is None:
+            for breaker_key in [k for k in self._breakers if k[0] == server_id]:
+                del self._breakers[breaker_key]
         for key in [k for k in self._conns if k[0] == server_id and (user_id is None or k[2] == user_id)]:
             await self._close(key)
 
@@ -114,7 +160,9 @@ class SessionPool:
             try:
                 async with contextlib.AsyncExitStack() as stack:
                     read, write = await stack.enter_async_context(_streams(server, auth))
-                    session = await stack.enter_async_context(ClientSession(read, write))
+                    session = await stack.enter_async_context(
+                        ClientSession(read, write, message_handler=self._notifications(server))
+                    )
                     await session.initialize()
                     ready.set_result(session)
                     await stop.wait()
@@ -134,6 +182,18 @@ class SessionPool:
                 raise
             raise McpTemporarilyUnavailable(f"{server.name}: {exc}") from exc
         return _Connection(session=session, task=task, stop=stop)
+
+    def _notifications(self, server: McpServer):
+        async def handle(message: object) -> None:
+            if (
+                isinstance(message, ServerNotification)
+                and isinstance(message.root, ToolListChangedNotification)
+                and self.on_tools_changed is not None
+            ):
+                log.info("MCP server %s changed its tools", server.name)
+                self.on_tools_changed(server)
+
+        return handle
 
     async def _close(self, key: PoolKey) -> None:
         conn = self._conns.pop(key, None)
