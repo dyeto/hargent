@@ -16,7 +16,19 @@ import {
   useHargentRuntime,
   useHargentThread,
 } from "@hargent/react";
-import { ArrowDown, ArrowUp, Check, Copy, Gauge, MessageCircleQuestion, RefreshCw, Square, ThumbsDown, ThumbsUp } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  Copy,
+  Gauge,
+  MessageCircleQuestion,
+  Pencil,
+  RefreshCw,
+  Square,
+  ThumbsDown,
+  ThumbsUp,
+} from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { client } from "../client";
 import { formatCost, formatCount } from "../lib/format";
@@ -329,12 +341,99 @@ function Composer({
   );
 }
 
+/** A user message with copy and edit. Editing restarts the conversation from it (later messages are
+ * removed, after a confirmation for an older message); not during a run or with pending approvals. */
 function UserMessage() {
+  const thread = useThread();
+  const { state } = thread;
+  const id = useAuiState((s) => s.message.id);
+  const text = useAuiState((s) => {
+    const part = s.message.content[0];
+    return part?.type === "text" ? part.text : "";
+  });
+  const [draft, setDraft] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const locked = state.running || Object.keys(state.inbox).length > 0;
+  const btn = "rounded-md p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-40 disabled:hover:bg-transparent";
+
+  const save = async () => {
+    if (draft === null || !draft.trim()) return;
+    const lastUser = [...state.order].reverse().find((m) => state.messages[m]?.role === "user");
+    if (id !== lastUser && !confirm("Edit this message? The messages after it will be removed.")) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await thread.edit(id, draft.trim());
+      setDraft(null);
+    } catch (err) {
+      setError(err instanceof HargentApiError ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (draft !== null)
+    return (
+      <MessagePrimitive.Root className="my-4 flex justify-end">
+        <div className="w-full max-w-[80%] rounded-3xl bg-zinc-100 p-3">
+          <textarea
+            className="max-h-60 min-h-16 w-full resize-y bg-transparent px-1 text-sm outline-none"
+            value={draft}
+            autoFocus
+            aria-label="Edit message"
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setDraft(null);
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void save();
+              }
+            }}
+          />
+          {error && <p className="px-1 text-xs text-red-700">{error}</p>}
+          <div className="mt-1 flex justify-end gap-2">
+            <button className="rounded-full px-3 py-1.5 text-xs hover:bg-zinc-200" onClick={() => setDraft(null)}>
+              Cancel
+            </button>
+            <button
+              className="rounded-full bg-zinc-900 px-3 py-1.5 text-xs text-white disabled:opacity-50"
+              aria-label="Send edited message"
+              disabled={busy || locked || !draft.trim()}
+              onClick={() => void save()}
+            >
+              Send
+            </button>
+          </div>
+        </div>
+      </MessagePrimitive.Root>
+    );
   return (
-    <MessagePrimitive.Root className="my-4 flex justify-end">
+    <MessagePrimitive.Root className="my-4 flex flex-col items-end">
       <div className="max-w-[80%] rounded-3xl bg-zinc-100 px-4 py-2 text-sm whitespace-pre-wrap">
         <MessagePrimitive.Parts />
       </div>
+      <ActionBarPrimitive.Root autohide="never" className="mt-1 flex gap-0.5">
+        <ActionBarPrimitive.Copy className={btn} aria-label="Copy message">
+          <MessagePrimitive.If copied>
+            <Check className="size-4" />
+          </MessagePrimitive.If>
+          <MessagePrimitive.If copied={false}>
+            <Copy className="size-4" />
+          </MessagePrimitive.If>
+        </ActionBarPrimitive.Copy>
+        {state.thread && (
+          <button
+            className={btn}
+            aria-label="Edit message"
+            title={locked ? "Wait for the agent to finish" : "Edit"}
+            disabled={locked}
+            onClick={() => setDraft(text)}
+          >
+            <Pencil className="size-4" />
+          </button>
+        )}
+      </ActionBarPrimitive.Root>
     </MessagePrimitive.Root>
   );
 }

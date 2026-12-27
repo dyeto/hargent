@@ -115,7 +115,11 @@ export function reduce(state: ThreadState, event: HargentEvent): ThreadState {
   if (event.ns?.length) return reduceSubagent(s, event);
   switch (event.type) {
     case "run.created": {
-      const base = d.regenerate ? truncateAfter(s, d.regenerate.message_id) : s;
+      const base = d.regenerate
+        ? truncateAfter(s, d.regenerate.message_id)
+        : d.edit
+          ? truncateFrom(s, d.edit.message_id)
+          : s;
       return { ...withStatus(base, "busy"), running: true, activeRunId: event.run_id, error: null };
     }
     case "run.started":
@@ -224,6 +228,12 @@ function reduceSubagent(s: ThreadState, event: HargentEvent): ThreadState {
 function endReasoning(msg: UiMessage, ts: string): UiMessage {
   if (msg.reasoningStartedAt === undefined || msg.reasoningMs !== undefined) return msg;
   return { ...msg, reasoningMs: Math.max(0, Date.parse(ts) - msg.reasoningStartedAt) };
+}
+
+/** Drop a user message and everything after it (an edit replaces them). */
+function truncateFrom(state: ThreadState, messageId: string): ThreadState {
+  const index = state.order.indexOf(messageId);
+  return index > 0 ? truncateAfter(state, state.order[index - 1]) : index === 0 ? { ...state, order: [], messages: {} } : state;
 }
 
 /** Drop everything after a user message (regenerate replaces the answer). */

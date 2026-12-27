@@ -237,6 +237,18 @@ async def set_feedback(
     return {"message_id": message_id, "rating": body.rating}
 
 
+class EditMessage(BaseModel):
+    content: str = Field(min_length=1)
+
+
+@router.post("/threads/{thread_id}/messages/{message_id}/edit", status_code=202)
+async def edit_message(
+    thread_id: str, message_id: str, body: EditMessage, request: Request, p: CurrentPrincipal
+) -> dict[str, Any]:
+    run = await services(request).runs.edit_message(p, thread_id, message_id, body.content)
+    return {"run": _run(run)}
+
+
 @router.post("/threads/{thread_id}/regenerate", status_code=202)
 async def regenerate(thread_id: str, request: Request, p: CurrentPrincipal) -> dict[str, Any]:
     return {"run": _run(await services(request).runs.regenerate(p, thread_id))}

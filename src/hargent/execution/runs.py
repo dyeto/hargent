@@ -174,6 +174,35 @@ class RunService:
         await self._submit(run)
         return run
 
+    async def edit_message(self, principal: Principal, thread_id: str, message_id: str, text: str) -> Run:
+        """Restart the conversation from an edited user message: a new run from the checkpoint just
+        before it, so the message and everything after it leave the conversation."""
+        thread = await self.thread_for(principal, thread_id, "update")
+        if thread.status in ("busy", "interrupted"):
+            raise Conflict("Finish or cancel the current run first", code="thread_busy")
+        graph = await self.agents.graph(thread.agent_id, thread.agent_version)
+        config = {"configurable": {"thread_id": thread.id}}
+        messages = (await graph.aget_state(config)).values.get("messages", [])
+        index = next((i for i, m in enumerate(messages) if m.id == message_id and m.type == "human"), None)
+        if index is None:
+            raise NotFound("User message not found", code="message_not_found")
+        before = [m.id for m in messages[:index]]
+        checkpoint_id: str | None = None
+        async for snapshot in graph.aget_state_history(config):  # newest first
+            if [m.id for m in snapshot.values.get("messages", [])] == before:
+                checkpoint_id = snapshot.config["configurable"]["checkpoint_id"]
+                if not snapshot.next:  # a finished turn (or the empty thread): start here
+                    break
+        if checkpoint_id is None:
+            raise Conflict("This message cannot be edited", code="message_not_editable")
+        message = {"id": f"msg_{new_id()}", "role": "user", "content": text}
+        run = await self._create_run(
+            thread, input={"message": message, "edit_from": checkpoint_id}, edit_of=message_id
+        )
+        await self.events.append(thread.id, "message.completed", {"message": message}, run_id=run.id)
+        await self._submit(run)
+        return run
+
     async def _generate_title(self, thread_id: str, text: str, model_ref: str) -> None:
         """Title from the first user message, by the thread's model; the first line stays on failure."""
         assert self.models is not None
@@ -252,6 +281,7 @@ class RunService:
         parent_run_id: str | None = None,
         from_interrupted: bool = False,
         regenerate: bool = False,
+        edit_of: str | None = None,
     ) -> Run:
         agent = self.agents.get(thread.agent_id)
         # A model the agent no longer offers falls back to its default.
@@ -282,6 +312,8 @@ class RunService:
         data: dict[str, Any] = {"run_id": run.id, "parent_run_id": parent_run_id}
         if regenerate:
             data["regenerate"] = {"message_id": (input or {}).get("message_id")}
+        if edit_of:
+            data["edit"] = {"message_id": edit_of}  # this message and the later ones are replaced
         await self.events.append(thread.id, "run.created", data, run_id=run.id)
         return run
 
@@ -397,6 +429,9 @@ class RunRunner:
         elif "regenerate_from" in run_input:
             graph_input = None  # replay from the checkpoint holding the last user message
             config["configurable"]["checkpoint_id"] = run_input["regenerate_from"]
+        elif "edit_from" in run_input:
+            graph_input = {"messages": [run_input["message"]]}  # fork before the edited message
+            config["configurable"]["checkpoint_id"] = run_input["edit_from"]
         else:
             graph_input = {"messages": [run_input["message"]]}
         async for chunk in graph.astream(

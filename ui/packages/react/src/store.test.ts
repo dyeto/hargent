@@ -25,6 +25,15 @@ describe("thread store", () => {
     expect(s.order).toEqual(["m1"]);
   });
 
+  it("drops the edited message and the later ones", () => {
+    const user = (id: string) => ({ id, role: "user", content: id });
+    let s = fromHistory(thread, [user("u1"), { id: "a1", role: "assistant", content: "A" }, user("u2")] as never, []);
+    s = reduce(s, ev("run.created", { edit: { message_id: "u2" } }));
+    expect(s.order).toEqual(["u1", "a1"]);
+    s = reduce(s, ev("run.created", { edit: { message_id: "u1" } }));
+    expect(s.order).toEqual([]);
+  });
+
   it("keeps the latest todo list", () => {
     const todos = [{ content: "A", status: "in_progress" }];
     let s = fromHistory(thread, [], [], {}, [{ content: "Old", status: "pending" }]);

@@ -84,6 +84,8 @@ export class HargentClient {
   // runs and inbox
   send = (threadId: string, message: string) =>
     this.request<{ run: Run }>("POST", `/api/v1/threads/${threadId}/runs`, { message });
+  editMessage = (threadId: string, messageId: string, content: string) =>
+    this.request<{ run: Run }>("POST", `/api/v1/threads/${threadId}/messages/${messageId}/edit`, { content });
   regenerate = (threadId: string) => this.request<{ run: Run }>("POST", `/api/v1/threads/${threadId}/regenerate`, {});
   inbox = async () => (await this.request<{ items: InboxItem[] }>("GET", "/api/v1/inbox")).items;
   cancel = (runId: string) => this.request<{ run: Run }>("POST", `/api/v1/runs/${runId}/cancel`);
