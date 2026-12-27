@@ -261,15 +261,25 @@ Admins open **Settings** from the user menu (`/admin`) to manage, without restar
 - **MCP servers**: URL, headers, *Test & discover* to list the tools, and which tools ask for approval;
 - **Models**: providers (OpenAI-compatible, Anthropic, Google), API key, *Test*, and the models agents can use;
 - **Agents**: instructions, default and other models, MCP servers (all or chosen tools), built-in tools,
-  suggested prompts, enabled. Saving a changed configuration publishes a new version: conversations keep
-  their version and move with *Use latest version*;
-- **Users**: add, admin role, disable.
+  questions to the user, subagents, limits, suggested prompts, enabled. Saving a changed configuration
+  publishes a new version: conversations keep their version and move with *Use latest version*;
+- **Users**: add (with a generated password to send), admin role, disable;
+- **Usage**: runs, tokens and cost per user, agent or model.
 
 Models, MCP servers and agents declared in code or `hargent.yaml` show read-only; a new entry cannot reuse
 their names. API keys and headers are stored encrypted with `HARGENT_SECRET_KEY` (or the key generated in
 the data directory). MCP server URLs need `https`, or `http` on localhost (any host in development);
 `HARGENT_MCP_ALLOWED_HOSTS` limits the hosts (comma-separated, globs such as `*.example.com`). The same
 operations are available under `/api/admin`.
+
+## Chat shortcuts
+
+| Keys | Action |
+|---|---|
+| ⇧⌘O / Ctrl+Shift+O | New chat |
+| ⌘K / Ctrl+K | Search chats |
+| Esc | Stop the run |
+| Shift+Esc | Focus the message box |
 
 ## Examples
 

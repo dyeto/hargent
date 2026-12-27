@@ -32,6 +32,7 @@ import {
 import { type ReactNode, useEffect, useState } from "react";
 import { client } from "../client";
 import { formatCost, formatCount } from "../lib/format";
+import { useShortcuts } from "../lib/shortcuts";
 import { ToolsContext } from "../lib/tools";
 import { MarkdownText } from "./Markdown";
 import { modelOptions, Picker } from "./Picker";
@@ -92,6 +93,7 @@ export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, 
     onRegenerate: thread.regenerate,
   });
   const interrupted = Object.keys(thread.state.inbox).length > 0;
+  useShortcuts({ stop: thread.state.running ? () => void thread.cancel() : undefined });
   const last = thread.state.order.at(-1);
   const lastMessage = last ? thread.state.messages[last] : undefined;
   const waiting =
@@ -331,6 +333,7 @@ function Composer({
         <ThreadPrimitive.If running>
           <ComposerPrimitive.Cancel
             aria-label="Stop"
+            title="Stop (Esc)"
             className="grid size-8 place-items-center rounded-full bg-zinc-900 text-white"
           >
             <Square className="size-3 fill-current" />

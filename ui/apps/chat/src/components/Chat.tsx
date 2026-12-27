@@ -3,6 +3,7 @@ import { PanelLeft, SquarePen } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { client } from "../client";
 import { useThreadRoute } from "../lib/router";
+import { focusMessageBox, HINTS, useShortcuts } from "../lib/shortcuts";
 import { Sidebar } from "./Sidebar";
 import { ThreadView } from "./ThreadView";
 
@@ -41,6 +42,17 @@ export function Chat({ onSignOut }: { onSignOut: () => void }) {
     navigate(id);
     if (isNarrow()) setSidebar(false);
   };
+  useShortcuts({
+    "new-chat": () => {
+      select(null);
+      focusMessageBox();
+    },
+    search: () => {
+      setSidebar(true);
+      setTimeout(() => document.querySelector<HTMLInputElement>('input[aria-label="Search chats"]')?.focus(), 0);
+    },
+    "focus-message": focusMessageBox,
+  });
   const created = (id: string) => {
     navigate(id);
     void reload();
@@ -98,7 +110,12 @@ export function Chat({ onSignOut }: { onSignOut: () => void }) {
             <button className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-100" aria-label="Open sidebar" onClick={() => setSidebar(true)}>
               <PanelLeft className="size-5" />
             </button>
-            <button className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-100" aria-label="New chat" onClick={() => select(null)}>
+            <button
+              className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-100"
+              aria-label="New chat"
+              title={`New chat (${HINTS["new-chat"]})`}
+              onClick={() => select(null)}
+            >
               <SquarePen className="size-5" />
             </button>
           </div>
