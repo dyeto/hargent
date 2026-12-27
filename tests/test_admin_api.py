@@ -170,6 +170,7 @@ async def test_users(make_app, mcp_url):
         body = {"email": "bob@example.com", "password": "bob-password-1", "name": "Bob"}
         bob = (await api.post("/api/admin/users", body)).json()["user"]
         assert (bob["admin"], bob["disabled"]) == (False, False)
+        assert bob["created_at"].startswith("20")  # ISO date, for the Created column
         assert error(await api.post("/api/admin/users", body)) == "email_taken"
         assert error(
             await api.post("/api/admin/users", {**body, "email": "c@x.io", "password": "short"})

@@ -89,7 +89,7 @@ export type AgentInput = {
   subagents: SubagentSpec[];
 };
 
-export type AdminUser = { id: string; email: string; name: string; admin: boolean; disabled: boolean };
+export type AdminUser = { id: string; email: string; name: string; admin: boolean; disabled: boolean; created_at: string };
 export type UsageRow = {
   key: string;
   label: string;
