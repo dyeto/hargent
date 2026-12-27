@@ -36,6 +36,7 @@ from hargent.domain.model_provider import ModelProviderConfig
 from hargent.domain.usage import ChatSettings, UsageView
 from hargent.events.bus import InMemoryEventBus
 from hargent.events.log import EventLog
+from hargent.execution.approvals import ThreadApprovals
 from hargent.execution.local import LocalExecutor
 from hargent.execution.runs import RunRunner, RunService
 from hargent.inbox.service import InboxService
@@ -163,7 +164,10 @@ class Hargent:
 
         pool.on_tools_changed = tools_changed
         inbox = InboxService(repos, events, expiry_s=s.inbox_expiry_s)
-        runs = RunService(repos, events, inbox, registry, policy_provider, s.default_model, model_provider)
+        approvals = ThreadApprovals(mcp_provider.servers.get)
+        runs = RunService(
+            repos, events, inbox, registry, policy_provider, s.default_model, model_provider, approvals
+        )
         price_of = getattr(model_provider, "price", lambda _ref: None)
         executor = LocalExecutor(
             RunRunner(
@@ -175,6 +179,7 @@ class Hargent:
                 timeout_s=s.run_timeout_s,
                 price_of=price_of,
                 usage_view=UsageView(chat.show_usage, price_of),
+                approvals=approvals,
             )
         )
         runs.executor = executor

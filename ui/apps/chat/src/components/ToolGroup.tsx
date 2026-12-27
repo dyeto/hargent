@@ -261,6 +261,15 @@ function Approval(props: { itemId: string; args: unknown; allowed: string[]; tit
                 Approve
               </button>
             )}
+            {can("approve") && (
+              <button
+                disabled={busy}
+                className={`${btn} border border-zinc-300 bg-white`}
+                onClick={() => run({ type: "approve", allow_thread: true })}
+              >
+                Always allow in this chat
+              </button>
+            )}
             {can("edit") && (
               <button disabled={busy} className={`${btn} border border-zinc-300 bg-white`} onClick={() => setMode("edit")}>
                 <Pencil className="mr-1 inline size-3" />

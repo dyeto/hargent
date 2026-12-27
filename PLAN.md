@@ -91,12 +91,12 @@ Built so far: local login + setup (CSRF, setup token), threads and runs (one act
 ## 6. Per-user MCP connections and OAuth (11.2, 11.4)
 - Only admins add MCP servers. A server is per-user when the admin sets `auth_type: oauth` or `auth_type: api_key`
   (`api_key: {header, scheme, help_url}`, with a link to where users get one); other servers stay shared
-- Connect card: the first tool call to a per-user server without a connection pauses the run (`McpAuthMiddleware`
-  → `mcp_auth` inbox item); the user signs in with OAuth in a popup or pastes their key, and the run resumes
+- Connect card: the first tool call to a per-user server without a connection pauses the run (`mcp_auth` inbox
+  item); the user signs in with OAuth in a popup or pastes their key, and the run resumes
 - OAuth: discovery with the MCP SDK helpers, `/auth/mcp/callback`; the client registration is made once per server
   and kept, encrypted (`McpOAuthClient`)
 - Storage: `McpCredential`, one row per user and server (OAuth tokens or the key, encrypted; a refresh rewrites
-  the row); `OAuthFlow`, one short-lived row per sign-in in progress (state, PKCE verifier, the run to resume)
+  the row); `OAuthFlow`, one short-lived row per sign-in in progress (state, PKCE verifier)
 - User-scope connections (pool keys and `ConnectionScope` exist): every call runs as the user
 - Connections page in the user menu (`GET /me/connections`, `PUT /me/mcp/{server}/key`, disconnect); a rejected
   token or key shows the Connect card again

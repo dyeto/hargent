@@ -118,4 +118,11 @@ export type Rating = "up" | "down";
 
 export type Me = { id: string; email: string; name: string; roles: string[] };
 
-export type Answer = { type: Decision; args?: Record<string, unknown>; message?: string; value?: unknown };
+export type Answer = {
+  type: Decision;
+  args?: Record<string, unknown>;
+  message?: string;
+  value?: unknown;
+  /** With approve: the tool runs without asking for the rest of the thread. */
+  allow_thread?: boolean;
+};

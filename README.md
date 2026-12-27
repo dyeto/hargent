@@ -207,6 +207,9 @@ Agent(
 With `ask_user`, the model can ask the user a question, optionally with answers to pick from; the run
 waits for the answer, given from the message box or a button, and shows in the inbox meanwhile.
 
+An approval can also allow the tool for the rest of the chat (*Always allow in this chat*); it asks again
+once an admin changes the tool's MCP server, or the chat moves to a new version of the agent.
+
 Approvals and questions can expire: with `HARGENT_INBOX_EXPIRY_S` set (seconds; off by default), an item
 left unanswered that long is closed, and the run goes on as if the tool call was rejected or the question
 got no answer.

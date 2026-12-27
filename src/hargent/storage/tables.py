@@ -50,6 +50,8 @@ class Thread(Record, Base):
     model_override: Mapped[str | None] = mapped_column(String(200), default=None)
     last_seq: Mapped[int] = mapped_column(default=0)
     archived: Mapped[bool] = mapped_column(default=False)
+    # "Allow for this thread": tool name → the version of its source when the user allowed it
+    allowed_tools: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
 
 
 ACTIVE_RUN_STATUSES = ("pending", "running")

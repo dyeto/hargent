@@ -20,7 +20,8 @@ from hargent.domain.usage import PriceOf, UsageView
 from hargent.events.langgraph import STREAM_MODES, LangGraphTranslator
 from hargent.events.log import EventLog
 from hargent.events.messages import text_of
-from hargent.inbox.service import Answer, InboxService
+from hargent.execution.approvals import ThreadApprovals
+from hargent.inbox.service import Answer, InboxService, resume_map
 from hargent.interfaces.executor import Executor, RunJob
 from hargent.interfaces.model_provider import ModelProvider
 from hargent.interfaces.policy_provider import PolicyProvider
@@ -49,9 +50,11 @@ class RunService:
         policy: PolicyProvider,
         default_model: str,
         models: ModelProvider | None = None,
+        approvals: ThreadApprovals | None = None,
     ) -> None:
         self.repos = repos
         self.models = models
+        self.approvals = approvals or ThreadApprovals(lambda _name: None)
         self._background: set[asyncio.Task[None]] = set()
         self.events = events
         self.inbox = inbox
@@ -227,6 +230,7 @@ class RunService:
         self, principal: Principal, thread_id: str, answers: dict[str, Answer]
     ) -> Run | None:
         thread = await self.thread_for(principal, thread_id, "update")
+        answers = await self._allow_for_thread(thread, answers)
         result = await self.inbox.answer(principal, thread.id, answers)
         if result is None:
             return None
@@ -235,6 +239,29 @@ class RunService:
         )
         await self._submit(run)
         return run
+
+    async def _allow_for_thread(self, thread: Thread, answers: dict[str, Answer]) -> dict[str, Answer]:
+        """Tools approved with `allow_thread` run without asking for the rest of the thread; the run's
+        other pending calls of those tools are approved with them."""
+        tools: set[str] = set()
+        run_id = None
+        for item_id, answer in answers.items():
+            item = await self.repos.inbox.get(item_id)
+            if answer.allow_thread and answer.type == "approve" and item and item.kind == "tool_approval":
+                tools.add(item.payload["action"]["name"])
+                run_id = item.run_id
+        if not tools or run_id is None:
+            return answers
+        await self.repos.threads.update(thread.id, allowed_tools=self.approvals.allow(thread, tools))
+        others = {
+            item.id: Answer(type="approve")
+            for item in await self.repos.inbox.list_for_run(run_id)
+            if item.status == "pending"
+            and item.kind == "tool_approval"
+            and item.payload["action"]["name"] in tools
+            and item.id not in answers
+        }
+        return {**answers, **others}
 
     async def expire_inbox(self) -> None:
         """Expire overdue inbox items and resume the runs they were holding."""
@@ -336,6 +363,7 @@ class RunRunner:
         timeout_s: float = 1800,
         price_of: PriceOf = lambda _ref: None,
         usage_view: UsageView | None = None,
+        approvals: ThreadApprovals | None = None,
     ) -> None:
         self.repos = repos
         self.events = events
@@ -345,6 +373,7 @@ class RunRunner:
         self.timeout_s = timeout_s
         self.price_of = price_of
         self.usage_view = usage_view
+        self.approvals = approvals or ThreadApprovals(lambda _name: None)
 
     async def __call__(self, job: RunJob) -> None:
         if not await self.repos.runs.transition(job.run_id, ["pending"], "running", started_at=utcnow()):
@@ -434,26 +463,35 @@ class RunRunner:
             config["configurable"]["checkpoint_id"] = run_input["edit_from"]
         else:
             graph_input = {"messages": [run_input["message"]]}
-        try:
-            async for chunk in graph.astream(
-                graph_input, config, context=ctx, stream_mode=STREAM_MODES, subgraphs=True
-            ):
-                await translator.feed(chunk)
-        except asyncio.CancelledError:  # stopped by the user or the time limit
-            await self._keep_unfinished(graph, thread, translator)
-            raise
-        await translator.flush()
+        while True:
+            try:
+                async for chunk in graph.astream(
+                    graph_input, config, context=ctx, stream_mode=STREAM_MODES, subgraphs=True
+                ):
+                    await translator.feed(chunk)
+            except asyncio.CancelledError:  # stopped by the user or the time limit
+                await self._keep_unfinished(graph, thread, translator)
+                raise
+            await translator.flush()
 
-        state = await graph.aget_state(config)
-        interrupts = list(state.interrupts) or list(translator.interrupts.values())
-        if interrupts:
+            state = await graph.aget_state(config)
+            interrupts = list(state.interrupts) or list(translator.interrupts.values())
+            if not interrupts:
+                break
             messages = state.values.get("messages", [])
             last_ai = next((m for m in reversed(messages) if isinstance(m, AIMessage)), None)
             tool_calls = list(last_ai.tool_calls) if last_ai else []
             tool_calls += translator.subagent_tool_calls.values()
             run_now = await self.repos.runs.get(run.id)
             assert run_now is not None
-            await self.inbox.create_items(run_now, interrupts, tool_calls)
+            items = await self.inbox.create_items(
+                run_now, interrupts, tool_calls, allowed=lambda tool: self.approvals.allowed(thread, tool)
+            )
+            if all(i.status == "resolved" for i in items):  # every call was allowed for the thread
+                graph_input = Command(resume=resume_map(items))
+                translator.interrupts.clear()
+                config["configurable"].pop("checkpoint_id", None)
+                continue
             await self._finish(
                 run,
                 thread,

@@ -69,6 +69,7 @@ class Thread(DomainModel):
     model_override: str | None = None
     last_seq: int
     archived: bool
+    allowed_tools: dict[str, str] = Field(default_factory=dict)
     created_at: datetime
     updated_at: datetime
 

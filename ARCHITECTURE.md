@@ -130,7 +130,7 @@ All records carry `id` (UUIDv7), `tenant_id`, `created_at`, `updated_at`. Secret
 |---|---|
 | **Agent** | `name` (slug, unique per tenant), `title`, `description`, `icon`, `starters` (suggested first messages on the new-conversation screen), `kind` (`builtin` \| `langgraph`), `spec` (AgentSpec, versioned, `builtin` kind), `owner_id`, `enabled`. `langgraph` agents are registered from code at startup (`LangGraphAgent(name=..., graph=...)`); their row stores name, title and permissions, and is read-only in the admin UI |
 | **AgentVersion** | `agent_id`, `version` (int), `spec` (frozen), `created_by` |
-| **Thread** | `agent_id`, `agent_version` (pinned), `owner_id`, `title` (generated from the first user message by the thread's model when the run starts; first line of the message as fallback; editable), `model_override` (optional, one of the agent's `allowed_models`), `status` (`idle` \| `busy` \| `interrupted` \| `error`), `metadata`, `last_seq`, `archived` |
+| **Thread** | `agent_id`, `agent_version` (pinned), `owner_id`, `title` (generated from the first user message by the thread's model when the run starts; first line of the message as fallback; editable), `model_override` (optional, one of the agent's `allowed_models`), `status` (`idle` \| `busy` \| `interrupted` \| `error`), `metadata`, `last_seq`, `archived`, `allowed_tools` ("allow for this thread": tool → version of its source) |
 | **Run** | `thread_id`, `agent_version`, `model` (resolved model ref), `status` (`pending` \| `running` \| `interrupted` \| `completed` \| `failed` \| `cancelled`), `input`, `resume` (map interrupt_id → value), `parent_run_id`, `claimed_by`, `lease_expires_at`, `attempt`, `error`, `source` (`user` \| `schedule` \| `api`), `started_at`, `ended_at` |
 | **RunUsage** | `run_id`, `thread_id`, `user_id`, `agent_id`, `model` (model ref), `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `reasoning_tokens`, `cost` (USD, from the model's `price`; null without one), `created_at`; one row per run and model, so totals per user, agent or model are plain sums |
 | **Event** | `thread_id`, `run_id`, `seq` (per thread, monotonic), `type`, `data` (JSON), `namespace` (subgraph path), `created_at` |
@@ -411,7 +411,6 @@ deepagents is used as a **graph factory**: `create_deep_agent(...)` returns a st
 | Middleware | Hook | Role |
 |---|---|---|
 | `ToolFilterMiddleware` | `wrap_model_call`, `wrap_tool_call` | Per-run tool allow-list (permissions, spec include/exclude); removes built-in tools not enabled in `builtin_tools`; policy **deny** rules remove the tool here |
-| `McpAuthMiddleware` | `wrap_tool_call` | `McpAuthRequired` from the pool → `interrupt()` with `kind=mcp_auth` + authorization URL; re-executes after resume |
 | `ModelSelectMiddleware` | `wrap_model_call` | Resolves the model per run (`thread.model_override` › agent `model` › `HARGENT_DEFAULT_MODEL`) through `ModelProvider` and calls `request.override(model=...)`; clients are cached per model ref |
 | `ClientToolMiddleware` | `wrap_tool_call` | Spec `client` tools → `interrupt()` with `kind=client_tool`; the UI executes the tool and answers through the inbox; the answer becomes the tool result |
 | `FilesystemMiddleware` (deepagents) | `wrap_tool_call` | Large results: over `context.large_result_tokens` (default `HARGENT_LARGE_RESULT_TOKENS`) a result is stored as a file under `/large_tool_results/`; the model gets a head/tail preview and the path, and reads the rest with `read_file` |
@@ -529,7 +528,7 @@ Approval interrupts come from LangChain's `HumanInTheLoopMiddleware`: **one inte
    | Source | Interrupt value | Inbox items |
    |---|---|---|
    | Tool approval (`HumanInTheLoopMiddleware` via `interrupt_on`) | `{action_requests: [{name, args, description}], review_configs: [{action_name, allowed_decisions}]}` | one per action request |
-   | MCP auth (`McpAuthMiddleware`) | `{kind: "mcp_auth", server, authorization_url}` | one |
+   | MCP connection (`McpTool` of a per-user server) | `{kind: "mcp_auth", server, title, auth_type, help_url}` | one |
    | Question to the user (`ask_user` tool) | `{kind: "question", question, options?, response_schema?}` | one |
    | Client tool | `{kind: "client_tool", tool_call_id, name, args}` | one |
    | Per-call tool approval (`LangGraphDeps.tools`, `HumanInTheLoopMiddleware` `per_call`) | `{type: "tool_approval", tool_call_id, name, args, description}` | one |
@@ -577,7 +576,7 @@ Tools bound into a cached graph must not hold a session. Hargent therefore creat
   - Until a catalog exists, the server contributes a single placeholder tool (`<server>__connect`) that raises `McpAuthRequired`, so the user is prompted to connect.
 - **`McpTool`** (a `BaseTool`) — built from the catalog; at call time it reads the principal from `ToolRuntime` / `RunContext`, gets the right `ClientSession` from `McpConnectionPool` (app or user scope), calls `tools/call` with a per-call timeout, and converts the result like `langchain_mcp_adapters` does (text / structured content / errors).
 - `langchain-mcp-adapters` provides result conversion and transport helpers.
-- A user without a valid connection to a user-scope server: the tool raises `McpAuthRequired` → `McpAuthMiddleware` → inbox item → resume after OAuth.
+- A user without a valid connection to a user-scope server: the `McpTool` calls `interrupt()` with `kind=mcp_auth` → inbox item (the connect card) → resumed once the user has connected; then the call runs.
 - Catalog changes bump `server.version` → agents using the server rebuild on next run.
 - Tools are identified structurally as `(server_id, tool_name)`; the model-facing name is `<server>__<tool>` (sanitized, length-limited).
 
@@ -595,7 +594,7 @@ Tools bound into a cached graph must not hold a session. Hargent therefore creat
 - Rule format: `mcp:<server>:<tool-glob>`, `code:<tool-glob>`, `builtin:<tool-glob>` → `allow` | `ask` | `deny`; plus tag rules from MCP tool annotations: `@read_only`, `@write`, `@destructive`.
 - The `approval` lists in the spec and in `code_tools` are shorthand for `ask` rules on that source.
 - Evaluation order: deny → ask → allow; default from settings (`ask` for `@write` and `@destructive`).
-- "Allow for this thread" decisions are stored on the thread and **invalidated when the server version changes**.
+- "Allow for this thread" decisions are stored on the thread and **invalidated when the server version changes** (other tools: when the thread moves to a new agent version). An approval of an allowed tool is recorded as approved without asking, and the run resumes at once.
 
 ---
 
