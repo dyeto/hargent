@@ -1,4 +1,4 @@
-import type { ApiMessage, HargentEvent, InboxItem, Rating, Thread, ToolCall } from "./types";
+import type { ApiMessage, HargentEvent, InboxItem, MessageUsage, Rating, Thread, ToolCall } from "./types";
 
 export type ToolState = {
   status: "pending" | "running" | "done" | "error";
@@ -12,6 +12,8 @@ export type UiMessage = {
   reasoning: string;
   toolCalls: ToolCall[];
   status: "streaming" | "complete";
+  /** Token counts and/or cost, when the server shows them. */
+  usage?: MessageUsage;
   /** Reasoning duration measured while streaming (absent for history). */
   reasoningMs?: number;
   reasoningStartedAt?: number;
@@ -66,6 +68,7 @@ function applyApiMessage(state: ThreadState, m: ApiMessage): ThreadState {
     reasoning: m.reasoning ?? "",
     toolCalls: m.tool_calls ?? [],
     status: "complete",
+    usage: m.usage,
   });
   for (const call of m.tool_calls ?? []) {
     if (!(call.id in next.tools)) next = { ...next, tools: { ...next.tools, [call.id]: { status: "pending" } } };

@@ -1,4 +1,4 @@
-import type { AgentInfo, Answer, ApiMessage, InboxItem, Me, Rating, Run, Thread, ToolInfo } from "./types";
+import type { AgentInfo, Answer, ApiMessage, ChatConfig, InboxItem, Me, Rating, Run, Thread, ToolInfo } from "./types";
 
 export class HargentApiError extends Error {
   constructor(
@@ -49,6 +49,7 @@ export class HargentClient {
   setup = (token: string, email: string, name: string, password: string) =>
     this.request("POST", "/setup", { token, email, name, password });
   me = () => this.request<Me>("GET", "/api/v1/me");
+  config = async () => (await this.request<{ chat: ChatConfig }>("GET", "/api/v1/config")).chat;
 
   // agents and threads
   agents = async () => (await this.request<{ agents: AgentInfo[] }>("GET", "/api/v1/agents")).agents;

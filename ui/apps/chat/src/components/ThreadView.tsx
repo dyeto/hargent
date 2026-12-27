@@ -12,12 +12,14 @@ import {
   type Thread,
   type ToolInfo,
   type TurnInfo,
+  type TurnUsage,
   useHargentRuntime,
   useHargentThread,
 } from "@hargent/react";
-import { ArrowDown, ArrowUp, Check, Copy, MessageCircleQuestion, RefreshCw, Square, ThumbsDown, ThumbsUp } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, Copy, Gauge, MessageCircleQuestion, RefreshCw, Square, ThumbsDown, ThumbsUp } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { client } from "../client";
+import { formatCost, formatCount } from "../lib/format";
 import { ToolsContext } from "../lib/tools";
 import { MarkdownText } from "./Markdown";
 import { modelOptions, Picker } from "./Picker";
@@ -372,6 +374,40 @@ function MessageActions() {
           <RefreshCw className="size-4" />
         </ActionBarPrimitive.Reload>
       </MessagePrimitive.If>
+      {info?.usage && <UsageInfo usage={info.usage} className={btn} />}
     </ActionBarPrimitive.Root>
+  );
+}
+
+/** Token counts and cost of an answer, on hover or focus. */
+function UsageInfo({ usage, className }: { usage: TurnUsage; className: string }) {
+  const lines: string[] = [];
+  if (usage.input_tokens !== undefined || usage.output_tokens !== undefined) {
+    lines.push(`${formatCount(usage.input_tokens ?? 0)} tokens in · ${formatCount(usage.output_tokens ?? 0)} out`);
+    const extra = [
+      usage.cache_read_tokens ? `${formatCount(usage.cache_read_tokens)} cached` : "",
+      usage.reasoning_tokens ? `${formatCount(usage.reasoning_tokens)} reasoning` : "",
+    ].filter(Boolean);
+    if (extra.length) lines.push(extra.join(" · "));
+  }
+  if (usage.cost !== undefined) lines.push(usage.cost === null ? "Cost unknown (no price)" : formatCost(usage.cost));
+  if (usage.models.length > 1) lines.push(usage.models.join(", "));
+  if (!lines.length) return null;
+  return (
+    <span className="group relative inline-flex">
+      <button className={className} aria-label={`Usage: ${lines.join("; ")}`}>
+        <Gauge className="size-4" />
+      </button>
+      <span
+        role="tooltip"
+        className="pointer-events-none absolute bottom-full left-1/2 z-20 mb-1 hidden -translate-x-1/2 rounded-md bg-zinc-900 px-2 py-1 text-xs whitespace-nowrap text-white group-focus-within:block group-hover:block"
+      >
+        {lines.map((line) => (
+          <span key={line} className="block">
+            {line}
+          </span>
+        ))}
+      </span>
+    </span>
   );
 }

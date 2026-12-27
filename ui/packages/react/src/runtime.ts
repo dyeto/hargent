@@ -5,6 +5,7 @@ import {
 } from "@assistant-ui/react";
 import { useMemo } from "react";
 import type { ThreadState } from "./store";
+import type { MessageUsage } from "./types";
 
 /** assistant-ui runtime over a Hargent thread state (ExternalStoreRuntime). */
 export function useHargentRuntime(
@@ -39,7 +40,35 @@ export type TurnInfo = {
   messageId: string;
   /** Reasoning time measured while streaming; absent for history. */
   reasoningMs?: number;
+  /** Usage of the turn's model calls, summed (absent when the server shows none). */
+  usage?: TurnUsage;
 };
+
+/** Summed usage of a turn. `cost` is null when one of its models has no price. */
+export type TurnUsage = {
+  models: string[];
+  input_tokens?: number;
+  output_tokens?: number;
+  cache_read_tokens?: number;
+  cache_write_tokens?: number;
+  reasoning_tokens?: number;
+  cost?: number | null;
+};
+
+const TOKEN_KEYS = ["input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens"] as const;
+
+function addUsage(total: TurnUsage | undefined, usage: MessageUsage): TurnUsage {
+  const next: TurnUsage = { ...(total ?? { models: [] }) };
+  if (!next.models.includes(usage.model)) next.models = [...next.models, usage.model];
+  for (const key of TOKEN_KEYS) {
+    if (usage[key] !== undefined) next[key] = (next[key] ?? 0) + usage[key];
+  }
+  if ("cost" in usage) {
+    const known = total === undefined || total.cost !== null;
+    next.cost = known && usage.cost !== null && usage.cost !== undefined ? (total?.cost ?? 0) + usage.cost : null;
+  }
+  return next;
+}
 
 type Part = Exclude<ThreadMessageLike["content"], string>[number];
 
@@ -74,6 +103,7 @@ export function toThreadMessages(state: ThreadState): ThreadMessageLike[] {
     turn.info.messageId = m.id;
     if (m.reasoningMs !== undefined) turn.info.reasoningMs = (turn.info.reasoningMs ?? 0) + m.reasoningMs;
     turn.streaming ||= m.status === "streaming";
+    if (m.usage) turn.info.usage = addUsage(turn.info.usage, m.usage);
     if (m.reasoning) turn.content.push({ type: "reasoning", text: m.reasoning });
     if (m.text) turn.content.push({ type: "text", text: m.text });
     for (const call of m.toolCalls) {

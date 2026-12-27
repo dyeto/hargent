@@ -463,15 +463,16 @@ class AdminService:
         """Token counts and cost per user, agent or model, over the last `days` (None: all time)."""
         since = utcnow() - timedelta(days=days) if days else None
         rows = await self.repos.usage.totals(group_by, since)
-        labels: dict[str, str] = {}
+        # (label, detail) per key: name and email, title and name, title and model ref.
+        labels: dict[str, tuple[str, str]] = {}
         if group_by == "user":
-            labels = {u.id: u.name or u.email for u in await self.repos.users.list()}
+            labels = {u.id: (u.name or u.email, u.email) for u in await self.repos.users.list()}
         elif group_by == "agent":
-            labels = {a.name: a.title or a.name for a in self.agents.agents.values()}
+            labels = {a.name: (a.title or a.name, a.name) for a in self.agents.agents.values()}
         elif group_by == "model":
-            labels = {m.ref: m.title for m in await self.agents.deps.models.list_models()}
+            labels = {m.ref: (m.title, m.ref) for m in await self.agents.deps.models.list_models()}
         for row in rows:
-            row["label"] = labels.get(row["key"], row["key"])
+            row["label"], row["detail"] = labels.get(row["key"], (row["key"], row["key"]))
         return {"group_by": group_by, "days": days, "rows": rows}
 
     # --- users -----------------------------------------------------------------------------------

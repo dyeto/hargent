@@ -1,7 +1,8 @@
 import { client } from "../client";
 
 export type Source = "code" | "file" | "admin";
-export type ModelEntry = { key: string; title: string };
+export type ModelPrice = { input: number; output: number; cache_read: number | null; cache_write: number | null };
+export type ModelEntry = { key: string; title: string; price?: ModelPrice | null };
 
 export type Provider = {
   name: string;
@@ -76,6 +77,18 @@ export type AgentInput = {
 };
 
 export type AdminUser = { id: string; email: string; name: string; admin: boolean; disabled: boolean };
+export type UsageRow = {
+  key: string;
+  label: string;
+  detail: string;
+  runs: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  reasoning_tokens: number;
+  cost: number | null;
+};
 export type ModelChoice = { ref: string; title: string };
 
 const r = client.request.bind(client);
@@ -109,6 +122,9 @@ export const admin = {
       ? (await r<{ agent: AdminAgent }>("PUT", `/api/admin/agents/${enc(name)}`, body)).agent
       : (await r<{ agent: AdminAgent }>("POST", "/api/admin/agents", body)).agent,
   deleteAgent: (name: string) => r("DELETE", `/api/admin/agents/${enc(name)}`),
+
+  usage: async (groupBy: string, days: number) =>
+    (await r<{ rows: UsageRow[] }>("GET", `/api/admin/usage?group_by=${groupBy}&days=${days}`)).rows,
 
   users: async () => (await r<{ users: AdminUser[] }>("GET", "/api/admin/users")).users,
   createUser: async (body: unknown) => (await r<{ user: AdminUser }>("POST", "/api/admin/users", body)).user,

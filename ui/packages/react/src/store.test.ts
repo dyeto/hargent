@@ -89,6 +89,25 @@ describe("thread store", () => {
     expect(s.order).toEqual(["u1"]);
   });
 
+  it("sums the usage of a turn's model calls", () => {
+    const s = fromHistory(thread, [
+      { id: "u1", role: "user", content: "hi" },
+      {
+        id: "a1", role: "assistant", content: "", tool_calls: [{ id: "c1", name: "t", args: {} }],
+        usage: { model: "p:a", input_tokens: 10, output_tokens: 2, cost: 0.001 },
+      },
+      { id: "t1", role: "tool", content: "ok", tool_call_id: "c1" },
+      { id: "a2", role: "assistant", content: "done", usage: { model: "p:a", input_tokens: 20, output_tokens: 3, cost: 0.002 } },
+      { id: "u2", role: "user", content: "again" },
+      { id: "a3", role: "assistant", content: "x", usage: { model: "p:a", input_tokens: 1, output_tokens: 1, cost: 0.001 } },
+      { id: "a4", role: "assistant", content: "y", usage: { model: "p:b", input_tokens: 1, output_tokens: 1, cost: null } },
+    ], []);
+    const usage = (i: number) => (toThreadMessages(s)[i]?.metadata?.custom as { usage?: Record<string, unknown> }).usage;
+    expect(usage(1)).toMatchObject({ models: ["p:a"], input_tokens: 30, output_tokens: 5 });
+    expect(usage(1)?.cost).toBeCloseTo(0.003);
+    expect(usage(3)).toMatchObject({ models: ["p:a", "p:b"], cost: null });
+  });
+
   it("measures reasoning time", () => {
     let s = reduce(fromHistory(thread, [], []), ev("message.started", { message_id: "a" }));
     s = reduce(s, { ...ev("reasoning.delta", { message_id: "a", delta: "hm" }), ts: "2026-01-01T00:00:00Z" });
