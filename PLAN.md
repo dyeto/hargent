@@ -57,7 +57,7 @@ Built so far: local login + setup (CSRF, setup token), threads and runs (one act
 - DB tables + repos: Agent/AgentVersion, McpServer, ModelProviderConfig; `SecretBox` for API keys (19.3)
 - `/api/admin` CRUD + "Test & discover" for MCP servers and models; agent publish → thread "Use latest version"
 - Registry reads DB agents next to code agents; graph cache invalidated on version change
-- Admin pages in the chat app (`/admin`, from the user menu for admins): models, MCP servers (tools + approval
+- Admin pages in the chat app (Settings, `/settings`, from the user menu): models, MCP servers (tools + approval
   rules), agents, users (list, create, change role, disable); resources from code or `hargent.yaml` read-only,
   database entries with the same name refused
 - MCP user-input hardening: http/sse only, https outside localhost, domain allow-list (11.1)
@@ -98,8 +98,8 @@ Built so far: local login + setup (CSRF, setup token), threads and runs (one act
 - Storage: `McpCredential`, one row per user and server (OAuth tokens or the key, encrypted; a refresh rewrites
   the row); `OAuthFlow`, one short-lived row per sign-in in progress (state, PKCE verifier)
 - User-scope connections (pool keys and `ConnectionScope` exist): every call runs as the user
-- Connections page in the user menu (`GET /me/connections`, `PUT /me/mcp/{server}/key`, disconnect); a rejected
-  token or key shows the Connect card again
+- Connections in Settings, for every user; the only section non-admins see (`GET /me/connections`,
+  `PUT /me/mcp/{server}/key`, disconnect); a rejected token or key shows the Connect card again
 - Pool hardening: max concurrent connects, circuit breaker, `tools/list_changed` (11.2, 11.5)
 - Approvals: "allow for this thread" (11.5)
 - Plugins and their catalog are step 8

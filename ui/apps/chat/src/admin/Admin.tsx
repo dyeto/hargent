@@ -1,30 +1,36 @@
-import { ArrowLeft, Bot, Cpu, Gauge, Plug, Users as UsersIcon } from "lucide-react";
+import { ArrowLeft, Bot, Cpu, Gauge, Link2, Plug, Users as UsersIcon } from "lucide-react";
 import { useEffect } from "react";
 import { go } from "../lib/router";
 import { AgentForm, AgentList } from "./Agents";
+import { Connections } from "./Connections";
 import { McpServerForm, McpServerList } from "./McpServers";
 import { ProviderForm, ProviderList } from "./Models";
 import { Usage } from "./Usage";
 import { Users } from "./Users";
 
 const SECTIONS = [
-  { path: "/admin/agents", label: "Agents", icon: Bot },
-  { path: "/admin/mcp-servers", label: "MCP servers", icon: Plug },
-  { path: "/admin/models", label: "Models", icon: Cpu },
-  { path: "/admin/users", label: "Users", icon: UsersIcon },
-  { path: "/admin/usage", label: "Usage", icon: Gauge },
+  { path: "/settings/connections", label: "Connections", icon: Link2, everyone: true },
+  { path: "/settings/agents", label: "Agents", icon: Bot },
+  { path: "/settings/mcp-servers", label: "MCP servers", icon: Plug },
+  { path: "/settings/models", label: "Models", icon: Cpu },
+  { path: "/settings/users", label: "Users", icon: UsersIcon },
+  { path: "/settings/usage", label: "Usage", icon: Gauge },
 ];
 
-/** Admin console: `/admin/<section>`, `/admin/<section>/new`, `/admin/<section>/<name>`. */
-export function Admin({ path }: { path: string }) {
+/** Settings: `/settings/<section>`, `/settings/<section>/new`, `/settings/<section>/<name>`. Everyone has
+ * Connections; admins also manage agents, MCP servers, models, users and usage. */
+export function Settings({ path, isAdmin }: { path: string; isAdmin: boolean }) {
   const [, , section, item] = path.split("/").map(decodeURIComponent);
+  const sections = SECTIONS.filter((s) => isAdmin || s.everyone);
 
   useEffect(() => {
-    if (!section) go("/admin/agents");
-  }, [section]);
+    if (!sections.some((s) => s.path === `/settings/${section}`)) go(isAdmin ? "/settings/agents" : "/settings/connections");
+  }, [section, isAdmin]);
 
   const content = () => {
     const name = item === "new" ? undefined : item;
+    if (section === "connections") return <Connections />;
+    if (!isAdmin) return null;
     switch (section) {
       case "agents":
         return item ? <AgentForm key={item} name={name} /> : <AgentList />;
@@ -46,7 +52,7 @@ export function Admin({ path }: { path: string }) {
       <aside className="flex w-56 shrink-0 flex-col bg-zinc-50" aria-label="Settings sections">
         <div className="px-5 py-3 font-semibold">Settings</div>
         <nav className="flex-1 space-y-0.5 px-3">
-          {SECTIONS.map((s) => (
+          {sections.map((s) => (
             <button
               key={s.path}
               className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-sm hover:bg-zinc-200 ${

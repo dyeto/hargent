@@ -103,8 +103,8 @@ McpServer(
 ```
 
 The first time an agent needs the server, the chat asks the user to connect: an OAuth sign-in in a popup,
-or a field for their key. Then the run goes on. Users see and remove their connections under **My
-connections** in the user menu. With OAuth, Hargent registers itself with the server's authorization server
+or a field for their key. Then the run goes on. Users see and remove their connections in **Settings →
+Connections**. With OAuth, Hargent registers itself with the server's authorization server
 (or uses `oauth=OAuthSettings(client_id=..., client_secret=...)`) and refreshes tokens. Tokens and keys are
 stored encrypted. A server's tools are listed once one user has connected. `hargent demo-mcp --auth oauth`
 (or `--auth api_key`, with keys `demo-<name>`) runs a demo server to try it.
@@ -284,7 +284,8 @@ in code only.
 
 ## Admin console
 
-Admins open **Settings** from the user menu (`/admin`) to manage, without restart:
+**Settings** opens from the user menu (`/settings`). Every user has **Connections** there (their own
+accounts on per-user MCP servers). Admins also manage, without restart:
 
 - **MCP servers**: URL, headers or per-user sign-in (OAuth or each user's API key), *Test & discover* to
   list the tools, and which tools ask for approval;

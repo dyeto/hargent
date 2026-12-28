@@ -30,7 +30,7 @@ export function McpServerList() {
   }, []);
   return (
     <>
-      <PageHeader title="MCP servers" action={<AddButton label="Add server" to="/admin/mcp-servers/new" />}>
+      <PageHeader title="MCP servers" action={<AddButton label="Add server" to="/settings/mcp-servers/new" />}>
         <p className="mt-1 text-sm text-zinc-500">Tools for agents; each tool is named server__tool.</p>
       </PageHeader>
       <ErrorText error={error} />
@@ -39,7 +39,7 @@ export function McpServerList() {
           {servers.map((s) => (
             <Row
               key={s.name}
-              onClick={() => go(`/admin/mcp-servers/${encodeURIComponent(s.name)}`)}
+              onClick={() => go(`/settings/mcp-servers/${encodeURIComponent(s.name)}`)}
               title={s.title || s.name}
               badges={<SourceBadge source={s.source} />}
               meta={`${s.name} · ${s.transport} · ${s.url ?? s.command}`}
@@ -107,7 +107,7 @@ export function McpServerForm({ name }: { name?: string }) {
 
   return (
     <>
-      <PageHeader title={name ? current?.title || name : "New MCP server"} back="/admin/mcp-servers" />
+      <PageHeader title={name ? current?.title || name : "New MCP server"} back="/settings/mcp-servers" />
       {current && <ReadOnlyNotice source={current.source} />}
       <div className="space-y-4">
         <Section title="Connection">
@@ -266,7 +266,7 @@ export function McpServerForm({ name }: { name?: string }) {
               disabled={busy || !form.name || !form.url}
               onClick={() => run(async () => {
                 await admin.saveServer(body(), name);
-                go("/admin/mcp-servers");
+                go("/settings/mcp-servers");
               })}
             >
               Save
@@ -277,7 +277,7 @@ export function McpServerForm({ name }: { name?: string }) {
                 disabled={busy}
                 onClick={() => confirm(`Delete MCP server '${name}'?`) && run(async () => {
                   await admin.deleteServer(name);
-                  go("/admin/mcp-servers");
+                  go("/settings/mcp-servers");
                 })}
               >
                 Delete

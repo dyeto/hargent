@@ -7,14 +7,12 @@ import {
   PanelLeft,
   Pencil,
   Search,
-  Plug,
   Settings,
   SquarePen,
   Trash2,
 } from "lucide-react";
 import { go } from "../lib/router";
 import { HINTS } from "../lib/shortcuts";
-import { ConnectionsDialog } from "./Connect";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 type Props = {
@@ -204,7 +202,6 @@ function ThreadRow(props: Props & { thread: Thread; active: boolean; archived: b
 
 function UserMenu({ me, onSignOut }: { me: Me | null; onSignOut: () => void }) {
   const [open, setOpen] = useState(false);
-  const [connections, setConnections] = useState(false);
   const name = me?.name || me?.email || "";
   const initials = name
     .split(/[\s@.]+/)
@@ -220,19 +217,10 @@ function UserMenu({ me, onSignOut }: { me: Me | null; onSignOut: () => void }) {
           <button
             role="menuitem"
             className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-zinc-100"
-            onClick={() => (setOpen(false), setConnections(true))}
+            onClick={() => go("/settings")}
           >
-            <Plug className="size-4" /> Connections
+            <Settings className="size-4" /> Settings
           </button>
-          {me?.roles.includes("admin") && (
-            <button
-              role="menuitem"
-              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-zinc-100"
-              onClick={() => go("/admin")}
-            >
-              <Settings className="size-4" /> Settings
-            </button>
-          )}
           <button
             role="menuitem"
             className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-zinc-100"
@@ -251,7 +239,6 @@ function UserMenu({ me, onSignOut }: { me: Me | null; onSignOut: () => void }) {
         <span className="grid size-7 place-items-center rounded-full bg-zinc-800 text-xs font-medium text-white">{initials || "?"}</span>
         <span className="truncate">{name}</span>
       </button>
-      {connections && <ConnectionsDialog onClose={() => setConnections(false)} />}
     </div>
   );
 }

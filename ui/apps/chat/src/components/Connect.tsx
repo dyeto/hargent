@@ -1,6 +1,6 @@
-import { type Connection, HargentApiError } from "@hargent/react";
-import { ExternalLink, KeyRound, Plug, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { HargentApiError } from "@hargent/react";
+import { ExternalLink, KeyRound, Plug } from "lucide-react";
+import { useState } from "react";
 import { client } from "../client";
 
 const CONNECTED = "hargent:mcp-connected";
@@ -141,69 +141,6 @@ export function ConnectCard({
         <button className="rounded-full px-3 py-1.5 text-sm text-zinc-600 hover:bg-zinc-200" onClick={() => onAnswer("declined")}>
           Not now
         </button>
-      </div>
-    </div>
-  );
-}
-
-/** From the user menu: every per-user server, connected or not. */
-export function ConnectionsDialog({ onClose }: { onClose: () => void }) {
-  const [list, setList] = useState<Connection[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const load = () => client.connections().then(setList, (err) => setError(errorText(err)));
-  useEffect(() => {
-    void load();
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
-  return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-black/30 p-4" onClick={onClose}>
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Connections"
-        className="max-h-[80vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-5 shadow-xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="mb-1 flex items-center justify-between">
-          <h2 className="text-base font-semibold">Connections</h2>
-          <button aria-label="Close" className="rounded-md p-1 text-zinc-500 hover:bg-zinc-100" onClick={onClose}>
-            <X className="size-4" />
-          </button>
-        </div>
-        <p className="mb-4 text-sm text-zinc-500">Accounts agents use on your behalf.</p>
-        {error && <p className="text-sm text-red-700">{error}</p>}
-        {list && list.length === 0 && <p className="text-sm text-zinc-500">No service needs your own account.</p>}
-        <ul className="divide-y divide-zinc-100">
-          {list?.map((c) => (
-            <li key={c.server} className="py-3">
-              <div className="flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <p className="text-sm font-medium">{c.title}</p>
-                  <p className="truncate text-xs text-zinc-500">
-                    {c.connected
-                      ? `Connected${c.last_used_at ? ` · last used ${new Date(c.last_used_at).toLocaleDateString()}` : ""}`
-                      : c.description || "Not connected"}
-                  </p>
-                </div>
-                {c.connected && (
-                  <button
-                    className="shrink-0 rounded-full border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100"
-                    onClick={() => client.disconnect(c.server).then(load, (err) => setError(errorText(err)))}
-                  >
-                    Disconnect
-                  </button>
-                )}
-              </div>
-              {!c.connected && (
-                <div className="mt-2">
-                  <ConnectAccount server={c.server} title={c.title} authType={c.auth_type} helpUrl={c.help_url} onConnected={load} />
-                </div>
-              )}
-            </li>
-          ))}
-        </ul>
       </div>
     </div>
   );
