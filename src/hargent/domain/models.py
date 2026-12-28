@@ -58,15 +58,15 @@ class User(DomainModel):
     roles: list[str]
     password_hash: str | None = None
     disabled: bool = False
+    must_change_password: bool = False
     created_at: datetime | None = None
 
     def to_principal(self, groups: list[str] | None = None) -> Principal:
+        claims: dict[str, Any] = {"email": self.email, "name": self.name}
+        if self.must_change_password:
+            claims["must_change_password"] = True
         return Principal(
-            id=self.id,
-            tenant_id=self.tenant_id,
-            roles=self.roles,
-            groups=groups or [],
-            claims={"email": self.email, "name": self.name},
+            id=self.id, tenant_id=self.tenant_id, roles=self.roles, groups=groups or [], claims=claims
         )
 
 

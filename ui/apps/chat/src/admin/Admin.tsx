@@ -1,6 +1,7 @@
-import { ArrowLeft, Bot, Cpu, Gauge, KeyRound, Link2, Plug, Share2, UsersRound, Users as UsersIcon } from "lucide-react";
+import { ArrowLeft, Bot, CircleUser, Cpu, Gauge, KeyRound, Link2, Plug, Share2, UsersRound, Users as UsersIcon } from "lucide-react";
 import { useEffect } from "react";
 import { go } from "../lib/router";
+import { Account } from "./Account";
 import { AgentForm, AgentList } from "./Agents";
 import { Connections } from "./Connections";
 import { McpServerForm, McpServerList } from "./McpServers";
@@ -12,6 +13,7 @@ import { Usage } from "./Usage";
 import { Users } from "./Users";
 
 const SECTIONS = [
+  { path: "/settings/account", label: "Account", icon: CircleUser, everyone: true },
   { path: "/settings/connections", label: "Connections", icon: Link2, everyone: true },
   { path: "/settings/shared-links", label: "Shared links", icon: Share2, everyone: true },
   { path: "/settings/agents", label: "Agents", icon: Bot },
@@ -24,7 +26,7 @@ const SECTIONS = [
 ];
 
 /** Settings: `/settings/<section>`, `/settings/<section>/new`, `/settings/<section>/<name>`. Everyone has
- * Connections and Shared links; admins also manage agents, MCP servers, models, users, groups, sign-in and
+ * Account, Connections and Shared links; admins also manage agents, MCP servers, models, users, groups, sign-in and
  * usage. */
 export function Settings({ path, isAdmin }: { path: string; isAdmin: boolean }) {
   const [, , section, item] = path.split("/").map(decodeURIComponent);
@@ -36,6 +38,7 @@ export function Settings({ path, isAdmin }: { path: string; isAdmin: boolean }) 
 
   const content = () => {
     const name = item === "new" ? undefined : item;
+    if (section === "account") return <Account />;
     if (section === "connections") return <Connections />;
     if (section === "shared-links") return <SharedLinks />;
     if (!isAdmin) return null;

@@ -80,7 +80,15 @@ class SqlUserRepo(_Repo):
             )
             return d.User.model_validate(row) if row else None
 
-    async def create(self, *, email: str, name: str, roles: list[str], password_hash: str | None) -> d.User:
+    async def create(
+        self,
+        *,
+        email: str,
+        name: str,
+        roles: list[str],
+        password_hash: str | None,
+        must_change_password: bool = False,
+    ) -> d.User:
         async with self.uow.session() as s:
             row = t.User(
                 tenant_id=self.tenant_id,
@@ -88,6 +96,7 @@ class SqlUserRepo(_Repo):
                 name=name,
                 roles=roles,
                 password_hash=password_hash,
+                must_change_password=must_change_password,
             )
             s.add(row)
             await s.flush()

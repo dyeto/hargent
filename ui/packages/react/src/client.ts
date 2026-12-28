@@ -68,6 +68,8 @@ export class HargentClient {
   setup = (token: string, email: string, name: string, password: string) =>
     this.request("POST", "/setup", { token, email, name, password });
   me = () => this.request<Me>("GET", "/api/v1/me");
+  changePassword = (currentPassword: string, newPassword: string) =>
+    this.request("POST", "/api/v1/me/password", { current_password: currentPassword, new_password: newPassword });
 
   // the user's connections to per-user MCP servers
   connections = async () => (await this.request<{ connections: Connection[] }>("GET", "/api/v1/me/connections")).connections;

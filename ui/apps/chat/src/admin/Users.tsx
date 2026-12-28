@@ -59,7 +59,7 @@ export function Users() {
             <Field label="Email">
               <input className={input} type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
             </Field>
-            <Field label="Password" hint="Generated; you can type another (at least 10 characters). Send it to the user.">
+            <Field label="Password" hint="Generated; you can type another (at least 10 characters). Send it to the user, who chooses their own at first sign-in.">
               <div className="flex gap-2">
                 <input
                   className={`${input} font-mono`}

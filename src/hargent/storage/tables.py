@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, DateTime, Float, ForeignKey, Index, String, Text, text
+from sqlalchemy import JSON, DateTime, Float, ForeignKey, Index, String, Text, false, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from hargent.domain.ids import DEFAULT_TENANT, new_id, utcnow
@@ -29,6 +29,8 @@ class User(Record, Base):
     roles: Mapped[list[Any]] = mapped_column(default=list)
     password_hash: Mapped[str | None] = mapped_column(String(300), default=None)
     disabled: Mapped[bool] = mapped_column(default=False)
+    # A password set by an admin: the user chooses their own at the next sign-in.
+    must_change_password: Mapped[bool] = mapped_column(default=False, server_default=false())
 
 
 class UserIdentity(Record, Base):

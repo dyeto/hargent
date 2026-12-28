@@ -8,9 +8,9 @@ import secrets
 
 from fastapi import Response
 
-from hargent.auth.passwords import hash_password
+from hargent.auth.passwords import hash_password, verify_password
 from hargent.auth.sessions import SessionManager
-from hargent.domain.errors import Conflict, Forbidden, Unauthenticated
+from hargent.domain.errors import Conflict, Forbidden, HargentError, Unauthenticated
 from hargent.domain.models import ExternalIdentity, User
 from hargent.interfaces.login_method import LoginMethod
 from hargent.interfaces.repositories import Repositories
@@ -37,6 +37,22 @@ class AuthService:
             raise Unauthenticated("Unknown or disabled user")
         await self.sessions.issue(response, user, identity.method)
         return user
+
+    async def change_password(self, user_id: str, current: str, new: str) -> None:
+        user = await self.repos.users.get(user_id)
+        if user is None or not user.password_hash:
+            raise Conflict(
+                "Your account has no password: you sign in with single sign-on", code="no_password"
+            )
+        if not verify_password(current, user.password_hash):
+            raise Forbidden("The current password is wrong", code="wrong_password")
+        if len(new) < MIN_PASSWORD_LENGTH:
+            raise HargentError(
+                f"The password needs at least {MIN_PASSWORD_LENGTH} characters", code="weak_password"
+            )
+        if new == current:
+            raise HargentError("Choose a password different from the current one", code="same_password")
+        await self.repos.users.update(user.id, password_hash=hash_password(new), must_change_password=False)
 
     async def user_for(self, identity: ExternalIdentity) -> User | None:
         """The user an identity signs in as. Local accounts sign in by email. An identity provider's

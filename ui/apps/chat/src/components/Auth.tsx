@@ -1,4 +1,3 @@
-import { HargentApiError } from "@hargent/react";
 import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 import { client } from "../client";
 
@@ -41,7 +40,7 @@ function useSubmit(action: () => Promise<unknown>, onDone: () => void) {
       await action();
       onDone();
     } catch (err) {
-      setError(err instanceof HargentApiError ? err.message : String(err));
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
@@ -60,6 +59,45 @@ function Submit({ busy, label, error }: { busy: boolean; label: string; error: s
         {busy ? "…" : label}
       </button>
     </>
+  );
+}
+
+/** Change one's password: at first sign-in after an admin set it, and in Settings → Account. */
+export function PasswordForm({ onDone, label = "Change password" }: { onDone: () => void; label?: string }) {
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const [repeat, setRepeat] = useState("");
+  const { error, busy, submit } = useSubmit(async () => {
+    if (next !== repeat) throw new Error("The new passwords do not match.");
+    await client.changePassword(current, next);
+    setCurrent("");
+    setNext("");
+    setRepeat("");
+  }, onDone);
+  return (
+    <form onSubmit={submit}>
+      <Field label="Current password" type="password" value={current} onChange={setCurrent} />
+      <Field label="New password" type="password" value={next} onChange={setNext} hint="At least 10 characters." />
+      <Field label="Repeat the new password" type="password" value={repeat} onChange={setRepeat} />
+      <Submit busy={busy} label={label} error={error} />
+    </form>
+  );
+}
+
+export function ChoosePassword({ onDone, onSignOut }: { onDone: () => void; onSignOut: () => void }) {
+  return (
+    <Card title="Choose your password" subtitle="An admin set your password. Choose your own to continue.">
+      <PasswordForm onDone={onDone} label="Save and continue" />
+      <button
+        className="mt-3 w-full text-center text-sm text-zinc-500 hover:text-zinc-900"
+        onClick={async () => {
+          await client.logout();
+          onSignOut();
+        }}
+      >
+        Sign out
+      </button>
+    </Card>
   );
 }
 

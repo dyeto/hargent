@@ -87,9 +87,28 @@ async def config(request: Request, p: CurrentPrincipal) -> dict[str, Any]:
     return {"chat": services(request).chat.model_dump()}
 
 
+class ChangePassword(BaseModel):
+    current_password: str
+    new_password: str
+
+
 @router.get("/me")
-async def me(p: CurrentPrincipal) -> dict[str, Any]:
-    return {"id": p.id, "roles": p.roles, "email": p.claims.get("email"), "name": p.claims.get("name")}
+async def me(request: Request, p: CurrentPrincipal) -> dict[str, Any]:
+    user = await services(request).repos.users.get(p.id)
+    return {
+        "id": p.id,
+        "roles": p.roles,
+        "email": p.claims.get("email"),
+        "name": p.claims.get("name"),
+        "has_password": bool(user and user.password_hash),
+        "must_change_password": bool(p.claims.get("must_change_password")),
+    }
+
+
+@router.post("/me/password", status_code=204)
+async def change_password(body: ChangePassword, request: Request, p: CurrentPrincipal) -> None:
+    """Change one's own password (local accounts)."""
+    await services(request).auth.change_password(p.id, body.current_password, body.new_password)
 
 
 @router.get("/agents")

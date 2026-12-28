@@ -2,23 +2,13 @@
 
 from __future__ import annotations
 
-import httpx
-
 from hargent import Agent
 from tests.conftest import running
-from tests.helpers import Api
+from tests.helpers import Api, signed_in
 
 
 async def sign_in(api: Api, email: str) -> tuple[Api, str]:
-    password = "user-password-1"
-    r = await api.post(
-        "/api/admin/users", {"email": email, "password": password, "name": email.split("@")[0]}
-    )
-    assert r.status_code == 201, r.text
-    client = httpx.AsyncClient(base_url=str(api.client.base_url), timeout=30)
-    user = Api(client)
-    await user.post("/auth/local/login", {"email": email, "password": password})
-    return user, r.json()["user"]["id"]
+    return await signed_in(api, email, "user-password-1", email.split("@")[0])
 
 
 async def agent_names(api: Api) -> list[str]:

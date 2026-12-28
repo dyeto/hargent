@@ -125,7 +125,16 @@ export type SharedChat = Omit<ShareLink, "thread_id"> & {
   tools: ToolInfo[];
 };
 
-export type Me = { id: string; email: string; name: string; roles: string[] };
+export type Me = {
+  id: string;
+  email: string;
+  name: string;
+  roles: string[];
+  /** A local account (single sign-on accounts have none). */
+  has_password: boolean;
+  /** The password was set by an admin: the user chooses their own before going on. */
+  must_change_password: boolean;
+};
 
 export type Answer = {
   type: Decision;

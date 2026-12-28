@@ -7,7 +7,7 @@ import httpx
 from hargent import Agent
 from hargent.config.settings import Settings
 from tests.conftest import running
-from tests.helpers import Api, run_ended
+from tests.helpers import Api, run_ended, signed_in
 
 
 async def ask(api: Api, text: str, thread_id: str | None = None) -> str:
@@ -27,12 +27,7 @@ def texts(share: dict) -> list[str]:
 
 
 async def other_user(api: Api, email: str) -> Api:
-    password = "user-password-1"
-    r = await api.post("/api/admin/users", {"email": email, "password": password})
-    assert r.status_code == 201, r.text
-    user = Api(httpx.AsyncClient(base_url=str(api.client.base_url), timeout=30))
-    await user.post("/auth/local/login", {"email": email, "password": password})
-    return user
+    return (await signed_in(api, email, "user-password-1"))[0]
 
 
 async def test_share_links(make_app):

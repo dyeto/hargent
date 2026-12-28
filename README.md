@@ -320,7 +320,7 @@ open a link; with `HARGENT_PUBLIC_SHARE=true`, anyone who has it. Each user find
 ## Admin console
 
 **Settings** opens from the user menu (`/settings`). Every user has **Connections** there (their own
-accounts on per-user MCP servers) and **Shared links**. Admins also manage, without restart:
+accounts on per-user MCP servers), **Shared links** and **Account** (change their password). Admins also manage, without restart:
 
 - **MCP servers**: URL, headers or per-user sign-in (OAuth or each user's API key), *Test & discover* to
   list the tools, and which tools ask for approval;
@@ -329,7 +329,8 @@ accounts on per-user MCP servers) and **Shared links**. Admins also manage, with
   instructions, default and other models, MCP servers (all or chosen tools), built-in tools,
   questions to the user, subagents, limits, suggested prompts, enabled. Saving a changed configuration
   publishes a new version: conversations keep their version and move with *Use latest version*;
-- **Users**: add (with a generated password to send), admin role, disable, and each user's groups;
+- **Users**: add (with a generated password to send; the user chooses their own at first sign-in), admin
+  role, disable, and each user's groups;
 - **Groups**: groups of users, made by hand, to choose who can use an agent;
 - **Sign-in**: the enabled login methods, read-only;
 - **Usage**: runs, tokens and cost per user, agent or model.

@@ -599,6 +599,7 @@ class AdminService:
             name=data.name,
             roles=["admin"] if data.admin else [],
             password_hash=hash_password(data.password),
+            must_change_password=True,
         )
         return _user_view(user)
 
@@ -621,6 +622,7 @@ class AdminService:
         if data.password is not None:
             _check_password(data.password)
             fields["password_hash"] = hash_password(data.password)
+            fields["must_change_password"] = user.id != actor.id
         if fields:
             await self.repos.users.update(user.id, **fields)
         updated = await self.repos.users.get(user.id)
