@@ -54,7 +54,7 @@ export function ProviderList() {
   }, []);
   return (
     <>
-      <PageHeader title="Models" action={<AddButton label="Add provider" to="/admin/models/new" />}>
+      <PageHeader title="Models" action={<AddButton label="Add provider" to="/settings/models/new" />}>
         <p className="mt-1 text-sm text-zinc-500">
           Model providers; agents use their models as <code>provider:model</code>.
         </p>
@@ -65,7 +65,7 @@ export function ProviderList() {
           {providers.map((p) => (
             <Row
               key={p.name}
-              onClick={() => go(`/admin/models/${encodeURIComponent(p.name)}`)}
+              onClick={() => go(`/settings/models/${encodeURIComponent(p.name)}`)}
               title={p.name}
               badges={<SourceBadge source={p.source} />}
               meta={`${TYPES[p.type]}${p.base_url ? ` · ${p.base_url}` : ""} · ${
@@ -122,7 +122,7 @@ export function ProviderForm({ name }: { name?: string }) {
 
   return (
     <>
-      <PageHeader title={name ?? "New model provider"} back="/admin/models" />
+      <PageHeader title={name ?? "New model provider"} back="/settings/models" />
       {current && <ReadOnlyNotice source={current.source} />}
       <div className="space-y-4">
         <Section title="Connection">
@@ -241,7 +241,7 @@ export function ProviderForm({ name }: { name?: string }) {
               disabled={busy || !form.name}
               onClick={() => run(async () => {
                 await admin.saveProvider(body(), name);
-                go("/admin/models");
+                go("/settings/models");
               })}
             >
               Save
@@ -252,7 +252,7 @@ export function ProviderForm({ name }: { name?: string }) {
                 disabled={busy}
                 onClick={() => confirm(`Delete provider '${name}'?`) && run(async () => {
                   await admin.deleteProvider(name);
-                  go("/admin/models");
+                  go("/settings/models");
                 })}
               >
                 Delete

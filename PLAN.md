@@ -57,7 +57,7 @@ Built so far: local login + setup (CSRF, setup token), threads and runs (one act
 - DB tables + repos: Agent/AgentVersion, McpServer, ModelProviderConfig; `SecretBox` for API keys (19.3)
 - `/api/admin` CRUD + "Test & discover" for MCP servers and models; agent publish → thread "Use latest version"
 - Registry reads DB agents next to code agents; graph cache invalidated on version change
-- Admin pages in the chat app (`/admin`, from the user menu for admins): models, MCP servers (tools + approval
+- Admin pages in the chat app (Settings, `/settings`, from the user menu): models, MCP servers (tools + approval
   rules), agents, users (list, create, change role, disable); resources from code or `hargent.yaml` read-only,
   database entries with the same name refused
 - MCP user-input hardening: http/sse only, https outside localhost, domain allow-list (11.1)
@@ -89,11 +89,21 @@ Built so far: local login + setup (CSRF, setup token), threads and runs (one act
   renders, and a user switches the thread's model within `allowed_models`
 
 ## 6. Per-user MCP connections and OAuth (11.2, 11.4)
-- User-scope connections (pool keys and `ConnectionScope` exist), `TokenStore` (encrypted), `OAuthClientProvider`, `/auth/mcp/callback`
-- `McpAuthMiddleware` → `mcp_auth` inbox item → resume after login; `GET /me/connections`
-- `PUT /me/mcp/{server}/vars` for per-user MCP variables and API keys (14.1)
-- Pool hardening: max concurrent connects, circuit breaker, `tools/list_changed`; "allow for this thread" (11.2, 11.5)
-- Done when: a user connects their own Jira/GitLab account from the chat
+- Only admins add MCP servers. A server is per-user when the admin sets `auth_type: oauth` or `auth_type: api_key`
+  (`api_key: {header, scheme, help_url}`, with a link to where users get one); other servers stay shared
+- Connect card: the first tool call to a per-user server without a connection pauses the run (`mcp_auth` inbox
+  item); the user signs in with OAuth in a popup or pastes their key, and the run resumes
+- OAuth: discovery with the MCP SDK helpers, `/auth/mcp/callback`; the client registration is made once per server
+  and kept, encrypted (`McpOAuthClient`)
+- Storage: `McpCredential`, one row per user and server (OAuth tokens or the key, encrypted; a refresh rewrites
+  the row); `OAuthFlow`, one short-lived row per sign-in in progress (state, PKCE verifier)
+- User-scope connections (pool keys and `ConnectionScope` exist): every call runs as the user
+- Connections in Settings, for every user; the only section non-admins see (`GET /me/connections`,
+  `PUT /me/mcp/{server}/key`, disconnect); a rejected token or key shows the Connect card again
+- Pool hardening: max concurrent connects, circuit breaker, `tools/list_changed` (11.2, 11.5)
+- Approvals: "allow for this thread" (11.5)
+- Plugins and their catalog are step 8
+- Done when: a user connects their own Jira account from the chat and the agent works with their tickets
 
 ## 7. Identity and access (13.1, 13.3, 5.4)
 - Login methods: OIDC, LDAP, SAML; `ServiceTokenVerifier` for external service tokens; dev-only `none` mode

@@ -4,12 +4,15 @@ Interrupt shapes handled:
 - batch approval (`HumanInTheLoopMiddleware`, deepagents `interrupt_on`): `{action_requests, review_configs}`,
   one item per action, resumed with `{"decisions": [...]}` in action order;
 - per-call approval: `{type: "tool_approval", tool_call_id, name, args, ...}`, resumed with one decision;
+- `{kind: "mcp_auth", server, title, auth_type, help_url}` (an MCP tool whose user has not connected
+  to its per-user server): one `mcp_auth` item, resumed with "connected" once they have;
 - `{kind: "question", question, options}` (the `ask_user` tool) and anything else (e.g. a question from
   `interrupt(...)` in a graph): one `question` item, resumed with the `value` of the answer.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import timedelta
 from typing import Any
 
@@ -29,7 +32,8 @@ ALL_DECISIONS = ["approve", "edit", "reject", "respond"]
 class Answer(BaseModel):
     """Answer to one inbox item.
 
-    Tool approvals: `type` in allowed_decisions; `args` for edit; `message` for reject/respond.
+    Tool approvals: `type` in allowed_decisions; `args` for edit; `message` for reject/respond;
+    `allow_thread` with approve: the tool runs without asking for the rest of the thread.
     Questions: `value`.
     """
 
@@ -37,6 +41,7 @@ class Answer(BaseModel):
     args: dict[str, Any] | None = None
     message: str | None = None
     value: Any = None
+    allow_thread: bool = False
 
 
 EXPIRED_APPROVAL = "The approval request expired before anyone answered."
@@ -54,12 +59,21 @@ class InboxService:
     # --- creation ------------------------------------------------------------------------------
 
     async def create_items(
-        self, run: Run, interrupts: list[Interrupt], tool_calls: list[dict[str, Any]]
+        self,
+        run: Run,
+        interrupts: list[Interrupt],
+        tool_calls: list[dict[str, Any]],
+        allowed: Callable[[str], bool] = lambda _tool: False,
     ) -> list[InboxItem]:
+        """Items for the run's interrupts. Approvals of tools `allowed` for the thread are recorded as
+        approved, without asking."""
         unused = list(tool_calls)
         rows: list[dict[str, Any]] = []
         for intr in interrupts:
             rows.extend(self._items_for(run, intr, unused))
+        for row in rows:
+            if row["kind"] == "tool_approval" and allowed(row["payload"]["action"]["name"]):
+                row.update(status="resolved", response={"type": "approve"}, responded_by=None)
         if self.expiry_s:
             expires_at = utcnow() + timedelta(seconds=self.expiry_s)
             for row in rows:
@@ -68,6 +82,8 @@ class InboxService:
         async with self.repos.transaction():
             items = await self.repos.inbox.create_many(rows)
         for item in items:
+            if item.status != "pending":
+                continue
             await self.events.append(
                 run.thread_id, "inbox.created", {"item_id": item.id, **item.payload}, run_id=run.id
             )
@@ -107,6 +123,30 @@ class InboxService:
                     "kind": "tool_approval",
                     "allowed_decisions": allowed,
                     "payload": {**_approval_payload(intr.id, 0, action, allowed, call), "mode": "per_call"},
+                }
+            ]
+        if isinstance(value, dict) and value.get("kind") == "mcp_auth":
+            payload = {
+                "interrupt_id": intr.id,
+                "action_index": 0,
+                "kind": "mcp_auth",
+                "reason": "mcp_auth",
+                "message": f"Connect your {value['title']} account to continue.",
+                "server": value["server"],
+                "title": value["title"],
+                "auth_type": value["auth_type"],
+                "help_url": value.get("help_url") or "",
+                "allowed_decisions": ["respond"],
+                "expires_at": None,
+                "metadata": {},
+            }
+            return [
+                {
+                    **base,
+                    "action_index": 0,
+                    "kind": "mcp_auth",
+                    "allowed_decisions": ["respond"],
+                    "payload": payload,
                 }
             ]
         asked = isinstance(value, dict) and value.get("kind") == "question"
@@ -167,7 +207,7 @@ class InboxService:
             )
         if any(i.status == "pending" for i in items):
             return None
-        return {"run_id": run_id, "resume": _resume_map(items)}
+        return {"run_id": run_id, "resume": resume_map(items)}
 
     async def expire_due(self) -> list[dict[str, Any]]:
         """Expire pending items past their `expires_at`: approvals are rejected, questions get no answer.
@@ -181,7 +221,7 @@ class InboxService:
             for run_id, thread_id in runs.items():
                 items = await self.repos.inbox.list_for_run(run_id)
                 if not any(i.status == "pending" for i in items):
-                    settled.append({"thread_id": thread_id, "run_id": run_id, "resume": _resume_map(items)})
+                    settled.append({"thread_id": thread_id, "run_id": run_id, "resume": resume_map(items)})
         for item in expired:
             await self.events.append(
                 item.thread_id,
@@ -264,7 +304,7 @@ def _validate(item: InboxItem, answer: Answer) -> dict[str, Any]:
     return {"type": "respond", "message": answer.message}
 
 
-def _resume_map(items: list[InboxItem]) -> dict[str, Any]:
+def resume_map(items: list[InboxItem]) -> dict[str, Any]:
     """Interrupt id → resume value, from resolved items (cancelled items reject)."""
     by_interrupt: dict[str, list[InboxItem]] = {}
     for item in items:
@@ -273,7 +313,7 @@ def _resume_map(items: list[InboxItem]) -> dict[str, Any]:
     for interrupt_id, group in by_interrupt.items():
         group.sort(key=lambda i: i.action_index)
         first = group[0]
-        if first.kind == "question":
+        if first.kind in ("question", "mcp_auth"):
             resume[interrupt_id] = (first.response or {}).get("value")
         elif first.payload.get("mode") == "per_call":
             resume[interrupt_id] = first.response or {"type": "reject"}

@@ -20,6 +20,7 @@ from hargent.admin.service import AdminService
 from hargent.api import errors
 from hargent.api.admin import router as admin_router
 from hargent.api.auth import build_auth_router
+from hargent.api.connections import router as connections_router
 from hargent.api.v1 import router as v1_router
 from hargent.auth.local import LocalLogin
 from hargent.auth.policy import DefaultPolicy
@@ -35,6 +36,7 @@ from hargent.domain.model_provider import ModelProviderConfig
 from hargent.domain.usage import ChatSettings, UsageView
 from hargent.events.bus import InMemoryEventBus
 from hargent.events.log import EventLog
+from hargent.execution.approvals import ThreadApprovals
 from hargent.execution.local import LocalExecutor
 from hargent.execution.runs import RunRunner, RunService
 from hargent.inbox.service import InboxService
@@ -45,6 +47,7 @@ from hargent.interfaces.login_method import LoginMethod
 from hargent.interfaces.model_provider import ModelProvider
 from hargent.interfaces.policy_provider import PolicyProvider
 from hargent.interfaces.repositories import Repositories
+from hargent.mcp.connections import Connections
 from hargent.mcp.pool import SessionPool
 from hargent.mcp.provider import McpToolProvider
 from hargent.runtime.models import DefaultModelProvider
@@ -69,6 +72,8 @@ class Services:
     checkpoints: CheckpointStore
     models: ModelProvider
     mcp_pool: SessionPool
+    mcp: McpToolProvider
+    connections: Connections
     tools: DefaultToolProvider
     policy: PolicyProvider
     agents: AgentRegistry
@@ -136,7 +141,9 @@ class Hargent:
             model_provider: ModelProvider = models
         else:
             model_provider = DefaultModelProvider(model_providers, models)
-        pool = SessionPool()
+        box = LocalSecretBox(s.resolved_secret_key)
+        connections = Connections(repos, box)
+        pool = SessionPool(connections=connections)
         mcp_provider = McpToolProvider(_check_servers(agents, mcp_servers), pool)
         tool_provider = DefaultToolProvider(mcp_provider)
         policy_provider = policy or DefaultPolicy()
@@ -150,8 +157,17 @@ class Hargent:
             chat_prompt=chat.prompt(),
         )
         registry = AgentRegistry(agents, deps)
+
+        def tools_changed(server: McpServer) -> None:
+            mcp_provider.catalog.invalidate(server.id)
+            registry.invalidate()
+
+        pool.on_tools_changed = tools_changed
         inbox = InboxService(repos, events, expiry_s=s.inbox_expiry_s)
-        runs = RunService(repos, events, inbox, registry, policy_provider, s.default_model, model_provider)
+        approvals = ThreadApprovals(mcp_provider.servers.get)
+        runs = RunService(
+            repos, events, inbox, registry, policy_provider, s.default_model, model_provider, approvals
+        )
         price_of = getattr(model_provider, "price", lambda _ref: None)
         executor = LocalExecutor(
             RunRunner(
@@ -163,6 +179,7 @@ class Hargent:
                 timeout_s=s.run_timeout_s,
                 price_of=price_of,
                 usage_view=UsageView(chat.show_usage, price_of),
+                approvals=approvals,
             )
         )
         runs.executor = executor
@@ -170,7 +187,7 @@ class Hargent:
         auth = AuthService(repos, sessions, login if login is not None else [LocalLogin(repos)])
         admin = AdminService(
             repos,
-            LocalSecretBox(s.resolved_secret_key),
+            box,
             s,
             model_provider if isinstance(model_provider, DefaultModelProvider) else None,
             mcp_provider,
@@ -188,6 +205,8 @@ class Hargent:
             checkpoints=checkpoint_store,
             models=model_provider,
             mcp_pool=pool,
+            mcp=mcp_provider,
+            connections=connections,
             tools=tool_provider,
             policy=policy_provider,
             agents=registry,
@@ -235,6 +254,7 @@ class Hargent:
         app.include_router(build_auth_router(svc))
         app.include_router(v1_router)
         app.include_router(admin_router)
+        app.include_router(connections_router)
 
         @app.get("/healthz", include_in_schema=False)
         async def healthz() -> dict[str, str]:

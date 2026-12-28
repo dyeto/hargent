@@ -17,8 +17,10 @@ from hargent.domain.models import (
     InboxItem,
     Run,
     StoredAgent,
+    StoredCredential,
     StoredMcpServer,
     StoredModelProvider,
+    StoredOAuthFlow,
     Thread,
     User,
 )
@@ -173,6 +175,48 @@ class UsageRepo(Protocol):
         ...
 
 
+class CredentialRepo(Protocol):
+    """Users' own connections to per-user MCP servers, one per user and server."""
+
+    async def get(self, user_id: str, server: str) -> StoredCredential | None: ...
+    async def put(
+        self, user_id: str, server: str, *, kind: str, secret: str, expires_at: datetime | None
+    ) -> None:
+        """Create or replace."""
+        ...
+
+    async def touch(self, user_id: str, server: str) -> None:
+        """Record that the connection was used now."""
+        ...
+
+    async def delete(self, user_id: str, server: str) -> None: ...
+    async def delete_server(self, server: str) -> None:
+        """Every user's connection to a server (its sign-in settings changed or it was removed)."""
+        ...
+
+    async def for_user(self, user_id: str) -> list[StoredCredential]: ...
+    async def users_of(self, server: str) -> list[str]:
+        """Users connected to a server, most recently used first."""
+        ...
+
+
+class OAuthFlowRepo(Protocol):
+    async def create(
+        self, *, state: str, user_id: str, server: str, secret: str, expires_at: datetime
+    ) -> None: ...
+    async def claim(self, state: str, now: datetime) -> StoredOAuthFlow | None:
+        """Remove the flow and return it, if it exists and has not expired (a state is used once)."""
+        ...
+
+
+class OAuthClientRepo(Protocol):
+    """Hargent's client registration per MCP server (sealed)."""
+
+    async def get(self, server: str) -> str | None: ...
+    async def put(self, server: str, secret: str) -> None: ...
+    async def delete(self, server: str) -> None: ...
+
+
 class Repositories(Protocol):
     users: UserRepo
     sessions: SessionRepo
@@ -185,6 +229,9 @@ class Repositories(Protocol):
     mcp_servers: McpServerRepo
     model_providers: ModelProviderRepo
     usage: UsageRepo
+    credentials: CredentialRepo
+    oauth_flows: OAuthFlowRepo
+    oauth_clients: OAuthClientRepo
 
     def transaction(self) -> AbstractAsyncContextManager[None]: ...
     async def migrate(self) -> None: ...

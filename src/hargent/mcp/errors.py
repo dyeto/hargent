@@ -7,6 +7,10 @@ class McpTemporarilyUnavailable(Exception):
     """The server could not be reached; retry later."""
 
 
+class McpCallFailed(Exception):
+    """The connection broke during a call; the message says why (e.g. the server's HTTP error)."""
+
+
 class McpAuthRequired(Exception):
     """The user has no valid connection to a user-scope server."""
 

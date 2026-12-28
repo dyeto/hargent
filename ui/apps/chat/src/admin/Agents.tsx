@@ -65,14 +65,14 @@ export function AgentList() {
   }, []);
   return (
     <>
-      <PageHeader title="Agents" action={<AddButton label="Add agent" to="/admin/agents/new" />} />
+      <PageHeader title="Agents" action={<AddButton label="Add agent" to="/settings/agents/new" />} />
       <ErrorText error={error} />
       {agents && (
         <List empty="No agents yet.">
           {agents.map((a) => (
             <Row
               key={a.name}
-              onClick={() => go(`/admin/agents/${encodeURIComponent(a.name)}`)}
+              onClick={() => go(`/settings/agents/${encodeURIComponent(a.name)}`)}
               title={a.title || a.name}
               badges={
                 <>
@@ -157,7 +157,7 @@ export function AgentForm({ name }: { name?: string }) {
         allowed_models: form.allowed_models.filter((s) => s.trim()),
       };
       const agent = await admin.saveAgent(body, name);
-      if (!name) return go(`/admin/agents/${encodeURIComponent(agent.name)}`);
+      if (!name) return go(`/settings/agents/${encodeURIComponent(agent.name)}`);
       setCurrent(agent);
       setForm(toInput(agent));
       setSaved(agent.version !== current?.version ? `Saved: version ${agent.version} published.` : "Saved.");
@@ -171,7 +171,7 @@ export function AgentForm({ name }: { name?: string }) {
   if (current?.kind === "langgraph")
     return (
       <>
-        <PageHeader title={current.title || current.name} back="/admin/agents" />
+        <PageHeader title={current.title || current.name} back="/settings/agents" />
         <ReadOnlyNotice source={current.source} />
         <p className="text-sm text-zinc-600">A LangGraph graph written in code. Its tools and models are set in code.</p>
       </>
@@ -179,7 +179,7 @@ export function AgentForm({ name }: { name?: string }) {
 
   return (
     <>
-      <PageHeader title={name ? current?.title || name : "New agent"} back="/admin/agents">
+      <PageHeader title={name ? current?.title || name : "New agent"} back="/settings/agents">
         {current && <p className="mt-1 text-sm text-zinc-500">Version {current.version}. Saving a changed configuration publishes a new version; conversations move to it with "Use latest version".</p>}
       </PageHeader>
       {current && <ReadOnlyNotice source={current.source} />}
@@ -322,7 +322,7 @@ export function AgentForm({ name }: { name?: string }) {
                   if (!confirm(`Delete agent '${name}'?`)) return;
                   try {
                     await admin.deleteAgent(name);
-                    go("/admin/agents");
+                    go("/settings/agents");
                   } catch (e) {
                     setError(message(e));
                   }

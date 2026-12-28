@@ -68,7 +68,7 @@ hargent/
 ├── ui/                        # pnpm workspace
 │   ├── packages/react/        # @hargent/react: runtime hook, SSE client, store, components
 │   ├── packages/embed/        # @hargent/embed: script-tag widget (shadow DOM)
-│   └── apps/chat/             # ChatGPT-like app, with the admin console at /admin
+│   └── apps/chat/             # ChatGPT-like app, with settings at /settings
 ├── catalog/                   # plugin catalog (YAML): MCP servers, skills, plugins
 ├── deploy/                    # Dockerfile, docker-compose.yml, Helm chart
 ├── examples/                  # custom LangGraph agent, custom auth, custom sandbox
@@ -97,7 +97,7 @@ The chat app (admin console included) is built into static assets served by the 
 │  Scheduler           │  Hargent middleware      │  Translators (Hargent, AG-UI, LG)   │
 ├──────────────────────┴──────────────────────────┴─────────────────────────────────────┤
 │ Interfaces: LoginMethod · PolicyProvider · Repositories · CheckpointStore ·          │
-│ ToolProvider · McpConnectionPool · TokenStore · SkillProvider · SandboxProvider ·     │
+│ ToolProvider · McpConnectionPool · SkillProvider · SandboxProvider ·                  │
 │ ModelProvider · SecretBox · AuditSink · Executor · EventBus                           │
 ├───────────────────────────────────────────────────────────────────────────────────────┤
 │ Defaults: Postgres/SQLite · Redis/in-process · Docker sandbox · OIDC/JWT/API keys ·   │
@@ -130,7 +130,7 @@ All records carry `id` (UUIDv7), `tenant_id`, `created_at`, `updated_at`. Secret
 |---|---|
 | **Agent** | `name` (slug, unique per tenant), `title`, `description`, `icon`, `starters` (suggested first messages on the new-conversation screen), `kind` (`builtin` \| `langgraph`), `spec` (AgentSpec, versioned, `builtin` kind), `owner_id`, `enabled`. `langgraph` agents are registered from code at startup (`LangGraphAgent(name=..., graph=...)`); their row stores name, title and permissions, and is read-only in the admin UI |
 | **AgentVersion** | `agent_id`, `version` (int), `spec` (frozen), `created_by` |
-| **Thread** | `agent_id`, `agent_version` (pinned), `owner_id`, `title` (generated from the first user message by the thread's model when the run starts; first line of the message as fallback; editable), `model_override` (optional, one of the agent's `allowed_models`), `status` (`idle` \| `busy` \| `interrupted` \| `error`), `metadata`, `last_seq`, `archived` |
+| **Thread** | `agent_id`, `agent_version` (pinned), `owner_id`, `title` (generated from the first user message by the thread's model when the run starts; first line of the message as fallback; editable), `model_override` (optional, one of the agent's `allowed_models`), `status` (`idle` \| `busy` \| `interrupted` \| `error`), `metadata`, `last_seq`, `archived`, `allowed_tools` ("allow for this thread": tool → version of its source) |
 | **Run** | `thread_id`, `agent_version`, `model` (resolved model ref), `status` (`pending` \| `running` \| `interrupted` \| `completed` \| `failed` \| `cancelled`), `input`, `resume` (map interrupt_id → value), `parent_run_id`, `claimed_by`, `lease_expires_at`, `attempt`, `error`, `source` (`user` \| `schedule` \| `api`), `started_at`, `ended_at` |
 | **RunUsage** | `run_id`, `thread_id`, `user_id`, `agent_id`, `model` (model ref), `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `reasoning_tokens`, `cost` (USD, from the model's `price`; null without one), `created_at`; one row per run and model, so totals per user, agent or model are plain sums |
 | **Event** | `thread_id`, `run_id`, `seq` (per thread, monotonic), `type`, `data` (JSON), `namespace` (subgraph path), `created_at` |
@@ -193,8 +193,9 @@ Agent(
 
 | Entity | Fields |
 |---|---|
-| **McpServer** | `name` (unique per tenant), `title`, `description`, `icon`, `transport` (`http` \| `sse` \| `stdio`), `url`, `command`/`args`/`env`/`cwd` (stdio, admin + YAML only), `headers` (secret), `auth_type` (`none` \| `header` \| `oauth` \| `obo`), `api_key` (`{source: admin\|user, scheme, header}`), `oauth` (`client_id`, `client_secret` secret, `scopes`, `audience`, optional endpoints), `user_vars` (schema: `title`, `description`, `sensitive`, `optional`), `tool_filter` (`include`, `exclude`; glob or regex), `approval_rules`, `timeouts` (`connect`, `call`, `sse_read`), `scope` (derived: `app` \| `user`), `source` (`yaml` \| `ui` \| `plugin`), `enabled`, `version`, `owner_id` |
-| **McpCredential** | `user_id`, `server_id`, `kind` (`access` \| `refresh` \| `client_registration` \| `user_var` \| `api_key`), `key`, `value` (secret), `expires_at`; unique `(user, server, kind, key)` |
+| **McpServer** | `name` (unique per tenant), `title`, `description`, `icon`, `transport` (`http` \| `sse` \| `stdio`), `url`, `command`/`args`/`env`/`cwd` (stdio, admin + YAML only), `headers` (secret), `auth_type` (`none`: one shared connection, with `headers` \| `oauth` \| `api_key`: each user's own key \| `obo`), `api_key` (`{header, scheme, help_url}`), `oauth` (`client_id`, `client_secret` secret, `scopes`, `audience`, optional endpoints), `tool_filter` (`include`, `exclude`; glob or regex), `approval_rules`, `timeouts` (`connect`, `call`, `sse_read`), `scope` (derived: `app` \| `user`), `source` (`yaml` \| `ui` \| `plugin`), `enabled`, `version`, `owner_id` |
+| **McpCredential** | `user_id`, `server_id`, `kind` (`oauth` \| `api_key`), `secret` (encrypted: the OAuth access and refresh tokens, or the key), `expires_at`, `last_used_at`; unique `(user, server)`, so a refresh rewrites one row |
+| **McpOAuthClient** | `server`, `secret` (the client registration Hargent made with the server's authorization server, shared by all users); unique per server |
 | **OAuthFlow** | `state`, `user_id`, `server_id`, `code_verifier` (secret), `return_to`, `inbox_item_id`, `expires_at` (TTL 15 min) |
 | **Skill** | `name`, `title`, `description`, `body` (SKILL.md), `frontmatter`, `allowed_tools`, `category`, `source` (`inline` \| `upload` \| `git`), `source_ref` (`repo`, `ref`, `path`, `sha`), `always_apply`, `model_invocable`, `user_invocable`, `version`, `owner_id` |
 | **SkillFile** | `skill_id`, `path`, `content` or `blob_key`, `mime_type`, `is_binary`, `is_executable` |
@@ -337,10 +338,8 @@ class McpConnectionPool(Protocol):
     async def invalidate(self, server_id: str, user_id: str | None = None) -> None: ...
     async def close(self) -> None: ...
 
-class TokenStore(Protocol):                          # backs the MCP SDK TokenStorage
-    async def get(self, user_id: str, server_id: str) -> OAuthTokens | None: ...
-    async def set(self, user_id: str, server_id: str, tokens: OAuthTokens) -> None: ...
-    async def refresh_lock(self, user_id: str, server_id: str) -> AsyncContextManager[None]: ...
+# A user-scope session signs its requests with the user's own token or key, read fresh from
+# `Connections` (hargent.mcp.connections), which keeps them sealed through `Repositories.credentials`.
 
 class SkillProvider(Protocol):
     async def catalog(self, ctx: RunContext, spec: AgentSpec) -> list[SkillMeta]: ...
@@ -412,7 +411,6 @@ deepagents is used as a **graph factory**: `create_deep_agent(...)` returns a st
 | Middleware | Hook | Role |
 |---|---|---|
 | `ToolFilterMiddleware` | `wrap_model_call`, `wrap_tool_call` | Per-run tool allow-list (permissions, spec include/exclude); removes built-in tools not enabled in `builtin_tools`; policy **deny** rules remove the tool here |
-| `McpAuthMiddleware` | `wrap_tool_call` | `McpAuthRequired` from the pool → `interrupt()` with `kind=mcp_auth` + authorization URL; re-executes after resume |
 | `ModelSelectMiddleware` | `wrap_model_call` | Resolves the model per run (`thread.model_override` › agent `model` › `HARGENT_DEFAULT_MODEL`) through `ModelProvider` and calls `request.override(model=...)`; clients are cached per model ref |
 | `ClientToolMiddleware` | `wrap_tool_call` | Spec `client` tools → `interrupt()` with `kind=client_tool`; the UI executes the tool and answers through the inbox; the answer becomes the tool result |
 | `FilesystemMiddleware` (deepagents) | `wrap_tool_call` | Large results: over `context.large_result_tokens` (default `HARGENT_LARGE_RESULT_TOKENS`) a result is stored as a file under `/large_tool_results/`; the model gets a head/tail preview and the path, and reads the rest with `read_file` |
@@ -530,7 +528,7 @@ Approval interrupts come from LangChain's `HumanInTheLoopMiddleware`: **one inte
    | Source | Interrupt value | Inbox items |
    |---|---|---|
    | Tool approval (`HumanInTheLoopMiddleware` via `interrupt_on`) | `{action_requests: [{name, args, description}], review_configs: [{action_name, allowed_decisions}]}` | one per action request |
-   | MCP auth (`McpAuthMiddleware`) | `{kind: "mcp_auth", server, authorization_url}` | one |
+   | MCP connection (`McpTool` of a per-user server) | `{kind: "mcp_auth", server, title, auth_type, help_url}` | one |
    | Question to the user (`ask_user` tool) | `{kind: "question", question, options?, response_schema?}` | one |
    | Client tool | `{kind: "client_tool", tool_call_id, name, args}` | one |
    | Per-call tool approval (`LangGraphDeps.tools`, `HumanInTheLoopMiddleware` `per_call`) | `{type: "tool_approval", tool_call_id, name, args, description}` | one |
@@ -562,7 +560,8 @@ All sources fill one server registry keyed by `name`. The name is required (tool
 
 ### 11.2 Connection scope and pool
 
-- `scope = user` when `auth_type in {oauth, obo}`, `api_key.source == user`, or `user_vars` present; otherwise `app`.
+- `scope = user` when `auth_type` is `oauth`, `api_key` or `obo`; otherwise `app`. Only admins add servers.
+- A user-scope server lists its tools with a connected user's credentials (the list is the same for everyone); until someone connects, it has no tools.
 - Pool key: `(server_id, server.version)` for app scope, `(server_id, server.version, user_id)` for user scope.
 - Persistent `ClientSession`s with idle timeout (default 15 min), serialized lifecycle per key, max concurrent connects, circuit breaker with exponential backoff (30 s → 5 min).
 - `tools/list` capped (pages, count, bytes, time) and cached per key; invalidated on version change or `notifications/tools/list_changed`.
@@ -576,17 +575,19 @@ Tools bound into a cached graph must not hold a session. Hargent therefore creat
   - user-scope servers: discovered with an admin connection when available, otherwise saved from the first user who connects; the admin console can trigger discovery ("Test & discover").
   - Until a catalog exists, the server contributes a single placeholder tool (`<server>__connect`) that raises `McpAuthRequired`, so the user is prompted to connect.
 - **`McpTool`** (a `BaseTool`) — built from the catalog; at call time it reads the principal from `ToolRuntime` / `RunContext`, gets the right `ClientSession` from `McpConnectionPool` (app or user scope), calls `tools/call` with a per-call timeout, and converts the result like `langchain_mcp_adapters` does (text / structured content / errors).
+- A call that fails (an HTTP error from the server, which ends the connection; a timeout; an unreachable server) ends at once and becomes the tool's error result, with the server's answer (status, `WWW-Authenticate`, start of the body); the run goes on and the next call reconnects.
 - `langchain-mcp-adapters` provides result conversion and transport helpers.
-- A user without a valid connection to a user-scope server: the tool raises `McpAuthRequired` → `McpAuthMiddleware` → inbox item → resume after OAuth.
+- A user without a valid connection to a user-scope server: the `McpTool` calls `interrupt()` with `kind=mcp_auth` → inbox item (the connect card) → resumed once the user has connected; then the call runs.
 - Catalog changes bump `server.version` → agents using the server rebuild on next run.
 - Tools are identified structurally as `(server_id, tool_name)`; the model-facing name is `<server>__<tool>` (sanitized, length-limited).
 
 ### 11.4 OAuth
 
-- MCP SDK `OAuthClientProvider` with Hargent `TokenStore` (DB, encrypted).
-- Discovery → dynamic client registration (cached per server as `client_registration` credential) or pre-configured client → PKCE → `OAuthFlow` row → `GET /auth/mcp/callback` (claims the flow atomically) → tokens stored per `(user, server)`.
-- Refresh under `TokenStore.refresh_lock` (one in-flight refresh per user/server, DB or Redis lease).
-- Errors: `McpAuthRequired` (→ inbox item with authorization URL) vs `McpTemporarilyUnavailable` (→ retry/backoff); a 401 during a call triggers `McpAuthRequired`.
+- `Connections` runs the flow with the MCP SDK discovery helpers; tokens and keys are sealed in `McpCredential`.
+- Discovery → dynamic client registration (made once per server, kept in `McpOAuthClient`) or pre-configured client → PKCE → `OAuthFlow` row → `GET /auth/mcp/callback` (claims the flow atomically) → tokens stored per `(user, server)`.
+- A token is refreshed shortly before it expires, under a lock per (user, server): in-process with one instance, a DB or Redis lease with several.
+- Errors: `McpAuthRequired` (→ `mcp_auth` inbox item: the chat's connect card) vs `McpTemporarilyUnavailable` (→ retry/backoff); a 401 during a call triggers `McpAuthRequired`.
+- Personal API keys (`auth_type: api_key`): the connect card asks for the key (with `help_url`); it is stored in `McpCredential` and sent in `api_key.header` with `scheme`; a 401 drops it and asks again.
 - `obo`: exchange the user's IdP token for a downstream token (token exchange), using the IdP tokens kept at login (`IdentityToken`).
 
 ### 11.5 Approval rules
@@ -594,7 +595,7 @@ Tools bound into a cached graph must not hold a session. Hargent therefore creat
 - Rule format: `mcp:<server>:<tool-glob>`, `code:<tool-glob>`, `builtin:<tool-glob>` → `allow` | `ask` | `deny`; plus tag rules from MCP tool annotations: `@read_only`, `@write`, `@destructive`.
 - The `approval` lists in the spec and in `code_tools` are shorthand for `ask` rules on that source.
 - Evaluation order: deny → ask → allow; default from settings (`ask` for `@write` and `@destructive`).
-- "Allow for this thread" decisions are stored on the thread and **invalidated when the server version changes**.
+- "Allow for this thread" decisions are stored on the thread and **invalidated when the server version changes** (other tools: when the thread moves to a new agent version). An approval of an allowed tool is recorded as approved without asking, and the run resumes at once.
 
 ---
 
@@ -702,7 +703,7 @@ Base path `/api`. OpenAPI generated by FastAPI; TypeScript and Python clients ge
 | `POST /files` · `GET /files/{id}` | Attachments |
 | `GET /config` | Chat settings for the UI (`chat`) |
 | `GET /me` · `GET /me/connections` | Profile; MCP connection status per server (connect / disconnect) |
-| `PUT /me/mcp/{server}/vars` | Per-user MCP variables / API keys |
+| `PUT /me/mcp/{server}/key` · `DELETE /me/mcp/{server}` | Set or replace the user's API key for a server; disconnect (deletes the user's credential) |
 
 ### 14.2 Admin API (`/api/admin`)
 
@@ -738,7 +739,7 @@ Errors use one envelope: `{"error": {"code": "thread_busy", "message": "...", "d
 
 ### 15.2 Apps
 
-- **Chat app**: agent picker, threads, chat, inbox page, "My connections" (MCP OAuth / variables), settings.
+- **Chat app**: agent picker, threads, chat, inbox page, settings: connections (MCP sign-ins and API keys) for every user, admin sections for admins.
 - **Admin console**: agents (spec editor + test chat), MCP servers (add, test, tools, approval rules), skills (editor, upload, Git sync), plugins catalog, models, users/groups/roles/ACL, API keys, schedules, audit log, usage.
 - **Embed widget** (`@hargent/embed`): `<script src=".../embed.js" data-agent="..." data-mode="bubble|dock">` → shadow-DOM mount, token from host page callback.
 

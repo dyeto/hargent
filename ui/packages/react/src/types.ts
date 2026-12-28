@@ -59,7 +59,24 @@ export type InboxItem = {
   /** Answers to pick from (questions asked with `ask_user`). */
   options?: string[];
   value?: unknown;
+  /** mcp_auth: the per-user MCP server the user is asked to connect to. */
+  server?: string;
+  title?: string;
+  auth_type?: "oauth" | "api_key";
+  help_url?: string;
   metadata: Record<string, unknown>;
+};
+
+/** A per-user MCP server, and whether the current user is connected to it. */
+export type Connection = {
+  server: string;
+  title: string;
+  description: string;
+  auth_type: "oauth" | "api_key";
+  help_url: string;
+  connected: boolean;
+  connected_at: string | null;
+  last_used_at: string | null;
 };
 
 export type Thread = {
@@ -101,4 +118,11 @@ export type Rating = "up" | "down";
 
 export type Me = { id: string; email: string; name: string; roles: string[] };
 
-export type Answer = { type: Decision; args?: Record<string, unknown>; message?: string; value?: unknown };
+export type Answer = {
+  type: Decision;
+  args?: Record<string, unknown>;
+  message?: string;
+  value?: unknown;
+  /** With approve: the tool runs without asking for the rest of the thread. */
+  allow_thread?: boolean;
+};

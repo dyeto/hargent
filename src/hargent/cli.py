@@ -87,6 +87,12 @@ def main(argv: list[str] | None = None) -> None:
     demo.add_argument("--host", default="127.0.0.1")
     demo.add_argument("--port", type=int, default=9100)
     demo.add_argument("--transport", choices=["http", "sse", "stdio"], default="http")
+    demo.add_argument(
+        "--auth",
+        choices=["none", "oauth", "api_key"],
+        default="none",
+        help="Require a sign-in (http only): oauth, or an API key `demo-<name>`",
+    )
     args = parser.parse_args(argv)
 
     if args.command in ("init", "db", "admin"):
@@ -96,7 +102,13 @@ def main(argv: list[str] | None = None) -> None:
     if args.command == "demo-mcp":
         from hargent.testing.mcp_server import build_demo_server, demo_app, demo_sse_app
 
-        if args.transport == "stdio":
+        if args.auth != "none":
+            from hargent.testing.mcp_auth import secured_demo_app
+
+            if args.transport != "http":
+                parser.error("--auth needs --transport http")
+            uvicorn.run(secured_demo_app(args.auth, args.host), host=args.host, port=args.port)
+        elif args.transport == "stdio":
             build_demo_server().run("stdio")
         else:
             app = demo_sse_app(args.host) if args.transport == "sse" else demo_app(args.host)

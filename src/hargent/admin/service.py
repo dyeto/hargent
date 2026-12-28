@@ -33,12 +33,13 @@ from hargent.config.settings import Settings
 from hargent.domain.agent import Agent, AgentSpec, AnyAgent, ToolsSpec
 from hargent.domain.errors import Conflict, HargentError, NotFound
 from hargent.domain.ids import utcnow
-from hargent.domain.mcp import McpServer
+from hargent.domain.mcp import ApiKeySettings, McpServer, OAuthSettings
 from hargent.domain.model_provider import ModelProviderConfig
 from hargent.domain.models import Principal, StoredAgent, StoredMcpServer, StoredModelProvider, User
 from hargent.interfaces.repositories import Repositories
 from hargent.interfaces.secret_box import SecretBox
 from hargent.mcp.catalog import McpToolCatalog
+from hargent.mcp.errors import McpAuthRequired
 from hargent.mcp.pool import SessionPool
 from hargent.mcp.provider import McpToolProvider
 from hargent.runtime.models import DefaultModelProvider
@@ -249,8 +250,13 @@ class AdminService:
 
     async def update_server(self, name: str, data: McpServerInput) -> dict[str, Any]:
         current = await self._stored(name, data.name, self.repos.mcp_servers.get, "mcp_server")
-        server = self._server_from_input(data, self._server(current))
+        before = self._server(current)
+        server = self._server_from_input(data, before)
         stored = await self.repos.mcp_servers.update(name, **self._server_fields(server))
+        if _sign_in(before) != _sign_in(server):
+            # Users' tokens and keys were for the previous sign-in settings.
+            await self.repos.credentials.delete_server(name)
+            await self.repos.oauth_clients.delete(name)
         await self.mcp.put(server.model_copy(update={"version": stored.version}))
         self.agents.invalidate()
         return self._server_view(self.mcp.server(name), "admin")
@@ -263,6 +269,8 @@ class AdminService:
         if users:
             raise Conflict(f"MCP server '{name}' is used by agents {users}", code="in_use")
         await self.repos.mcp_servers.delete(name)
+        await self.repos.credentials.delete_server(name)
+        await self.repos.oauth_clients.delete(name)
         await self.mcp.remove(name)
         self.agents.invalidate()
 
@@ -270,6 +278,20 @@ class AdminService:
         """Connect with the given settings (nothing is saved) and list the server's tools."""
         current = await self.repos.mcp_servers.get(data.name)
         server = self._server_from_input(data, self._server(current) if current else None)
+        if server.auth_type == "oauth":
+            try:
+                issuer = await self.mcp.pool.connections.check(server)
+            except HargentError as exc:
+                raise HargentError(exc.message, code="mcp_unreachable") from exc
+            return {
+                "tools": [],
+                "note": f"Users sign in with {issuer}. Its tools are listed once someone connects.",
+            }
+        if server.auth_type == "api_key":
+            return {
+                "tools": [],
+                "note": "Each user enters their own key. Its tools are listed once someone does.",
+            }
         pool = SessionPool(connect_timeout_s=TEST_TIMEOUT_S)
         try:
             tools = await asyncio.wait_for(McpToolCatalog(pool).discover(server), TEST_TIMEOUT_S)
@@ -286,6 +308,11 @@ class AdminService:
             raise NotFound(f"MCP server '{name}' not found", code="mcp_server_not_found") from exc
         try:
             tools = await self.mcp.catalog.tools(server)
+        except McpAuthRequired as exc:
+            raise HargentError(
+                "Nobody has connected to this server yet: its tools are listed once someone does.",
+                code="mcp_not_connected",
+            ) from exc
         except Exception as exc:
             raise HargentError(f"Cannot list the server's tools: {exc}", code="mcp_unreachable") from exc
         return {"tools": [_tool_view(t) for t in tools]}
@@ -300,6 +327,9 @@ class AdminService:
                 transport=data.transport,
                 url=data.url,
                 headers=_keep_masked(data.headers, current.headers if current else {}),
+                auth_type=data.auth_type,
+                oauth=_keep_masked_oauth(data.oauth, current.oauth if current else None),
+                api_key=data.api_key,
                 approval=data.approval,
                 timeout_s=data.timeout_s,
             )
@@ -326,6 +356,9 @@ class AdminService:
             "transport": s.transport,
             "url": s.url,
             "headers": self.box.seal(json.dumps(s.headers)) if s.headers else None,
+            "auth_type": s.auth_type,
+            "oauth": self.box.seal(s.oauth.model_dump_json()) if s.auth_type == "oauth" else None,
+            "api_key": s.api_key.model_dump() if s.auth_type == "api_key" else None,
             "approval": s.approval,
             "timeout_s": s.timeout_s,
         }
@@ -338,6 +371,9 @@ class AdminService:
             transport=s.transport,  # type: ignore[arg-type]
             url=s.url,
             headers=json.loads(self.box.open(s.headers)) if s.headers else {},
+            auth_type=s.auth_type,  # type: ignore[arg-type]
+            oauth=OAuthSettings.model_validate_json(self.box.open(s.oauth)) if s.oauth else OAuthSettings(),
+            api_key=ApiKeySettings.model_validate(s.api_key) if s.api_key else ApiKeySettings(),
             approval=s.approval,
             timeout_s=s.timeout_s,
             version=s.version,
@@ -352,6 +388,12 @@ class AdminService:
             "url": s.url,
             "command": s.command,
             "headers": {k: self.box.mask(v) for k, v in s.headers.items()},
+            "auth_type": s.auth_type,
+            "oauth": {
+                **s.oauth.model_dump(),
+                "client_secret": self.box.mask(s.oauth.client_secret) if s.oauth.client_secret else None,
+            },
+            "api_key": s.api_key.model_dump(),
             "approval": s.approval,
             "timeout_s": s.timeout_s,
             "source": source,
@@ -545,6 +587,18 @@ class AdminService:
 def _keep_masked(new: dict[str, str], current: dict[str, str]) -> dict[str, str]:
     """Header values sent back masked keep their stored value."""
     return {k: (current.get(k, "") if is_masked(v) else v) for k, v in new.items()}
+
+
+def _keep_masked_oauth(new: OAuthSettings, current: OAuthSettings | None) -> OAuthSettings:
+    """A client secret sent back masked keeps its stored value."""
+    if new.client_secret and is_masked(new.client_secret):
+        return new.model_copy(update={"client_secret": current.client_secret if current else None})
+    return new
+
+
+def _sign_in(server: McpServer) -> tuple[Any, ...]:
+    """What users' connections depend on: changing it disconnects everyone."""
+    return (server.url, server.auth_type, server.oauth.client_id, server.oauth.scopes, server.api_key.header)
 
 
 def _uses_provider(agent: AnyAgent, provider: str) -> bool:

@@ -13,7 +13,7 @@ from hargent.domain.models import Event, InboxItem
 from hargent.domain.tools import ToolInfo
 from hargent.events.bus import InMemoryEventBus
 from hargent.events.envelope import channel_of, parse_cursor
-from hargent.inbox.service import _resume_map
+from hargent.inbox.service import resume_map
 
 
 def ev(seq: int, sub: int = 0, type: str = "run.started") -> Event:
@@ -69,18 +69,18 @@ def item(
     )
 
 
-def test_resume_map_orders_actions_and_rejects_cancelled():
+def testresume_map_orders_actions_and_rejects_cancelled():
     items = [
         item("i1", 1, None),
         item("i1", 0, {"type": "approve"}),
         item("q", 0, {"type": "respond", "value": "blue"}, kind="question"),
     ]
-    assert _resume_map(items) == {
+    assert resume_map(items) == {
         "i1": {"decisions": [{"type": "approve"}, {"type": "reject"}]},
         "q": "blue",
     }
     per_call = [item("p", 0, {"type": "approve"}, mode="per_call")]
-    assert _resume_map(per_call) == {"p": {"type": "approve"}}
+    assert resume_map(per_call) == {"p": {"type": "approve"}}
 
 
 def test_approval_rules_default_and_explicit():

@@ -87,6 +87,28 @@ uv run hargent serve --app main:app
   `write_file`, `edit_file`, `delete`, `glob`, `grep`), each `True` (default), or a list of tool names.
   `read_file` is always kept: large tool results are stored as files.
 
+### Per-user MCP servers
+
+By default a server has one connection, shared by everyone (with its `headers`). With `auth_type`, each user
+connects with their own account, and the server's tools run as them:
+
+```python
+McpServer(name="jira", url="https://mcp.atlassian.com/v1/mcp", auth_type="oauth")
+McpServer(
+    name="tickets",
+    url="https://tickets.example.com/mcp",
+    auth_type="api_key",  # each user pastes their own key
+    api_key=ApiKeySettings(header="Authorization", scheme="Bearer", help_url="https://tickets.example.com/keys"),
+)
+```
+
+The first time an agent needs the server, the chat asks the user to connect: an OAuth sign-in in a popup,
+or a field for their key. Then the run goes on. Users see and remove their connections in **Settings →
+Connections**. With OAuth, Hargent registers itself with the server's authorization server
+(or uses `oauth=OAuthSettings(client_id=..., client_secret=...)`) and refreshes tokens. Tokens and keys are
+stored encrypted. A server's tools are listed once one user has connected. `hargent demo-mcp --auth oauth`
+(or `--auth api_key`, with keys `demo-<name>`) runs a demo server to try it.
+
 ### Models
 
 A model is referenced as `<provider>:<model key>`. `openai_compatible` is the default provider type and
@@ -185,6 +207,9 @@ Agent(
 With `ask_user`, the model can ask the user a question, optionally with answers to pick from; the run
 waits for the answer, given from the message box or a button, and shows in the inbox meanwhile.
 
+An approval can also allow the tool for the rest of the chat (*Always allow in this chat*); it asks again
+once an admin changes the tool's MCP server, or the chat moves to a new version of the agent.
+
 Approvals and questions can expire: with `HARGENT_INBOX_EXPIRY_S` set (seconds; off by default), an item
 left unanswered that long is closed, and the run goes on as if the tool call was rejected or the question
 got no answer.
@@ -259,9 +284,11 @@ in code only.
 
 ## Admin console
 
-Admins open **Settings** from the user menu (`/admin`) to manage, without restart:
+**Settings** opens from the user menu (`/settings`). Every user has **Connections** there (their own
+accounts on per-user MCP servers). Admins also manage, without restart:
 
-- **MCP servers**: URL, headers, *Test & discover* to list the tools, and which tools ask for approval;
+- **MCP servers**: URL, headers or per-user sign-in (OAuth or each user's API key), *Test & discover* to
+  list the tools, and which tools ask for approval;
 - **Models**: providers (OpenAI-compatible, Anthropic, Google), API key, *Test*, and the models agents can use;
 - **Agents**: instructions, default and other models, MCP servers (all or chosen tools), built-in tools,
   questions to the user, subagents, limits, suggested prompts, enabled. Saving a changed configuration

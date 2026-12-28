@@ -1,4 +1,4 @@
-import type { AgentInfo, Answer, ApiMessage, ChatConfig, InboxItem, Me, Rating, Run, Thread, Todo, ToolInfo } from "./types";
+import type { AgentInfo, Answer, ApiMessage, ChatConfig, Connection, InboxItem, Me, Rating, Run, Thread, Todo, ToolInfo } from "./types";
 
 export class HargentApiError extends Error {
   constructor(
@@ -50,6 +50,15 @@ export class HargentClient {
   setup = (token: string, email: string, name: string, password: string) =>
     this.request("POST", "/setup", { token, email, name, password });
   me = () => this.request<Me>("GET", "/api/v1/me");
+
+  // the user's connections to per-user MCP servers
+  connections = async () => (await this.request<{ connections: Connection[] }>("GET", "/api/v1/me/connections")).connections;
+  /** Start an OAuth sign-in; open the URL for the user. */
+  startConnect = async (server: string) =>
+    (await this.request<{ authorization_url: string }>("POST", `/api/v1/me/mcp/${encodeURIComponent(server)}/connect`))
+      .authorization_url;
+  saveKey = (server: string, key: string) => this.request("PUT", `/api/v1/me/mcp/${encodeURIComponent(server)}/key`, { key });
+  disconnect = (server: string) => this.request("DELETE", `/api/v1/me/mcp/${encodeURIComponent(server)}`);
   config = async () => (await this.request<{ chat: ChatConfig }>("GET", "/api/v1/config")).chat;
 
   // agents and threads

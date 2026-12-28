@@ -34,6 +34,7 @@ import { client } from "../client";
 import { formatCost, formatCount } from "../lib/format";
 import { useShortcuts } from "../lib/shortcuts";
 import { ToolsContext } from "../lib/tools";
+import { ConnectCard } from "./Connect";
 import { MarkdownText } from "./Markdown";
 import { modelOptions, Picker } from "./Picker";
 import { ReasoningGroup, ReasoningText } from "./Reasoning";
@@ -78,6 +79,7 @@ export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, 
 
   // A question from the agent is answered from the message box.
   const question = Object.values(thread.state.inbox).find((i) => i.kind === "question");
+  const connect = Object.values(thread.state.inbox).find((i) => i.kind === "mcp_auth");
   const runtime = useHargentRuntime(thread.state, {
     onSend: async (text) => {
       setSendError(null);
@@ -148,6 +150,20 @@ export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, 
                         onPick={(value) =>
                           thread
                             .answer(question.item_id, { type: "respond", value })
+                            .catch((err) => setSendError(err instanceof HargentApiError ? err.message : String(err)))
+                        }
+                      />
+                    )}
+                    {connect && (
+                      <ConnectCard
+                        key={connect.item_id}
+                        server={connect.server ?? ""}
+                        title={connect.title ?? connect.server ?? ""}
+                        authType={connect.auth_type ?? "oauth"}
+                        helpUrl={connect.help_url}
+                        onAnswer={(value) =>
+                          thread
+                            .answer(connect.item_id, { type: "respond", value })
                             .catch((err) => setSendError(err instanceof HargentApiError ? err.message : String(err)))
                         }
                       />

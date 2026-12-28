@@ -50,6 +50,8 @@ class Thread(Record, Base):
     model_override: Mapped[str | None] = mapped_column(String(200), default=None)
     last_seq: Mapped[int] = mapped_column(default=0)
     archived: Mapped[bool] = mapped_column(default=False)
+    # "Allow for this thread": tool name → the version of its source when the user allowed it
+    allowed_tools: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
 
 
 ACTIVE_RUN_STATUSES = ("pending", "running")
@@ -175,11 +177,49 @@ class McpServerRecord(Record, Base):
     transport: Mapped[str] = mapped_column(String(10), default="http")
     url: Mapped[str] = mapped_column(Text)
     headers: Mapped[str | None] = mapped_column(Text, default=None)  # sealed JSON object
+    auth_type: Mapped[str] = mapped_column(String(16), default="none")
+    oauth: Mapped[str | None] = mapped_column(Text, default=None)  # sealed JSON object
+    api_key: Mapped[dict[str, Any] | None] = mapped_column(default=None)
     approval: Mapped[list[Any] | None] = mapped_column(default=None)
     timeout_s: Mapped[float] = mapped_column(Float, default=30.0)
     version: Mapped[int] = mapped_column(default=1)
 
     __table_args__ = (Index("uq_mcp_servers_tenant_name", "tenant_id", "name", unique=True),)
+
+
+class McpCredential(Record, Base):
+    """A user's own connection to a per-user MCP server: OAuth tokens or an API key."""
+
+    __tablename__ = "mcp_credentials"
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    server: Mapped[str] = mapped_column(String(64))
+    kind: Mapped[str] = mapped_column(String(16))  # oauth | api_key
+    secret: Mapped[str] = mapped_column(Text)  # sealed JSON object
+    expires_at: Mapped[datetime | None] = mapped_column(default=None)
+    last_used_at: Mapped[datetime | None] = mapped_column(default=None)
+
+    __table_args__ = (Index("uq_mcp_credentials_user_server", "tenant_id", "user_id", "server", unique=True),)
+
+
+class OAuthFlow(Record, Base):
+    """A sign-in in progress, from the authorization request to the callback."""
+
+    __tablename__ = "oauth_flows"
+    state: Mapped[str] = mapped_column(String(64), unique=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    server: Mapped[str] = mapped_column(String(64))
+    secret: Mapped[str] = mapped_column(Text)  # sealed JSON: PKCE verifier, client, token endpoint
+    expires_at: Mapped[datetime]
+
+
+class McpOAuthClient(Record, Base):
+    """Hargent's client registration with a server's authorization server, shared by all users."""
+
+    __tablename__ = "mcp_oauth_clients"
+    server: Mapped[str] = mapped_column(String(64))
+    secret: Mapped[str] = mapped_column(Text)  # sealed JSON object
+
+    __table_args__ = (Index("uq_mcp_oauth_clients_server", "tenant_id", "server", unique=True),)
 
 
 class ModelProviderRecord(Record, Base):
