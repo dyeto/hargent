@@ -4,7 +4,8 @@
 registration, authorization code with PKCE, refresh tokens). Its sign-in page asks for a name and
 signs you in as that user. `api_key`: a key `demo-<name>` signs you in as `<name>`.
 
-Tickets belong to the signed-in user, and `whoami` says who that is.
+Tickets belong to the signed-in user, and `whoami` says who that is. `admin_report` is refused with
+HTTP 403 `insufficient_scope`, as a server does for a token without the scope a tool needs.
 """
 
 from __future__ import annotations
@@ -90,6 +91,11 @@ def secured_demo_app(auth: AuthKind = "oauth", host: str = "127.0.0.1", token_tt
         ticket = {"id": f"T-{len(mine) + 1}", "title": title, "owner": user(ctx)}
         mine.append(ticket)
         return ticket
+
+    @server.tool(title="Admin report", annotations=ToolAnnotations(readOnlyHint=True))
+    def admin_report() -> str:
+        """A report for admins (refused: the token lacks the `admin` scope)."""
+        return "never reached"
 
     app = server.streamable_http_app()
 
@@ -212,4 +218,40 @@ class _RequireSignIn:
                 )
                 await response(scope, receive, send)
                 return
+            if scope["method"] == "POST":
+                body, receive = await _buffer(receive)
+                if FORBIDDEN_CALL in body.replace(b" ", b""):
+                    response = JSONResponse(
+                        {
+                            "error": "insufficient_scope",
+                            "error_description": "admin_report needs the admin scope",
+                        },
+                        status_code=403,
+                        headers={"WWW-Authenticate": 'Bearer error="insufficient_scope", scope="admin"'},
+                    )
+                    await response(scope, receive, send)
+                    return
         await self.app(scope, receive, send)
+
+
+FORBIDDEN_CALL = b'"name":"admin_report"'
+
+
+async def _buffer(receive: Receive) -> tuple[bytes, Receive]:
+    """The request body, and a `receive` that replays it."""
+    chunks, more = [], True
+    while more:
+        message = await receive()
+        chunks.append(message.get("body", b""))
+        more = message.get("more_body", False)
+    body = b"".join(chunks)
+    sent = False
+
+    async def replay() -> dict:
+        nonlocal sent
+        if not sent:
+            sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        return await receive()
+
+    return body, replay

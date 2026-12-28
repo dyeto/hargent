@@ -8,17 +8,18 @@ import logging
 import time
 from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from datetime import timedelta
+from typing import TYPE_CHECKING, Any
 
 import httpx
 from mcp import ClientSession
 from mcp.client.sse import sse_client
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.client.streamable_http import streamable_http_client
-from mcp.types import ServerNotification, ToolListChangedNotification
+from mcp.types import CallToolResult, ServerNotification, ToolListChangedNotification
 
 from hargent.domain.mcp import ConnectionScope, McpServer
-from hargent.mcp.errors import McpAuthRequired, McpTemporarilyUnavailable
+from hargent.mcp.errors import McpAuthRequired, McpCallFailed, McpTemporarilyUnavailable
 
 if TYPE_CHECKING:
     from hargent.mcp.connections import Connections
@@ -48,10 +49,29 @@ class _Breaker:
 
 
 @dataclass
+class _Errors:
+    """The last HTTP error a connection got from its server (status, reason, body start)."""
+
+    last: str | None = None
+
+    async def on_response(self, response: httpx.Response) -> None:
+        if response.status_code < 400:
+            return
+        await response.aread()
+        parts = [f"{response.status_code} {response.reason_phrase}".strip()]
+        if challenge := response.headers.get("www-authenticate"):
+            parts.append(challenge)
+        if body := response.text.strip():
+            parts.append(body[:500])
+        self.last = ": ".join(parts)
+
+
+@dataclass
 class _Connection:
     session: ClientSession
     task: asyncio.Task[None]
     stop: asyncio.Event
+    errors: _Errors = field(default_factory=_Errors)
     last_used: float = field(default_factory=time.monotonic)
 
     @property
@@ -112,6 +132,28 @@ class SessionPool:
         return (server.id, server.version, scope.user_id if scope.kind == "user" else None)
 
     async def session(self, server: McpServer, scope: ConnectionScope) -> ClientSession:
+        return (await self._connection(server, scope)).session
+
+    async def call_tool(
+        self, server: McpServer, scope: ConnectionScope, name: str, args: dict[str, Any]
+    ) -> CallToolResult:
+        """Call a tool. If the connection breaks meanwhile (an HTTP error from the server kills it),
+        fail at once with the server's answer instead of waiting for the call's timeout."""
+        conn = await self._connection(server, scope)
+        call = asyncio.ensure_future(
+            conn.session.call_tool(name, args, read_timeout_seconds=timedelta(seconds=server.timeout_s))
+        )
+        try:
+            await asyncio.wait({call, conn.task}, return_when=asyncio.FIRST_COMPLETED)
+        except asyncio.CancelledError:
+            call.cancel()
+            raise
+        if call.done():
+            return call.result()
+        call.cancel()
+        raise McpCallFailed(conn.errors.last or "the connection to the server closed")
+
+    async def _connection(self, server: McpServer, scope: ConnectionScope) -> _Connection:
         await self._evict_idle()
         key = self.key(server, scope)
         async with self._locks.setdefault(key, asyncio.Lock()):
@@ -131,7 +173,7 @@ class SessionPool:
                 self._breakers.pop((server.id, server.version), None)
                 self._conns[key] = conn
             conn.last_used = time.monotonic()
-            return conn.session
+            return conn
 
     def _auth(self, server: McpServer, scope: ConnectionScope) -> httpx.Auth | None:
         if scope.kind != "user":
@@ -155,11 +197,12 @@ class SessionPool:
         loop = asyncio.get_running_loop()
         ready: asyncio.Future[ClientSession] = loop.create_future()
         stop = asyncio.Event()
+        errors = _Errors()
 
         async def hold() -> None:
             try:
                 async with contextlib.AsyncExitStack() as stack:
-                    read, write = await stack.enter_async_context(_streams(server, auth))
+                    read, write = await stack.enter_async_context(_streams(server, auth, errors))
                     session = await stack.enter_async_context(
                         ClientSession(read, write, message_handler=self._notifications(server))
                     )
@@ -170,7 +213,7 @@ class SessionPool:
                 if not ready.done():
                     ready.set_exception(exc)
                 elif not isinstance(exc, asyncio.CancelledError):
-                    log.warning("MCP connection to %s closed: %s", server.name, exc)
+                    log.warning("MCP connection to %s closed: %s", server.name, errors.last or exc)
 
         task = asyncio.create_task(hold(), name=f"mcp:{server.name}")
         try:
@@ -180,8 +223,8 @@ class SessionPool:
             task.cancel()
             if isinstance(exc, McpAuthRequired):
                 raise
-            raise McpTemporarilyUnavailable(f"{server.name}: {exc}") from exc
-        return _Connection(session=session, task=task, stop=stop)
+            raise McpTemporarilyUnavailable(f"{server.name}: {errors.last or exc}") from exc
+        return _Connection(session=session, task=task, stop=stop, errors=errors)
 
     def _notifications(self, server: McpServer):
         async def handle(message: object) -> None:
@@ -211,8 +254,9 @@ class SessionPool:
 
 
 @contextlib.asynccontextmanager
-async def _streams(server: McpServer, auth: httpx.Auth | None = None):
-    """Read and write streams for the server's transport."""
+async def _streams(server: McpServer, auth: httpx.Auth | None = None, errors: _Errors | None = None):
+    """Read and write streams for the server's transport; HTTP errors are kept in `errors`."""
+    hooks = {"response": [errors.on_response]} if errors else {}
     if server.transport == "stdio":
         params = StdioServerParameters(
             command=server.command or "", args=server.args, env=server.env, cwd=server.cwd
@@ -220,11 +264,18 @@ async def _streams(server: McpServer, auth: httpx.Auth | None = None):
         async with stdio_client(params) as (read, write):
             yield read, write
     elif server.transport == "sse":
+
+        def client(headers=None, timeout=None, auth=None) -> httpx.AsyncClient:
+            return httpx.AsyncClient(
+                headers=headers, timeout=timeout, auth=auth, follow_redirects=True, event_hooks=hooks
+            )
+
         async with sse_client(
             server.url or "",
             headers=server.headers,
             timeout=server.timeout_s,
             sse_read_timeout=server.sse_read_timeout_s,
+            httpx_client_factory=client,
             auth=auth,
         ) as (read, write):
             yield read, write
@@ -232,7 +283,7 @@ async def _streams(server: McpServer, auth: httpx.Auth | None = None):
         timeout = httpx.Timeout(server.timeout_s, read=server.sse_read_timeout_s)
         async with (
             httpx.AsyncClient(
-                headers=server.headers, timeout=timeout, follow_redirects=True, auth=auth
+                headers=server.headers, timeout=timeout, follow_redirects=True, auth=auth, event_hooks=hooks
             ) as http,
             streamable_http_client(server.url or "", http_client=http) as (read, write, _),
         ):

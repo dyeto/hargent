@@ -3,16 +3,22 @@
 from __future__ import annotations
 
 import re
-from datetime import timedelta
 from typing import Any
 
-from langchain_core.tools import BaseTool
-from langchain_mcp_adapters.tools import _convert_call_tool_result, _handle_mcp_tool_error
+import httpx
+from langchain_core.tools import BaseTool, ToolException
+from langchain_mcp_adapters.tools import (
+    _convert_call_tool_result,
+    _handle_mcp_tool_error,
+    _MCPToolExecutionError,
+)
 from langgraph.runtime import get_runtime
 from langgraph.types import interrupt
+from mcp.shared.exceptions import McpError
 
 from hargent.domain.mcp import ConnectionScope, McpServer, McpToolSchema
 from hargent.interfaces.mcp_connection_pool import McpConnectionPool
+from hargent.mcp.errors import McpAuthRequired, McpCallFailed, McpTemporarilyUnavailable
 
 _NAME_RE = re.compile(r"[^a-zA-Z0-9_-]")
 CONNECTED = "connected"  # the answer to a connect request once the user has connected
@@ -21,6 +27,14 @@ CONNECTED = "connected"  # the answer to a connect request once the user has con
 def model_tool_name(server: str, tool: str) -> str:
     """Model-facing name `<server>__<tool>`, sanitized and length-limited."""
     return _NAME_RE.sub("_", f"{server}__{tool}")[:64]
+
+
+def _tool_error(error: ToolException) -> Any:
+    """A failed call is the tool's error result: the server's own error content, or why the call
+    could not run."""
+    if isinstance(error, _MCPToolExecutionError):
+        return _handle_mcp_tool_error(error)
+    return str(error)
 
 
 class McpTool(BaseTool):
@@ -37,7 +51,7 @@ class McpTool(BaseTool):
             server=server,
             tool=tool,
             pool=pool,
-            handle_tool_error=_handle_mcp_tool_error,
+            handle_tool_error=_tool_error,
             metadata={"server": server.name, "tool": tool.name, "tags": tool.tags},
         )
 
@@ -53,7 +67,7 @@ class McpTool(BaseTool):
             return self._not_connected()
         try:
             result = await self._call(scope, kwargs)
-        except Exception:
+        except (ToolException, McpAuthRequired):
             if await connections.headers(self.server, scope.user_id) is not None:
                 raise
             # The server refused the user's token or key (now dropped): ask them to connect again.
@@ -65,10 +79,15 @@ class McpTool(BaseTool):
         return _convert_call_tool_result(result)
 
     async def _call(self, scope: ConnectionScope, args: dict[str, Any]) -> Any:
-        session = await self.pool.session(self.server, scope)
-        return await session.call_tool(
-            self.tool.name, args, read_timeout_seconds=timedelta(seconds=self.server.timeout_s)
-        )
+        """The call's result; a failure (server error, timeout, unreachable server) becomes the tool's
+        error result, so the agent sees why and the run goes on."""
+        try:
+            return await self.pool.call_tool(self.server, scope, self.tool.name, args)
+        except McpAuthRequired:
+            raise
+        except (McpCallFailed, McpTemporarilyUnavailable, McpError, OSError, httpx.HTTPError) as exc:
+            title = self.server.title or self.server.name
+            raise ToolException(f"{title} could not run {self.tool.name}: {exc}") from exc
 
     async def _connected(self, user_id: str) -> bool:
         """Whether the user has a connection; without one, the run waits for them to connect."""

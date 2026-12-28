@@ -68,7 +68,7 @@ hargent/
 ├── ui/                        # pnpm workspace
 │   ├── packages/react/        # @hargent/react: runtime hook, SSE client, store, components
 │   ├── packages/embed/        # @hargent/embed: script-tag widget (shadow DOM)
-│   └── apps/chat/             # ChatGPT-like app, with the admin console at /admin
+│   └── apps/chat/             # ChatGPT-like app, with settings at /settings
 ├── catalog/                   # plugin catalog (YAML): MCP servers, skills, plugins
 ├── deploy/                    # Dockerfile, docker-compose.yml, Helm chart
 ├── examples/                  # custom LangGraph agent, custom auth, custom sandbox
@@ -575,6 +575,7 @@ Tools bound into a cached graph must not hold a session. Hargent therefore creat
   - user-scope servers: discovered with an admin connection when available, otherwise saved from the first user who connects; the admin console can trigger discovery ("Test & discover").
   - Until a catalog exists, the server contributes a single placeholder tool (`<server>__connect`) that raises `McpAuthRequired`, so the user is prompted to connect.
 - **`McpTool`** (a `BaseTool`) — built from the catalog; at call time it reads the principal from `ToolRuntime` / `RunContext`, gets the right `ClientSession` from `McpConnectionPool` (app or user scope), calls `tools/call` with a per-call timeout, and converts the result like `langchain_mcp_adapters` does (text / structured content / errors).
+- A call that fails (an HTTP error from the server, which ends the connection; a timeout; an unreachable server) ends at once and becomes the tool's error result, with the server's answer (status, `WWW-Authenticate`, start of the body); the run goes on and the next call reconnects.
 - `langchain-mcp-adapters` provides result conversion and transport helpers.
 - A user without a valid connection to a user-scope server: the `McpTool` calls `interrupt()` with `kind=mcp_auth` → inbox item (the connect card) → resumed once the user has connected; then the call runs.
 - Catalog changes bump `server.version` → agents using the server rebuild on next run.
@@ -738,7 +739,7 @@ Errors use one envelope: `{"error": {"code": "thread_busy", "message": "...", "d
 
 ### 15.2 Apps
 
-- **Chat app**: agent picker, threads, chat, inbox page, "My connections" (MCP sign-ins and API keys), settings.
+- **Chat app**: agent picker, threads, chat, inbox page, settings: connections (MCP sign-ins and API keys) for every user, admin sections for admins.
 - **Admin console**: agents (spec editor + test chat), MCP servers (add, test, tools, approval rules), skills (editor, upload, Git sync), plugins catalog, models, users/groups/roles/ACL, API keys, schedules, audit log, usage.
 - **Embed widget** (`@hargent/embed`): `<script src=".../embed.js" data-agent="..." data-mode="bubble|dock">` → shadow-DOM mount, token from host page callback.
 

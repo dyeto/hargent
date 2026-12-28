@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from urllib.parse import parse_qs, urlsplit
@@ -211,3 +212,20 @@ async def test_admin_sets_up_a_per_user_server(make_app):
             assert r.status_code == 200, r.text
             r = await api.put("/api/admin/mcp-servers/tix", {**body, "auth_type": "api_key", "oauth": None})
             assert r.status_code == 200 and r.json()["server"]["auth_type"] == "api_key", r.text
+
+
+async def test_a_refused_call_reports_the_servers_answer_at_once(make_app):
+    async with serve(secured_demo_app("api_key")) as base:
+        h = make_app([Agent(name="a", tools=[mcp_tools("tix")])], mcp_servers=[tix(f"{base}/mcp", "api_key")])
+        async with running(h) as (api, _):
+            await api.put("/api/v1/me/mcp/tix/key", {"key": "demo-ada"})
+            started = time.monotonic()
+            thread_id, events = await ask(api, "/tool tix__admin_report {}")
+            assert time.monotonic() - started < 10  # not the 30 s call timeout
+            assert events[-1]["type"] == "run.completed"
+            done = next(e for e in events if e["type"] == "tool.failed")["data"]["message"]
+            assert "Tickets could not run admin_report: 403 Forbidden" in str(done["content"])
+            assert 'error="insufficient_scope", scope="admin"' in str(done["content"])
+            # The next call opens a new connection.
+            _, events = await ask(api, WHOAMI, thread_id, events[-1]["seq"])
+            assert "returned: ada" in answer_of(events)
