@@ -63,6 +63,9 @@ async def test_oidc_sign_in(make_app, idp):
         me = (await browser.get("/api/v1/me")).json()
         assert (me["email"], me["name"], me["roles"]) == ("grace@example.com", "Grace Hopper", [])
 
+        # No MCP server is used on users' behalf: their identity provider tokens are not kept.
+        assert await h.services.repos.identity_tokens.users() == []
+
         # Next sign-in: the same user, found by the provider's subject.
         browser2, _ = await sign_in(base, provider, "grace@example.com", name="Grace Hopper")
         assert (await browser2.get("/api/v1/me")).json()["id"] == me["id"]

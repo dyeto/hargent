@@ -8,6 +8,7 @@ import secrets
 
 from fastapi import Response
 
+from hargent.auth.identity_tokens import IdentityTokens
 from hargent.auth.passwords import hash_password, verify_password
 from hargent.auth.sessions import SessionManager
 from hargent.domain.errors import Conflict, Forbidden, HargentError, Unauthenticated
@@ -28,6 +29,7 @@ class AuthService:
         self.repos = repos
         self.sessions = sessions
         self.methods = {m.name: m for m in methods}
+        self.identity_tokens: IdentityTokens | None = None  # kept for MCP servers used on users' behalf
         self.setup_token: str | None = None
         self._setup_lock = asyncio.Lock()
 
@@ -36,6 +38,8 @@ class AuthService:
         if user is None or user.disabled:
             raise Unauthenticated("Unknown or disabled user")
         await self.sessions.issue(response, user, identity.method)
+        if self.identity_tokens is not None and (tokens := identity.claims.get("tokens")):
+            await self.identity_tokens.keep(user.id, identity.method, tokens)
         return user
 
     async def change_password(self, user_id: str, current: str, new: str) -> None:

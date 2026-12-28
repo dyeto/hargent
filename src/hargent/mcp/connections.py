@@ -28,12 +28,14 @@ from mcp.client.auth.utils import (
 )
 from mcp.shared.auth import OAuthClientMetadata, OAuthMetadata
 
+from hargent.auth.identity_tokens import IdentityTokens
 from hargent.domain.errors import HargentError
 from hargent.domain.ids import as_utc, utcnow
 from hargent.domain.mcp import McpServer
 from hargent.domain.models import StoredCredential
 from hargent.interfaces.repositories import Repositories
 from hargent.interfaces.secret_box import SecretBox
+from hargent.mcp.errors import McpCallFailed
 
 log = logging.getLogger(__name__)
 
@@ -56,6 +58,7 @@ class Connections:
         self.repos = repos
         self.box = box
         self.transport = transport  # tests route OAuth calls to an in-process server
+        self.identity: IdentityTokens | None = None  # servers used on behalf of the user (`obo`)
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
 
     def _http(self) -> httpx.AsyncClient:
@@ -65,6 +68,9 @@ class Connections:
 
     async def headers(self, server: McpServer, user_id: str) -> dict[str, str] | None:
         """Headers for the user's connection to the server; None when they are not connected."""
+        if server.auth_type == "obo":
+            token = await self._on_behalf_of(server, user_id)
+            return {"Authorization": f"Bearer {token}"} if token else None
         async with self._locks.setdefault((user_id, server.name), asyncio.Lock()):
             stored = await self.repos.credentials.get(user_id, server.name)
             if stored is None:
@@ -81,16 +87,31 @@ class Connections:
             return {"Authorization": f"Bearer {secret['access_token']}"}
 
     async def used(self, server: McpServer, user_id: str) -> None:
-        await self.repos.credentials.touch(user_id, server.name)
+        if server.auth_type != "obo":
+            await self.repos.credentials.touch(user_id, server.name)
 
     async def rejected(self, server: McpServer, user_id: str) -> None:
         """The server refused the user's token or key: forget it, so they are asked to connect again."""
         log.info("MCP server %s rejected the credentials of user %s", server.name, user_id)
+        if server.auth_type == "obo":
+            if self.identity is not None:
+                self.identity.forget(user_id, server.obo.audience, server.obo.scopes)
+            return
         await self.repos.credentials.delete(user_id, server.name)
 
     async def users(self, server: McpServer) -> list[str]:
         """Users connected to the server, most recently used first."""
+        if server.auth_type == "obo":
+            return await self.identity.users() if self.identity is not None else []
         return await self.repos.credentials.users_of(server.name)
+
+    async def _on_behalf_of(self, server: McpServer, user_id: str) -> str | None:
+        if self.identity is None:
+            return None
+        try:
+            return await self.identity.exchange(user_id, server.obo.audience, server.obo.scopes)
+        except HargentError as exc:
+            raise McpCallFailed(f"{server.title or server.name}: {exc.message}") from exc
 
     async def connected(self, user_id: str) -> list[StoredCredential]:
         return await self.repos.credentials.for_user(user_id)

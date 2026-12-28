@@ -57,6 +57,7 @@ export function McpServerForm({ name }: { name?: string }) {
   const [headers, setHeaders] = useState<[string, string][]>([]);
   const [authType, setAuthType] = useState<McpServer["auth_type"]>("none");
   const [oauth, setOauth] = useState({ client_id: "", client_secret: "", scopes: "" });
+  const [obo, setObo] = useState({ audience: "", scopes: "" });
   const [apiKey, setApiKey] = useState({ header: "Authorization", scheme: "Bearer", help_url: "" });
   const [note, setNote] = useState<string | null>(null);
   const [approval, setApproval] = useState<string[] | null>(null);
@@ -75,6 +76,7 @@ export function McpServerForm({ name }: { name?: string }) {
       setAuthType(s.auth_type);
       if (s.oauth) setOauth({ ...s.oauth, scopes: s.oauth.scopes.join(" ") });
       if (s.api_key) setApiKey(s.api_key);
+      if (s.obo) setObo({ audience: s.obo.audience, scopes: s.obo.scopes.join(" ") });
       setApproval(s.approval);
       admin.serverTools(s.name).then(setTools, (e) =>
         e instanceof HargentApiError && e.code === "mcp_not_connected" ? setNote(e.message) : setError(message(e)),
@@ -89,6 +91,7 @@ export function McpServerForm({ name }: { name?: string }) {
     auth_type: authType,
     ...(authType === "oauth" && { oauth: { ...oauth, scopes: oauth.scopes.split(/[\s,]+/).filter(Boolean) } }),
     ...(authType === "api_key" && { api_key: apiKey }),
+    ...(authType === "obo" && { obo: { audience: obo.audience, scopes: obo.scopes.split(/[\s,]+/).filter(Boolean) } }),
     approval,
     timeout_s: current?.timeout_s ?? 30,
   });
@@ -145,6 +148,7 @@ export function McpServerForm({ name }: { name?: string }) {
                 <option value="none">Shared: one connection for everyone</option>
                 <option value="oauth">Each user signs in (OAuth)</option>
                 <option value="api_key">Each user enters their own API key</option>
+                <option value="obo">As the signed-in user (single sign-on)</option>
               </select>
             </Field>
           )}
@@ -173,6 +177,26 @@ export function McpServerForm({ name }: { name?: string }) {
               <p className="text-xs text-zinc-500">
                 Redirect URI to register with the provider: <code>{location.origin}/auth/mcp/callback</code>
               </p>
+            </>
+          )}
+          {authType === "obo" && (
+            <>
+              <p className="text-xs text-zinc-500">
+                Hargent exchanges the token the user's identity provider gave at sign-in for one meant for this server (OAuth token exchange).
+                Users who sign in with a password cannot use it.
+              </p>
+              <div className="flex gap-2">
+                <div className="flex-1">
+                  <Field label="Audience" hint="The server, as the identity provider names it">
+                    <input className={input} value={obo.audience} onChange={(e) => setObo({ ...obo, audience: e.target.value })} disabled={readOnly} placeholder="api://tickets" />
+                  </Field>
+                </div>
+                <div className="flex-1">
+                  <Field label="Scopes" hint="Separated by spaces; optional">
+                    <input className={input} value={obo.scopes} onChange={(e) => setObo({ ...obo, scopes: e.target.value })} disabled={readOnly} />
+                  </Field>
+                </div>
+              </div>
             </>
           )}
           {authType === "api_key" && (

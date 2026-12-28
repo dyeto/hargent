@@ -24,6 +24,7 @@ from hargent.api.auth import build_auth_router
 from hargent.api.connections import router as connections_router
 from hargent.api.deps import DEV_USER
 from hargent.api.v1 import router as v1_router
+from hargent.auth.identity_tokens import IdentityTokens
 from hargent.auth.local import LocalLogin
 from hargent.auth.oidc import OidcLogin
 from hargent.auth.policy import DefaultPolicy
@@ -187,6 +188,10 @@ class Hargent:
         runs.executor = executor
         sessions = SessionManager(repos, s.resolved_secret_key, secure=s.secure_cookies)
         auth = AuthService(repos, sessions, login if login is not None else _login_methods(file, s))
+        auth.identity_tokens = connections.identity = IdentityTokens(repos, box, auth.methods)
+        connections.identity.wanted = lambda: any(
+            srv.auth_type == "obo" for srv in mcp_provider.servers.values()
+        )
         admin = AdminService(
             repos,
             box,

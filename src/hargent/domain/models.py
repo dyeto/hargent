@@ -186,9 +186,21 @@ class StoredMcpServer(DomainModel):
     auth_type: str = "none"
     oauth: str | None = None  # sealed JSON object
     api_key: dict[str, Any] | None = None
+    obo: dict[str, Any] | None = None
     approval: list[str] | None = None
     timeout_s: float
     version: int
+    updated_at: datetime
+
+
+class IdentityToken(DomainModel):
+    """The tokens a user's identity provider gave at sign-in (`secret`: sealed JSON), kept for MCP
+    servers used on behalf of the user."""
+
+    user_id: str
+    method: str
+    secret: str
+    expires_at: datetime | None = None
     updated_at: datetime
 
 

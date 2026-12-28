@@ -95,6 +95,17 @@ class ShareLink(Record, Base):
     snapshot: Mapped[dict[str, Any]] = mapped_column(JSON)
 
 
+class IdentityToken(Record, Base):
+    """A user's identity provider tokens (sealed), kept for MCP servers used on their behalf."""
+
+    __tablename__ = "identity_tokens"
+    __table_args__ = (Index("uq_identity_tokens_user_method", "tenant_id", "user_id", "method", unique=True),)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    method: Mapped[str] = mapped_column(String(64))
+    secret: Mapped[str] = mapped_column(Text)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
+
 class AuthSession(Record, Base):
     __tablename__ = "auth_sessions"
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
@@ -244,6 +255,7 @@ class McpServerRecord(Record, Base):
     auth_type: Mapped[str] = mapped_column(String(16), default="none")
     oauth: Mapped[str | None] = mapped_column(Text, default=None)  # sealed JSON object
     api_key: Mapped[dict[str, Any] | None] = mapped_column(default=None)
+    obo: Mapped[dict[str, Any] | None] = mapped_column(default=None)
     approval: Mapped[list[Any] | None] = mapped_column(default=None)
     timeout_s: Mapped[float] = mapped_column(Float, default=30.0)
     version: Mapped[int] = mapped_column(default=1)

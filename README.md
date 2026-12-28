@@ -109,6 +109,18 @@ Connections**. With OAuth, Hargent registers itself with the server's authorizat
 stored encrypted. A server's tools are listed once one user has connected. `hargent demo-mcp --auth oauth`
 (or `--auth api_key`, with keys `demo-<name>`) runs a demo server to try it.
 
+With `auth_type="obo"` (on behalf of), calls use the account the user signed in to Hargent with: the token
+their identity provider gave at single sign-on is exchanged for one meant for the server (OAuth token
+exchange, RFC 8693), so there is nothing to connect:
+
+```python
+McpServer(name="hr", url="https://hr.example.com/mcp", auth_type="obo", obo=OboSettings(audience="api://hr"))
+```
+
+While such a server exists, the provider's tokens of users who sign in are kept, encrypted, and refreshed.
+Users who sign in with a password are told to use single sign-on. To try it: `hargent demo-idp`, then
+`hargent demo-mcp --port 9101 --auth obo --issuer http://127.0.0.1:9200 --audience api://hr`.
+
 ### Models
 
 A model is referenced as `<provider>:<model key>`. `openai_compatible` is the default provider type and
@@ -367,7 +379,7 @@ hargent init                    # hargent.yaml and .env (with a new secret key) 
 hargent serve                   # loads ./hargent.yaml; the first start prints a setup token
 hargent db upgrade              # apply database migrations
 hargent admin create-user --email ops@example.com --admin   # asks for the password
-hargent demo-mcp --auth oauth   # demo MCP server (--auth none | oauth | api_key)
+hargent demo-mcp --auth oauth   # demo MCP server (--auth none | oauth | api_key | obo --issuer URL)
 hargent demo-idp                # fake OpenID Connect provider on port 9200
 ```
 

@@ -35,7 +35,7 @@ from hargent.config.settings import Settings
 from hargent.domain.agent import Agent, AgentSpec, AnyAgent, ToolsSpec
 from hargent.domain.errors import Conflict, HargentError, NotFound
 from hargent.domain.ids import utcnow
-from hargent.domain.mcp import ApiKeySettings, McpServer, OAuthSettings
+from hargent.domain.mcp import ApiKeySettings, McpServer, OAuthSettings, OboSettings
 from hargent.domain.model_provider import ModelProviderConfig
 from hargent.domain.models import Group, Principal, StoredAgent, StoredMcpServer, StoredModelProvider, User
 from hargent.interfaces.repositories import Repositories
@@ -295,6 +295,12 @@ class AdminService:
                 "tools": [],
                 "note": "Each user enters their own key. Its tools are listed once someone does.",
             }
+        if server.auth_type == "obo":
+            return {
+                "tools": [],
+                "note": "Calls use the account each user signs in to Hargent with (single sign-on). "
+                "Its tools are listed once such a user has signed in.",
+            }
         pool = SessionPool(connect_timeout_s=TEST_TIMEOUT_S)
         try:
             tools = await asyncio.wait_for(McpToolCatalog(pool).discover(server), TEST_TIMEOUT_S)
@@ -333,6 +339,7 @@ class AdminService:
                 auth_type=data.auth_type,
                 oauth=_keep_masked_oauth(data.oauth, current.oauth if current else None),
                 api_key=data.api_key,
+                obo=data.obo,
                 approval=data.approval,
                 timeout_s=data.timeout_s,
             )
@@ -362,6 +369,7 @@ class AdminService:
             "auth_type": s.auth_type,
             "oauth": self.box.seal(s.oauth.model_dump_json()) if s.auth_type == "oauth" else None,
             "api_key": s.api_key.model_dump() if s.auth_type == "api_key" else None,
+            "obo": s.obo.model_dump() if s.auth_type == "obo" else None,
             "approval": s.approval,
             "timeout_s": s.timeout_s,
         }
@@ -377,6 +385,7 @@ class AdminService:
             auth_type=s.auth_type,  # type: ignore[arg-type]
             oauth=OAuthSettings.model_validate_json(self.box.open(s.oauth)) if s.oauth else OAuthSettings(),
             api_key=ApiKeySettings.model_validate(s.api_key) if s.api_key else ApiKeySettings(),
+            obo=OboSettings.model_validate(s.obo) if s.obo else OboSettings(),
             approval=s.approval,
             timeout_s=s.timeout_s,
             version=s.version,
@@ -397,6 +406,7 @@ class AdminService:
                 "client_secret": self.box.mask(s.oauth.client_secret) if s.oauth.client_secret else None,
             },
             "api_key": s.api_key.model_dump(),
+            "obo": s.obo.model_dump(),
             "approval": s.approval,
             "timeout_s": s.timeout_s,
             "source": source,
@@ -663,7 +673,15 @@ def _keep_masked_oauth(new: OAuthSettings, current: OAuthSettings | None) -> OAu
 
 def _sign_in(server: McpServer) -> tuple[Any, ...]:
     """What users' connections depend on: changing it disconnects everyone."""
-    return (server.url, server.auth_type, server.oauth.client_id, server.oauth.scopes, server.api_key.header)
+    return (
+        server.url,
+        server.auth_type,
+        server.oauth.client_id,
+        server.oauth.scopes,
+        server.api_key.header,
+        server.obo.audience,
+        server.obo.scopes,
+    )
 
 
 def _uses_provider(agent: AnyAgent, provider: str) -> bool:

@@ -925,6 +925,47 @@ class SqlShareRepo(_Repo):
             return d.ShareLink.model_validate(row) if row else None
 
 
+class SqlIdentityTokenRepo(_Repo):
+    async def get(self, user_id: str) -> d.IdentityToken | None:
+        it = t.IdentityToken
+        async with self.uow.session() as s:
+            row = await s.scalar(
+                select(it)
+                .where(it.tenant_id == self.tenant_id, it.user_id == user_id)
+                .order_by(it.updated_at.desc())
+                .limit(1)
+            )
+            return d.IdentityToken.model_validate(row) if row else None
+
+    async def put(self, user_id: str, method: str, secret: str, expires_at: datetime | None) -> None:
+        it = t.IdentityToken
+        async with self.uow.session() as s:
+            row = await s.scalar(
+                select(it).where(it.tenant_id == self.tenant_id, it.user_id == user_id, it.method == method)
+            )
+            if row is None:
+                s.add(
+                    it(
+                        tenant_id=self.tenant_id,
+                        user_id=user_id,
+                        method=method,
+                        secret=secret,
+                        expires_at=expires_at,
+                    )
+                )
+            else:
+                row.secret, row.expires_at, row.updated_at = secret, expires_at, utcnow()
+            await s.flush()
+
+    async def users(self) -> list[str]:
+        it = t.IdentityToken
+        async with self.uow.session() as s:
+            rows = await s.scalars(
+                select(it.user_id).where(it.tenant_id == self.tenant_id).order_by(it.updated_at.desc())
+            )
+            return list(dict.fromkeys(rows))
+
+
 class SqlRepositories:
     """`Repositories` backed by SQLAlchemy async: SQLite (development) or PostgreSQL."""
 
@@ -948,6 +989,7 @@ class SqlRepositories:
         self.groups = SqlGroupRepo(self._uow, tenant_id)
         self.acl = SqlAclRepo(self._uow, tenant_id)
         self.shares = SqlShareRepo(self._uow, tenant_id)
+        self.identity_tokens = SqlIdentityTokenRepo(self._uow, tenant_id)
 
     def transaction(self):  # -> AbstractAsyncContextManager[None]
         return self._uow.transaction()

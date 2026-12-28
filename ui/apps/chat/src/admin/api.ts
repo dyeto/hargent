@@ -24,10 +24,12 @@ export type McpServer = {
   url: string | null;
   command: string | null;
   headers: Record<string, string>;
-  /** none: one connection shared by everyone; oauth or api_key: each user connects with their own account. */
-  auth_type: "none" | "oauth" | "api_key";
+  /** none: one connection shared by everyone; oauth or api_key: each user connects with their own account;
+   * obo: each user's calls use the account they signed in to Hargent with (single sign-on). */
+  auth_type: "none" | "oauth" | "api_key" | "obo";
   oauth: { client_id: string; client_secret: string; scopes: string[] } | null;
   api_key: { header: string; scheme: string; help_url: string } | null;
+  obo: { audience: string; scopes: string[] } | null;
   approval: string[] | null;
   timeout_s: number;
   source: Source;

@@ -2,7 +2,9 @@
 
 Any client id is accepted, with any secret. The sign-in page asks for an email and a name, and whether
 the provider says it checked the email (`email_verified`). ID and access tokens are RS256 JWTs signed
-with a key made at startup; refresh tokens are kept in memory.
+with a key made at startup; refresh tokens are kept in memory. Token exchange (RFC 8693) turns a
+user's access token into one for another service (`audience`), as MCP servers used on behalf of the
+user need: `hargent demo-mcp --auth obo` accepts those.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Re
 from starlette.routing import Route
 
 KID = "demo-idp"
+TOKEN_EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange"
 
 
 def demo_idp_app(token_ttl_s: int = 3600) -> Starlette:
@@ -73,7 +76,7 @@ def demo_idp_app(token_ttl_s: int = 3600) -> Starlette:
                 "subject_types_supported": ["public"],
                 "id_token_signing_alg_values_supported": ["RS256"],
                 "code_challenge_methods_supported": ["S256"],
-                "grant_types_supported": ["authorization_code", "refresh_token"],
+                "grant_types_supported": ["authorization_code", "refresh_token", TOKEN_EXCHANGE],
                 "token_endpoint_auth_methods_supported": [
                     "client_secret_basic",
                     "client_secret_post",
@@ -132,6 +135,32 @@ def demo_idp_app(token_ttl_s: int = 3600) -> Starlette:
             if found is None:
                 return JSONResponse({"error": "invalid_grant"}, status_code=400)
             return JSONResponse(tokens(request, found["user"], found["client_id"], None))
+        if grant == TOKEN_EXCHANGE:
+            try:
+                subject = jwt.decode(
+                    form.get("subject_token", ""), key.public_key(), algorithms=["RS256"], audience=client_id
+                )
+            except jwt.PyJWTError:
+                return JSONResponse({"error": "invalid_grant"}, status_code=400)
+            now = int(time.time())
+            exchanged = {
+                "iss": base(request),
+                "sub": subject["sub"],
+                "aud": form.get("audience") or client_id,
+                "email": subject.get("email"),
+                "scope": form.get("scope", ""),
+                "azp": client_id,
+                "iat": now,
+                "exp": now + token_ttl_s,
+            }
+            return JSONResponse(
+                {
+                    "access_token": sign(exchanged),
+                    "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+                    "token_type": "Bearer",
+                    "expires_in": token_ttl_s,
+                }
+            )
         if grant != "authorization_code":
             return JSONResponse({"error": "unsupported_grant_type"}, status_code=400)
         found = codes.pop(form.get("code", ""), None)

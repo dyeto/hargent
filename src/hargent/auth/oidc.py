@@ -27,6 +27,8 @@ from hargent.domain.models import ExternalIdentity
 
 FLOW_TTL_S = 600
 HTTP_TIMEOUT_S = 15
+TOKEN_EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange"
+ACCESS_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:access_token"
 ALGORITHMS = ["RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512"]
 
 
@@ -201,7 +203,28 @@ class OidcLogin:
                     return key.key
         raise Unauthenticated("Invalid ID token: unknown signing key", code="oidc_token")
 
-    async def _token_request(self, data: dict[str, str]) -> dict[str, Any]:
+    async def refresh(self, refresh_token: str) -> dict[str, Any]:
+        """New tokens for a user, from their refresh token."""
+        return await self._token_request(
+            {"grant_type": "refresh_token", "refresh_token": refresh_token}, "the token refresh"
+        )
+
+    async def exchange(self, subject_token: str, audience: str, scopes: list[str]) -> dict[str, Any]:
+        """A token for another service (`audience`), in exchange for the user's access token
+        (OAuth token exchange, RFC 8693)."""
+        data = {
+            "grant_type": TOKEN_EXCHANGE,
+            "subject_token": subject_token,
+            "subject_token_type": ACCESS_TOKEN_TYPE,
+            "requested_token_type": ACCESS_TOKEN_TYPE,
+        }
+        if audience:
+            data["audience"] = audience
+        if scopes:
+            data["scope"] = " ".join(scopes)
+        return await self._token_request(data, "the token exchange")
+
+    async def _token_request(self, data: dict[str, str], what: str = "the sign-in") -> dict[str, Any]:
         """A request to the token endpoint, authenticated as this client."""
         metadata = await self.metadata()
         auth = None
@@ -216,9 +239,7 @@ class OidcLogin:
                 metadata["token_endpoint"], data={**data, "client_id": self.client_id}, auth=auth
             )
         if r.status_code != 200:
-            raise Unauthenticated(
-                f"The identity provider refused the sign-in: {r.text[:300]}", code="oidc_token"
-            )
+            raise Unauthenticated(f"The identity provider refused {what}: {r.text[:300]}", code="oidc_token")
         return r.json()
 
     async def _userinfo(self, access_token: str) -> dict[str, Any]:

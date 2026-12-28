@@ -15,6 +15,7 @@ from hargent.domain.models import (
     AuthSession,
     Event,
     Group,
+    IdentityToken,
     InboxItem,
     Run,
     ShareLink,
@@ -269,6 +270,17 @@ class ShareRepo(Protocol):
     async def list_for_owner(self, owner_id: str) -> list[ShareLink]: ...
 
 
+class IdentityTokenRepo(Protocol):
+    async def get(self, user_id: str) -> IdentityToken | None:
+        """The user's most recently kept tokens."""
+        ...
+
+    async def put(self, user_id: str, method: str, secret: str, expires_at: datetime | None) -> None: ...
+    async def users(self) -> list[str]:
+        """Users with kept tokens, most recent first."""
+        ...
+
+
 class Repositories(Protocol):
     users: UserRepo
     sessions: SessionRepo
@@ -287,6 +299,7 @@ class Repositories(Protocol):
     groups: GroupRepo
     acl: AclRepo
     shares: ShareRepo
+    identity_tokens: IdentityTokenRepo
 
     def transaction(self) -> AbstractAsyncContextManager[None]: ...
     async def migrate(self) -> None: ...

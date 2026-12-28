@@ -62,6 +62,8 @@ class McpTool(BaseTool):
         scope = self._scope()
         if scope.user_id is None:
             return _convert_call_tool_result(await self._call(scope, kwargs))
+        if self.server.auth_type == "obo":
+            return await self._on_behalf_of(scope.user_id, scope, kwargs)
         connections = self.pool.connections
         if not await self._connected(scope.user_id):
             return self._not_connected()
@@ -88,6 +90,29 @@ class McpTool(BaseTool):
         except (McpCallFailed, McpTemporarilyUnavailable, McpError, OSError, httpx.HTTPError) as exc:
             title = self.server.title or self.server.name
             raise ToolException(f"{title} could not run {self.tool.name}: {exc}") from exc
+
+    async def _on_behalf_of(self, user_id: str, scope: ConnectionScope, args: dict[str, Any]) -> Any:
+        """A server used with the account the user signed in to Hargent with: no Connect card; without
+        tokens from single sign-on, the tool says so."""
+        title = self.server.title or self.server.name
+        try:
+            if await self.pool.connections.headers(self.server, user_id) is None:
+                return (
+                    f"{title} works with the account you sign in to Hargent with through single sign-on. "
+                    f"Sign out and sign in with single sign-on to use it; {self.tool.name} did not run.",
+                    None,
+                )
+            try:
+                result = await self._call(scope, args)
+            except (ToolException, McpAuthRequired):
+                # The server refused the exchanged token (now forgotten): exchange again, once.
+                await self.pool.invalidate(self.server.id, user_id)
+                result = await self._call(scope, args)
+        except McpCallFailed as exc:
+            raise ToolException(f"{title} could not run {self.tool.name}: {exc}") from exc
+        except McpAuthRequired as exc:
+            raise ToolException(f"{title} refused the account you signed in with") from exc
+        return _convert_call_tool_result(result)
 
     async def _connected(self, user_id: str) -> bool:
         """Whether the user has a connection; without one, the run waits for them to connect."""

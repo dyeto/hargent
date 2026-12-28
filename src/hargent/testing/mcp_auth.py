@@ -2,7 +2,9 @@
 
 `oauth`: the server is its own OAuth authorization server (metadata discovery, dynamic client
 registration, authorization code with PKCE, refresh tokens). Its sign-in page asks for a name and
-signs you in as that user. `api_key`: a key `demo-<name>` signs you in as `<name>`.
+signs you in as that user. `api_key`: a key `demo-<name>` signs you in as `<name>`. `obo`: tokens
+from an OpenID Connect provider (`issuer`) for `audience` sign you in as their `email` (the tokens
+Hargent gets on behalf of a user, e.g. from `hargent demo-idp`).
 
 Tickets belong to the signed-in user, and `whoami` says who that is. `admin_report` is refused with
 HTTP 403 `insufficient_scope`, as a server does for a token without the scope a tool needs.
@@ -18,6 +20,8 @@ import time
 from typing import Any, Literal
 from urllib.parse import urlencode
 
+import httpx
+import jwt
 from mcp.server.fastmcp import Context
 from mcp.types import ToolAnnotations
 from starlette.applications import Starlette
@@ -28,14 +32,17 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from hargent.testing.mcp_server import build_demo_server
 
-AuthKind = Literal["oauth", "api_key"]
+AuthKind = Literal["oauth", "api_key", "obo"]
 
 
 class _Accounts:
     """In-memory clients, codes and tokens."""
 
-    def __init__(self, token_ttl_s: int) -> None:
+    def __init__(self, token_ttl_s: int, issuer: str = "", audience: str = "") -> None:
         self.token_ttl_s = token_ttl_s
+        self.issuer = issuer.rstrip("/")
+        self.audience = audience
+        self.keys: jwt.PyJWKSet | None = None  # the issuer's signing keys (obo)
         self.clients: dict[str, dict[str, Any]] = {}
         self.codes: dict[str, dict[str, Any]] = {}
         self.tokens: dict[str, tuple[str, float]] = {}  # access token → (user, expires at)
@@ -58,13 +65,40 @@ class _Accounts:
             return None
         if kind == "api_key":
             return value[len("demo-") :] or None if value.startswith("demo-") else None
+        if kind == "obo":
+            return self._user_of_jwt(value)
         user, expires_at = self.tokens.get(value, (None, 0.0))
         return user if expires_at > time.time() else None
 
+    def _user_of_jwt(self, token: str) -> str | None:
+        if self.keys is None:
+            return None
+        try:
+            kid = jwt.get_unverified_header(token).get("kid")
+            key = next(k.key for k in self.keys.keys if kid is None or k.key_id == kid)
+            claims = jwt.decode(token, key, algorithms=["RS256"], audience=self.audience, issuer=self.issuer)
+        except (jwt.PyJWTError, StopIteration):
+            return None
+        return claims.get("email") or claims.get("sub")
 
-def secured_demo_app(auth: AuthKind = "oauth", host: str = "127.0.0.1", token_ttl_s: int = 3600) -> Starlette:
+    async def load_keys(self) -> None:
+        if self.keys is None:
+            async with httpx.AsyncClient(timeout=10) as http:
+                config = (await http.get(f"{self.issuer}/.well-known/openid-configuration")).json()
+                self.keys = jwt.PyJWKSet.from_dict((await http.get(config["jwks_uri"])).json())
+
+
+def secured_demo_app(
+    auth: AuthKind = "oauth",
+    host: str = "127.0.0.1",
+    token_ttl_s: int = 3600,
+    issuer: str = "",
+    audience: str = "demo-mcp",
+) -> Starlette:
     """ASGI app: the demo MCP server at `/mcp`, reachable only when signed in."""
-    accounts = _Accounts(token_ttl_s)
+    if auth == "obo" and not issuer:
+        raise ValueError("--auth obo needs the identity provider's issuer URL")
+    accounts = _Accounts(token_ttl_s, issuer, audience)
     server = build_demo_server(host)
     tickets: dict[str, list[dict[str, str]]] = {}
 
@@ -209,6 +243,8 @@ class _RequireSignIn:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http" and scope["path"].startswith("/mcp"):
+            if self.auth == "obo":
+                await self.accounts.load_keys()
             request = Request(scope)
             if self.accounts.user_of(request.headers.get("authorization", ""), self.auth) is None:
                 metadata = f"{str(request.base_url).rstrip('/')}/.well-known/oauth-protected-resource/mcp"

@@ -15,7 +15,7 @@ from hargent.domain.agent import (
     SubagentSpec,
     check_subagent_names,
 )
-from hargent.domain.mcp import ApiKeySettings, OAuthSettings
+from hargent.domain.mcp import ApiKeySettings, OAuthSettings, OboSettings
 from hargent.domain.model_provider import ModelEntry, ProviderType
 
 NAME = r"^[a-z0-9][a-z0-9_-]*$"
@@ -43,13 +43,14 @@ class McpServerInput(_Input):
     transport: Literal["http", "sse"] = "http"
     url: str = Field(min_length=1)
     headers: dict[str, str] = Field(default_factory=dict)
-    auth_type: Literal["none", "oauth", "api_key"] = "none"
+    auth_type: Literal["none", "oauth", "api_key", "obo"] = "none"
     oauth: OAuthSettings = Field(default_factory=OAuthSettings)  # a masked client_secret keeps its value
     api_key: ApiKeySettings = Field(default_factory=ApiKeySettings)
+    obo: OboSettings = Field(default_factory=OboSettings)
     approval: list[str] | None = None
     timeout_s: float = Field(default=30.0, gt=0, le=300)
 
-    @field_validator("oauth", "api_key", mode="before")
+    @field_validator("oauth", "api_key", "obo", mode="before")
     @classmethod
     def _unset(cls, value: object) -> object:
         """null: not set (the settings of a sign-in type not in use)."""

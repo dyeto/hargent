@@ -89,10 +89,12 @@ def main(argv: list[str] | None = None) -> None:
     demo.add_argument("--transport", choices=["http", "sse", "stdio"], default="http")
     demo.add_argument(
         "--auth",
-        choices=["none", "oauth", "api_key"],
+        choices=["none", "oauth", "api_key", "obo"],
         default="none",
-        help="Require a sign-in (http only): oauth, or an API key `demo-<name>`",
+        help="Require a sign-in (http only): oauth, an API key `demo-<name>`, or obo: tokens from --issuer",
     )
+    demo.add_argument("--issuer", default="", help="obo: the OpenID Connect provider (e.g. hargent demo-idp)")
+    demo.add_argument("--audience", default="demo-mcp", help="obo: the audience the tokens must name")
     idp = sub.add_parser("demo-idp", help="Run a fake OpenID Connect provider (to try sign-in)")
     idp.add_argument("--host", default="127.0.0.1")
     idp.add_argument("--port", type=int, default=9200)
@@ -115,7 +117,10 @@ def main(argv: list[str] | None = None) -> None:
 
             if args.transport != "http":
                 parser.error("--auth needs --transport http")
-            uvicorn.run(secured_demo_app(args.auth, args.host), host=args.host, port=args.port)
+            if args.auth == "obo" and not args.issuer:
+                parser.error("--auth obo needs --issuer")
+            app = secured_demo_app(args.auth, args.host, issuer=args.issuer, audience=args.audience)
+            uvicorn.run(app, host=args.host, port=args.port)
         elif args.transport == "stdio":
             build_demo_server().run("stdio")
         else:
