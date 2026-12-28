@@ -133,12 +133,12 @@ export function Chat({ onSignOut }: { onSignOut: () => void }) {
             {openAgent && <span className="truncate px-1 text-sm font-medium text-zinc-700">{openAgent}</span>}
             {openThread && (
               <button
-                className="pointer-events-auto ml-auto rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900"
+                className="pointer-events-auto ml-auto rounded-lg p-2 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900"
                 aria-label="Share chat"
                 title="Share"
                 onClick={() => setSharing(openThread.id)}
               >
-                <Share className="size-5" />
+                <Share className="size-4" />
               </button>
             )}
           </div>

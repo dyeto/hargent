@@ -215,7 +215,7 @@ export function ToolTags({ tags }: { tags: string[] }) {
 export function Modal(props: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
   const { onClose } = props;
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !e.defaultPrevented && onClose();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);

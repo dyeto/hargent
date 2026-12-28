@@ -1,5 +1,6 @@
 import { X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { admin, type Person } from "./api";
 import { input } from "./ui";
 
@@ -20,6 +21,9 @@ export function SearchPicker(props: {
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const box = useRef<HTMLDivElement>(null);
+  const field = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const [place, setPlace] = useState<{ left: number; top: number; width: number } | null>(null);
   const { search } = props;
 
   useEffect(() => {
@@ -34,10 +38,28 @@ export function SearchPicker(props: {
     };
   }, [q, open, search]);
   useEffect(() => {
-    const close = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
+    const close = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (!box.current?.contains(target) && !list.current?.contains(target)) setOpen(false);
+    };
     document.addEventListener("mousedown", close);
     return () => document.removeEventListener("mousedown", close);
   }, []);
+  // The list floats over the page under the field (in a portal, so a scrolling modal does not clip it).
+  useLayoutEffect(() => {
+    if (!open) return;
+    const follow = () => {
+      const r = field.current?.getBoundingClientRect();
+      if (r) setPlace({ left: r.left, top: r.bottom + 4, width: r.width });
+    };
+    follow();
+    window.addEventListener("resize", follow);
+    window.addEventListener("scroll", follow, true);
+    return () => {
+      window.removeEventListener("resize", follow);
+      window.removeEventListener("scroll", follow, true);
+    };
+  }, [open, props.chosen.length]);
 
   const chosen = new Set(props.chosen.map((c) => c.id));
   const shown = results.filter((r) => !chosen.has(r.id));
@@ -67,6 +89,7 @@ export function SearchPicker(props: {
       {!props.disabled && (
         <div>
           <input
+            ref={field}
             className={input}
             placeholder={props.placeholder}
             aria-label={props.placeholder}
@@ -77,15 +100,26 @@ export function SearchPicker(props: {
             onKeyDown={(e) => {
               if (e.key === "ArrowDown") setActive((i) => Math.min(i + 1, shown.length - 1));
               if (e.key === "ArrowUp") setActive((i) => Math.max(i - 1, 0));
-              if (e.key === "Escape") setOpen(false);
+              if (e.key === "Escape" && open) {
+                e.preventDefault(); // closes the list, not the modal around it
+                setOpen(false);
+              }
               if (e.key === "Enter" && shown[active]) {
                 e.preventDefault();
                 add(shown[active]!);
               }
             }}
           />
-          {open && (
-            <div role="listbox" className="mt-1 max-h-56 overflow-y-auto rounded-lg border border-zinc-200 bg-white p-1 shadow-sm">
+          {open &&
+            place &&
+            createPortal(
+            <div
+              ref={list}
+              role="listbox"
+              style={{ left: place.left, top: place.top, width: place.width }}
+              className="fixed z-[60] max-h-56 overflow-y-auto rounded-lg border border-zinc-200 bg-white p-1 shadow-lg"
+              onMouseDown={(e) => e.stopPropagation()}
+            >
               {shown.length === 0 ? (
                 <p className="px-2 py-1.5 text-sm text-zinc-400">{q ? "No match" : "Type to search"}</p>
               ) : (
@@ -103,7 +137,8 @@ export function SearchPicker(props: {
                   </button>
                 ))
               )}
-            </div>
+            </div>,
+            document.body,
           )}
         </div>
       )}
