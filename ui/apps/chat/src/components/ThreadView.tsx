@@ -29,7 +29,7 @@ import {
   ThumbsDown,
   ThumbsUp,
 } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { createContext, type ReactNode, useContext, useEffect, useState } from "react";
 import { client } from "../client";
 import { formatCost, formatCount } from "../lib/format";
 import { useShortcuts } from "../lib/shortcuts";
@@ -41,6 +41,9 @@ import { ReasoningGroup, ReasoningText } from "./Reasoning";
 import { ThreadContext, useThread } from "./threadContext";
 import { LooseApprovals, ToolGroup, ToolLine } from "./ToolGroup";
 import { Todos } from "./Todos";
+
+/** A shared chat: messages without edit, feedback or regenerate. */
+export const ReadOnlyContext = createContext(false);
 
 type Props = {
   threadId: string | null;
@@ -361,7 +364,8 @@ function Composer({
 
 /** A user message with copy and edit. Editing restarts the conversation from it (later messages are
  * removed, after a confirmation for an older message); not during a run or with pending approvals. */
-function UserMessage() {
+export function UserMessage() {
+  const readOnly = useContext(ReadOnlyContext);
   const thread = useThread();
   const { state } = thread;
   const id = useAuiState((s) => s.message.id);
@@ -444,7 +448,7 @@ function UserMessage() {
             <Copy className="size-4" />
           </MessagePrimitive.If>
         </ActionBarPrimitive.Copy>
-        {state.thread && (
+        {state.thread && !readOnly && (
           <button
             className={btn}
             aria-label="Edit message"
@@ -460,7 +464,7 @@ function UserMessage() {
   );
 }
 
-function AssistantMessage() {
+export function AssistantMessage() {
   return (
     <MessagePrimitive.Root className="group my-4 text-sm leading-relaxed">
       <TurnTodos />
@@ -486,6 +490,7 @@ function TurnTodos() {
 }
 
 function MessageActions() {
+  const readOnly = useContext(ReadOnlyContext);
   const { state, rate } = useThread();
   const last = useAuiState((s) => s.message.isLast);
   const writing = useAuiState((s) => s.message.status?.type === "running");
@@ -504,7 +509,7 @@ function MessageActions() {
           <Copy className="size-4" />
         </MessagePrimitive.If>
       </ActionBarPrimitive.Copy>
-      {info && (
+      {info && !readOnly && (
         <>
           <button
             className={`${btn} ${rating === "up" ? "text-zinc-900" : ""}`}
@@ -524,11 +529,13 @@ function MessageActions() {
           </button>
         </>
       )}
-      <MessagePrimitive.If last>
-        <ActionBarPrimitive.Reload className={btn} aria-label="Regenerate">
-          <RefreshCw className="size-4" />
-        </ActionBarPrimitive.Reload>
-      </MessagePrimitive.If>
+      {!readOnly && (
+        <MessagePrimitive.If last>
+          <ActionBarPrimitive.Reload className={btn} aria-label="Regenerate">
+            <RefreshCw className="size-4" />
+          </ActionBarPrimitive.Reload>
+        </MessagePrimitive.If>
+      )}
       {info?.usage && <UsageInfo usage={info.usage} className={btn} />}
     </ActionBarPrimitive.Root>
   );

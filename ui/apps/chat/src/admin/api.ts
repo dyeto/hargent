@@ -24,10 +24,12 @@ export type McpServer = {
   url: string | null;
   command: string | null;
   headers: Record<string, string>;
-  /** none: one connection shared by everyone; oauth or api_key: each user connects with their own account. */
-  auth_type: "none" | "oauth" | "api_key";
+  /** none: one connection shared by everyone; oauth or api_key: each user connects with their own account;
+   * obo: each user's calls use the account they signed in to Hargent with (single sign-on). */
+  auth_type: "none" | "oauth" | "api_key" | "obo";
   oauth: { client_id: string; client_secret: string; scopes: string[] } | null;
   api_key: { header: string; scheme: string; help_url: string } | null;
+  obo: { audience: string; scopes: string[] } | null;
   approval: string[] | null;
   timeout_s: number;
   source: Source;
@@ -65,7 +67,17 @@ export type AdminAgent = {
   editable: boolean;
   code_tools: string[];
   spec: AgentSpec | null;
+  access: AgentAccess;
 };
+
+/** Who may use an agent: every user, or only these groups and users (admins use every agent). */
+export type AgentAccess = { everyone: boolean; groups: string[]; users: string[] };
+export type Group = { id: string; name: string; description: string; members: string[] };
+export type Person = { id: string; name: string; email: string };
+/** A group with its members' names and emails. */
+export type GroupDetail = Omit<Group, "members"> & { members: Person[] };
+/** An agent's access with names (as `GET /agents/{name}/access` returns it). */
+export type NamedAccess = { everyone: boolean; groups: { id: string; name: string }[]; users: Person[] };
 
 export type SubagentSpec = {
   name: string;
@@ -93,7 +105,15 @@ export type AgentInput = {
   subagents: SubagentSpec[];
 };
 
-export type AdminUser = { id: string; email: string; name: string; admin: boolean; disabled: boolean; created_at: string };
+export type AdminUser = {
+  id: string;
+  email: string;
+  name: string;
+  admin: boolean;
+  disabled: boolean;
+  created_at: string;
+  groups: { id: string; name: string }[];
+};
 export type UsageRow = {
   key: string;
   label: string;
@@ -111,7 +131,17 @@ export type ModelChoice = { ref: string; title: string };
 const r = client.request.bind(client);
 const enc = encodeURIComponent;
 
+export type LoginMethodInfo = {
+  name: string;
+  kind: "redirect" | "credentials";
+  title: string;
+  issuer?: string;
+  client_id?: string;
+  scopes?: string[];
+};
+
 export const admin = {
+  loginMethods: async () => (await r<{ methods: LoginMethodInfo[] }>("GET", "/api/admin/login-methods")).methods,
   providers: async () => (await r<{ providers: Provider[] }>("GET", "/api/admin/models")).providers,
   modelChoices: async () => (await r<{ models: ModelChoice[] }>("GET", "/api/admin/models/choices")).models,
   testProvider: async (body: unknown) => (await r<{ models: string[] }>("POST", "/api/admin/models/test", body)).models,
@@ -139,6 +169,22 @@ export const admin = {
       ? (await r<{ agent: AdminAgent }>("PUT", `/api/admin/agents/${enc(name)}`, body)).agent
       : (await r<{ agent: AdminAgent }>("POST", "/api/admin/agents", body)).agent,
   deleteAgent: (name: string) => r("DELETE", `/api/admin/agents/${enc(name)}`),
+  setAgentAccess: async (name: string, body: AgentAccess) =>
+    (await r<{ agent: AdminAgent }>("PUT", `/api/admin/agents/${enc(name)}/access`, body)).agent,
+
+  groups: async () => (await r<{ groups: Group[] }>("GET", "/api/admin/groups")).groups,
+  searchGroups: async (q: string, limit = 20) =>
+    (await r<{ groups: Group[] }>("GET", `/api/admin/groups?q=${enc(q)}&limit=${limit}`)).groups,
+  group: async (id: string) => (await r<{ group: GroupDetail }>("GET", `/api/admin/groups/${enc(id)}`)).group,
+  searchUsers: async (q: string, limit = 20) =>
+    (await r<{ users: AdminUser[] }>("GET", `/api/admin/users?q=${enc(q)}&limit=${limit}`)).users,
+  agentAccess: async (name: string) =>
+    (await r<{ access: NamedAccess }>("GET", `/api/admin/agents/${enc(name)}/access`)).access,
+  saveGroup: async (body: Omit<Group, "id">, id?: string) =>
+    id
+      ? (await r<{ group: Group }>("PUT", `/api/admin/groups/${enc(id)}`, body)).group
+      : (await r<{ group: Group }>("POST", "/api/admin/groups", body)).group,
+  deleteGroup: (id: string) => r("DELETE", `/api/admin/groups/${enc(id)}`),
 
   usage: async (groupBy: string, days: number) =>
     (await r<{ rows: UsageRow[] }>("GET", `/api/admin/usage?group_by=${groupBy}&days=${days}`)).rows,

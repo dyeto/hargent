@@ -36,12 +36,24 @@ class ApiKeySettings(BaseModel):
     help_url: str = ""
 
 
+class OboSettings(BaseModel):
+    """On behalf of the signed-in user: Hargent exchanges the token the user's identity provider gave at
+    sign-in for one meant for this server (OAuth token exchange, RFC 8693). `audience`: the server, as
+    the identity provider names it; `scopes`: asked for in the exchange."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    audience: str = ""
+    scopes: list[str] = Field(default_factory=list)
+
+
 class McpServer(BaseModel):
     """An MCP server. `http` (streamable HTTP) and `sse` connect to `url`; `stdio` starts `command`
     as a child process of the server and talks over its standard input and output.
 
     `auth_type`: `none`, one connection for everyone (with `headers`, if any); `oauth`, each user
-    signs in with their own account; `api_key`, each user enters their own key."""
+    signs in with their own account; `api_key`, each user enters their own key; `obo`, each user's
+    connection uses the account they signed in to Hargent with (single sign-on)."""
 
     name: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$", max_length=64)
     transport: Literal["http", "sse", "stdio"] = "http"
@@ -53,9 +65,10 @@ class McpServer(BaseModel):
     title: str = ""
     description: str = ""
     headers: dict[str, str] = Field(default_factory=dict)
-    auth_type: Literal["none", "oauth", "api_key"] = "none"
+    auth_type: Literal["none", "oauth", "api_key", "obo"] = "none"
     oauth: OAuthSettings = Field(default_factory=OAuthSettings)
     api_key: ApiKeySettings = Field(default_factory=ApiKeySettings)
+    obo: OboSettings = Field(default_factory=OboSettings)
     # Tools that ask for approval when an agent's `mcp_tools(...)` sets no `approval`: tool names,
     # globs or tags; None → the policy default (`@write`, `@destructive`).
     approval: list[str] | None = None

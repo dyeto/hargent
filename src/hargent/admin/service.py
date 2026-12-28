@@ -19,7 +19,9 @@ import httpx
 from pydantic import SecretStr, ValidationError
 
 from hargent.admin.schemas import (
+    AgentAccessInput,
     AgentInput,
+    GroupInput,
     McpServerInput,
     ModelProviderInput,
     UserCreate,
@@ -33,9 +35,9 @@ from hargent.config.settings import Settings
 from hargent.domain.agent import Agent, AgentSpec, AnyAgent, ToolsSpec
 from hargent.domain.errors import Conflict, HargentError, NotFound
 from hargent.domain.ids import utcnow
-from hargent.domain.mcp import ApiKeySettings, McpServer, OAuthSettings
+from hargent.domain.mcp import ApiKeySettings, McpServer, OAuthSettings, OboSettings
 from hargent.domain.model_provider import ModelProviderConfig
-from hargent.domain.models import Principal, StoredAgent, StoredMcpServer, StoredModelProvider, User
+from hargent.domain.models import Group, Principal, StoredAgent, StoredMcpServer, StoredModelProvider, User
 from hargent.interfaces.repositories import Repositories
 from hargent.interfaces.secret_box import SecretBox
 from hargent.mcp.catalog import McpToolCatalog
@@ -86,6 +88,7 @@ class AdminService:
         for s in await self.repos.mcp_servers.list():
             if not self._shadowed("mcp_server", s.name):
                 await self.mcp.put(self._server(s))
+        self.agents.access = await self.repos.acl.list("agent", "use")
         for a in await self.repos.agents.list():
             if self._shadowed("agent", a.name):
                 continue
@@ -292,6 +295,12 @@ class AdminService:
                 "tools": [],
                 "note": "Each user enters their own key. Its tools are listed once someone does.",
             }
+        if server.auth_type == "obo":
+            return {
+                "tools": [],
+                "note": "Calls use the account each user signs in to Hargent with (single sign-on). "
+                "Its tools are listed once such a user has signed in.",
+            }
         pool = SessionPool(connect_timeout_s=TEST_TIMEOUT_S)
         try:
             tools = await asyncio.wait_for(McpToolCatalog(pool).discover(server), TEST_TIMEOUT_S)
@@ -330,6 +339,7 @@ class AdminService:
                 auth_type=data.auth_type,
                 oauth=_keep_masked_oauth(data.oauth, current.oauth if current else None),
                 api_key=data.api_key,
+                obo=data.obo,
                 approval=data.approval,
                 timeout_s=data.timeout_s,
             )
@@ -359,6 +369,7 @@ class AdminService:
             "auth_type": s.auth_type,
             "oauth": self.box.seal(s.oauth.model_dump_json()) if s.auth_type == "oauth" else None,
             "api_key": s.api_key.model_dump() if s.auth_type == "api_key" else None,
+            "obo": s.obo.model_dump() if s.auth_type == "obo" else None,
             "approval": s.approval,
             "timeout_s": s.timeout_s,
         }
@@ -374,6 +385,7 @@ class AdminService:
             auth_type=s.auth_type,  # type: ignore[arg-type]
             oauth=OAuthSettings.model_validate_json(self.box.open(s.oauth)) if s.oauth else OAuthSettings(),
             api_key=ApiKeySettings.model_validate(s.api_key) if s.api_key else ApiKeySettings(),
+            obo=OboSettings.model_validate(s.obo) if s.obo else OboSettings(),
             approval=s.approval,
             timeout_s=s.timeout_s,
             version=s.version,
@@ -394,6 +406,7 @@ class AdminService:
                 "client_secret": self.box.mask(s.oauth.client_secret) if s.oauth.client_secret else None,
             },
             "api_key": s.api_key.model_dump(),
+            "obo": s.obo.model_dump(),
             "approval": s.approval,
             "timeout_s": s.timeout_s,
             "source": source,
@@ -445,8 +458,43 @@ class AdminService:
         await self._stored(name, name, self.repos.agents.get, "agent")
         if await self.repos.threads.count_for_agent(name):
             raise Conflict(f"Agent '{name}' has conversations; disable it instead", code="agent_in_use")
-        await self.repos.agents.delete(name)
+        async with self.repos.transaction():
+            await self.repos.agents.delete(name)
+            await self.repos.acl.set("agent", name, "use", [])
         self.agents.remove(name)
+        self.agents.access.pop(name, None)
+
+    async def get_agent_access(self, name: str) -> dict[str, Any]:
+        """Who may use the agent, with names: everyone, or the chosen groups and users."""
+        self.agents.get(name)
+        access = _access_view(self.agents.access.get(name, []))
+        groups = await self.repos.groups.get_many(access["groups"])
+        users = await self.repos.users.get_many(access["users"])
+        return {
+            "everyone": access["everyone"],
+            "groups": [{"id": g.id, "name": g.name} for g in sorted(groups, key=lambda g: g.name)],
+            "users": [_person(u) for u in sorted(users, key=lambda u: u.email)],
+        }
+
+    async def set_agent_access(self, name: str, data: AgentAccessInput) -> dict[str, Any]:
+        """Every user, or only the chosen groups and users. Applies to every agent, declared in code too."""
+        self.agents.get(name)
+        principals: list[str] = []
+        if not data.everyone:
+            groups = {g.id for g in await self.repos.groups.list()}
+            users = {u.id for u in await self.repos.users.list()}
+            if unknown := [g for g in data.groups if g not in groups] + [
+                u for u in data.users if u not in users
+            ]:
+                raise NotFound(f"Unknown groups or users: {unknown}", code="principal_not_found")
+            principals = [*(f"group:{g}" for g in data.groups), *(f"user:{u}" for u in data.users)]
+            if not principals:
+                raise HargentError("Choose at least one group or user", code="access_empty")
+        await self.repos.acl.set("agent", name, "use", principals)
+        self.agents.access[name] = principals
+        if not principals:
+            self.agents.access.pop(name)
+        return await self.get_agent(name)
 
     async def _spec(self, data: AgentInput) -> dict[str, Any]:
         """The versioned part of an agent, checked against the running servers and models."""
@@ -502,6 +550,7 @@ class AdminService:
             "editable": source == "admin" and stored is not None,
             "code_tools": [t.name for c in agent.code_tools for t in c.tools],
             "spec": spec,
+            "access": _access_view(self.agents.access.get(agent.name, [])),
         }
 
     # --- usage -----------------------------------------------------------------------------------
@@ -524,8 +573,60 @@ class AdminService:
 
     # --- users -----------------------------------------------------------------------------------
 
-    async def list_users(self) -> list[dict[str, Any]]:
-        return [_user_view(u) for u in await self.repos.users.list()]
+    async def list_users(self, query: str | None = None, limit: int = 20) -> list[dict[str, Any]]:
+        """Every user, or those matching `query` (at most `limit`)."""
+        groups = await self.repos.groups.list()
+        users = (
+            await self.repos.users.list() if query is None else await self.repos.users.search(query, limit)
+        )
+        return [_user_view(u, groups) for u in users]
+
+    # --- groups ----------------------------------------------------------------------------------
+
+    async def list_groups(self, query: str | None = None, limit: int = 20) -> list[dict[str, Any]]:
+        """Every group, or those matching `query` (at most `limit`)."""
+        groups = (
+            await self.repos.groups.list() if query is None else await self.repos.groups.search(query, limit)
+        )
+        return [_group_view(g) for g in groups]
+
+    async def get_group(self, group_id: str) -> dict[str, Any]:
+        """A group with its members' names and emails."""
+        group = await self.repos.groups.get(group_id)
+        if group is None:
+            raise NotFound("Group not found", code="group_not_found")
+        members = await self.repos.users.get_many(group.member_ids)
+        return {**_group_view(group), "members": [_person(u) for u in sorted(members, key=lambda u: u.email)]}
+
+    async def create_group(self, data: GroupInput) -> dict[str, Any]:
+        await self._check_group(data, None)
+        return _group_view(await self.repos.groups.create(data.name.strip(), data.description, data.members))
+
+    async def update_group(self, group_id: str, data: GroupInput) -> dict[str, Any]:
+        group = await self.repos.groups.get(group_id)
+        if group is None:
+            raise NotFound("Group not found", code="group_not_found")
+        await self._check_group(data, group)
+        await self.repos.groups.update(group_id, data.name.strip(), data.description, data.members)
+        updated = await self.repos.groups.get(group_id)
+        assert updated is not None
+        return _group_view(updated)
+
+    async def delete_group(self, group_id: str) -> None:
+        if await self.repos.groups.get(group_id) is None:
+            raise NotFound("Group not found", code="group_not_found")
+        async with self.repos.transaction():
+            await self.repos.acl.remove_principal(f"group:{group_id}")
+            await self.repos.groups.delete(group_id)
+        self.agents.access = await self.repos.acl.list("agent", "use")
+
+    async def _check_group(self, data: GroupInput, current: Group | None) -> None:
+        same = await self.repos.groups.get_by_name(data.name.strip())
+        if same is not None and (current is None or same.id != current.id):
+            raise Conflict("A group with this name exists", code="group_name_taken")
+        users = {u.id for u in await self.repos.users.list()}
+        if unknown := [m for m in data.members if m not in users]:
+            raise NotFound(f"Unknown users: {unknown}", code="user_not_found")
 
     async def create_user(self, data: UserCreate) -> dict[str, Any]:
         _check_password(data.password)
@@ -536,6 +637,7 @@ class AdminService:
             name=data.name,
             roles=["admin"] if data.admin else [],
             password_hash=hash_password(data.password),
+            must_change_password=True,
         )
         return _user_view(user)
 
@@ -558,6 +660,7 @@ class AdminService:
         if data.password is not None:
             _check_password(data.password)
             fields["password_hash"] = hash_password(data.password)
+            fields["must_change_password"] = user.id != actor.id
         if fields:
             await self.repos.users.update(user.id, **fields)
         updated = await self.repos.users.get(user.id)
@@ -598,7 +701,15 @@ def _keep_masked_oauth(new: OAuthSettings, current: OAuthSettings | None) -> OAu
 
 def _sign_in(server: McpServer) -> tuple[Any, ...]:
     """What users' connections depend on: changing it disconnects everyone."""
-    return (server.url, server.auth_type, server.oauth.client_id, server.oauth.scopes, server.api_key.header)
+    return (
+        server.url,
+        server.auth_type,
+        server.oauth.client_id,
+        server.oauth.scopes,
+        server.api_key.header,
+        server.obo.audience,
+        server.obo.scopes,
+    )
 
 
 def _uses_provider(agent: AnyAgent, provider: str) -> bool:
@@ -610,7 +721,7 @@ def _tool_view(tool: Any) -> dict[str, Any]:
     return {"name": tool.name, "title": tool.title, "description": tool.description, "tags": tool.tags}
 
 
-def _user_view(u: User) -> dict[str, Any]:
+def _user_view(u: User, groups: list[Group] | None = None) -> dict[str, Any]:
     return {
         "id": u.id,
         "email": u.email,
@@ -618,6 +729,24 @@ def _user_view(u: User) -> dict[str, Any]:
         "admin": "admin" in u.roles,
         "disabled": u.disabled,
         "created_at": u.created_at,
+        "groups": [{"id": g.id, "name": g.name} for g in groups or [] if u.id in g.member_ids],
+    }
+
+
+def _person(u: User) -> dict[str, Any]:
+    return {"id": u.id, "name": u.name, "email": u.email}
+
+
+def _group_view(g: Group) -> dict[str, Any]:
+    return {"id": g.id, "name": g.name, "description": g.description, "members": g.member_ids}
+
+
+def _access_view(principals: list[str]) -> dict[str, Any]:
+    ids = [p.partition(":") for p in principals]
+    return {
+        "everyone": not principals,
+        "groups": [i for kind, _, i in ids if kind == "group"],
+        "users": [i for kind, _, i in ids if kind == "user"],
     }
 
 

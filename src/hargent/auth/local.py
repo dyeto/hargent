@@ -19,11 +19,11 @@ class LocalCredentials(BaseModel):
 
 
 class LocalLogin:
-    name = "local"
-    kind: Literal["redirect", "credentials"] = "credentials"
+    """Accounts with a password stored in Hargent (created at setup or by an admin)."""
 
-    def __init__(self, repos: Repositories) -> None:
-        self.repos = repos
+    name = "local"
+    title = "Email and password"
+    kind: Literal["redirect", "credentials"] = "credentials"
 
     def routes(self) -> APIRouter:
         router = APIRouter()
@@ -38,7 +38,8 @@ class LocalLogin:
 
     async def complete(self, request: Request) -> ExternalIdentity:
         creds = LocalCredentials.model_validate(await request.json())
-        user = await self.repos.users.get_by_email(creds.email)
+        repos: Repositories = request.app.state.hargent.repos
+        user = await repos.users.get_by_email(creds.email)
         if user is None or user.disabled or not verify_password(creds.password, user.password_hash):
             raise Unauthenticated("Invalid email or password", code="invalid_credentials")
         return ExternalIdentity(method=self.name, subject=user.id, email=user.email, name=user.name)

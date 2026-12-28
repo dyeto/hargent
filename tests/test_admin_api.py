@@ -55,6 +55,8 @@ async def test_admin_only(make_app, mcp_url):
             bob = Api(client)
             assert (await bob.get("/api/admin/agents")).status_code == 401
             await bob.post("/auth/local/login", {"email": "bob@example.com", "password": "bob-password-1"})
+            new = {"current_password": "bob-password-1", "new_password": "bob-own-password"}
+            assert (await bob.post("/api/v1/me/password", new)).status_code == 204
             r = await bob.get("/api/admin/agents")
             assert r.status_code == 403 and error(r) == "admin_required"
 

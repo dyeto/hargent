@@ -61,3 +61,17 @@ class Api:
 
 def run_ended(event: dict[str, Any]) -> bool:
     return event["type"] in {"run.completed", "run.failed", "run.cancelled", "run.interrupted"}
+
+
+async def signed_in(api: Api, email: str, password: str, name: str = "") -> tuple[Api, str]:
+    """A user added by the admin `api`, signed in with the password they chose at first sign-in.
+    Returns their client (to close) and id."""
+    r = await api.post("/api/admin/users", {"email": email, "password": "admin-set-password", "name": name})
+    assert r.status_code == 201, r.text
+    user = Api(httpx.AsyncClient(base_url=str(api.client.base_url), timeout=30))
+    await user.post("/auth/local/login", {"email": email, "password": "admin-set-password"})
+    r = await user.post(
+        "/api/v1/me/password", {"current_password": "admin-set-password", "new_password": password}
+    )
+    assert r.status_code == 204, r.text
+    return user, (await user.get("/api/v1/me")).json()["id"]

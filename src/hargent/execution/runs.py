@@ -91,9 +91,7 @@ class RunService:
         agent = self.agents.get(agent_name)
         if agent.name in self.agents.disabled:
             raise Forbidden("This agent is disabled", code="agent_disabled")
-        decision = await self.policy.check(principal, "use", ResourceRef(type="agent", id=agent.name))
-        if not decision.allowed:
-            raise Forbidden("You cannot use this agent", code="agent_forbidden")
+        await self._check_use(principal, agent.name)
         return await self.repos.threads.create(
             agent_id=agent.name,
             agent_version=agent.version,
@@ -101,6 +99,12 @@ class RunService:
             title=title or DEFAULT_TITLE,
             model_override=self.model_override(agent, model),
         )
+
+    async def _check_use(self, principal: Principal, agent_name: str) -> None:
+        access = self.agents.access.get(agent_name, [])
+        ref = ResourceRef(type="agent", id=agent_name, attrs={"access": access})
+        if not (await self.policy.check(principal, "use", ref)).allowed:
+            raise Forbidden("You cannot use this agent", code="agent_forbidden")
 
     def default_model_of(self, agent: AnyAgent) -> str:
         return agent.spec.model or self.default_model
@@ -139,6 +143,7 @@ class RunService:
         thread = await self.thread_for(principal, thread_id, "update")
         if thread.status == "interrupted":
             raise Conflict("Answer or cancel the pending inbox items first", code="thread_interrupted")
+        await self._check_use(principal, thread.agent_id)
         message = {"id": f"msg_{new_id()}", "role": "user", "content": text}
         run = await self._create_run(
             thread, input={"message": message, "client_capabilities": client_capabilities or []}
@@ -156,6 +161,7 @@ class RunService:
         thread = await self.thread_for(principal, thread_id, "update")
         if thread.status in ("busy", "interrupted"):
             raise Conflict("Finish or cancel the current run first", code="thread_busy")
+        await self._check_use(principal, thread.agent_id)
         graph = await self.agents.graph(thread.agent_id, thread.agent_version)
         config = {"configurable": {"thread_id": thread.id}}
         messages = (await graph.aget_state(config)).values.get("messages", [])
@@ -183,6 +189,7 @@ class RunService:
         thread = await self.thread_for(principal, thread_id, "update")
         if thread.status in ("busy", "interrupted"):
             raise Conflict("Finish or cancel the current run first", code="thread_busy")
+        await self._check_use(principal, thread.agent_id)
         graph = await self.agents.graph(thread.agent_id, thread.agent_version)
         config = {"configurable": {"thread_id": thread.id}}
         messages = (await graph.aget_state(config)).values.get("messages", [])

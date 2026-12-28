@@ -10,6 +10,7 @@ from langgraph.graph.state import CompiledStateGraph
 
 from hargent.domain.agent import AgentSpec, AgentVersion, AnyAgent
 from hargent.domain.errors import NotFound
+from hargent.domain.policy import QueryFilter
 from hargent.interfaces.agent_runtime import AgentRuntime, RuntimeDeps
 from hargent.runtime.builtin import BuiltinRuntime
 from hargent.runtime.langgraph import LangGraphRuntime
@@ -28,6 +29,7 @@ class AgentRegistry:
         self.agents = {a.name: a for a in agents}
         self.declared = set(names)  # from code or hargent.yaml
         self.disabled: set[str] = set()  # admin agents hidden from new conversations
+        self.access: dict[str, list[str]] = {}  # name → users and groups who may use it (none: everyone)
         self.load_spec: SpecLoader | None = None
         self.deps = deps
         self.runtime = runtime or BuiltinRuntime()  # agents Hargent builds
@@ -40,9 +42,14 @@ class AgentRegistry:
             raise NotFound(f"Agent '{name}' not found", code="agent_not_found")
         return self.agents[name]
 
-    def visible(self) -> list[AnyAgent]:
-        """Agents offered for new conversations."""
-        return [a for a in self.agents.values() if a.name not in self.disabled]
+    def visible(self, where: QueryFilter | None = None) -> list[AnyAgent]:
+        """Agents offered for new conversations (to the users `where` lets in)."""
+        where = where or QueryFilter()
+        return [
+            a
+            for a in self.agents.values()
+            if a.name not in self.disabled and where.allows(self.access.get(a.name, []))
+        ]
 
     def put(self, agent: AnyAgent, *, enabled: bool = True) -> None:
         """Add or replace an agent created in the admin console (threads keep their pinned version)."""

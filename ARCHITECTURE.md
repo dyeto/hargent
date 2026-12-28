@@ -136,6 +136,7 @@ All records carry `id` (UUIDv7), `tenant_id`, `created_at`, `updated_at`. Secret
 | **Event** | `thread_id`, `run_id`, `seq` (per thread, monotonic), `type`, `data` (JSON), `namespace` (subgraph path), `created_at` |
 | **InboxItem** | `thread_id`, `run_id`, `interrupt_id`, `action_index`, `kind` (`tool_approval` \| `question` \| `client_tool` \| `mcp_auth` \| `custom`), `payload`, `allowed_decisions`, `status` (`pending` \| `resolved` \| `cancelled` \| `expired`), `response`, `responded_by`, `expires_at` |
 | **File** | `owner_id`, `thread_id`, `name`, `mime_type`, `size`, `sha256`, `storage_key`, `scan_status` |
+| **ShareLink** | `thread_id`, `owner_id`, `token` (random, unique; the link), `snapshot` (the messages up to when it was created or updated), `created_at`, `updated_at`; one per thread |
 | **Feedback** | `thread_id`, `run_id`, `message_id`, `user_id`, `rating` (`up` \| `down`), `comment` |
 
 **Agent version pinning**: a thread runs on the agent version it started with, so its checkpoints always match the graph that wrote them. When a newer version is published, the chat UI offers "Use latest version" on the thread; from then on new runs use the new version.
@@ -207,13 +208,12 @@ Agent(
 
 | Entity | Fields |
 |---|---|
-| **User** | `subject` (IdP), `email`, `name`, `roles[]`, `groups[]`, `last_login_at` |
-| **Group** | `name`, `source` (`local` \| `idp`), `external_id` |
+| **User** | `subject` (IdP), `email`, `name`, `roles[]` (`admin` or none), `groups[]`, `last_login_at` |
+| **Group** | `name`, `description`, members (users); created by admins in Settings → Groups |
 | **ApiKey** | `name`, `prefix`, `hash`, `principal_id`, `scopes[]`, `expires_at` |
 | **Session** | `user_id`, `login_method`, `refresh_token_hash` (rotated), `user_agent`, `ip`, `expires_at`, `revoked_at` |
 | **IdentityToken** | `user_id`, `login_method`, `access_token` (secret), `refresh_token` (secret), `expires_at` — kept only when MCP on-behalf-of is used |
-| **RoleCapability** | `role`, `resource_type`, `capabilities` (`use`, `create`, `share`, `share_public`, `admin`) |
-| **AclEntry** | `principal_type` (`user` \| `group` \| `role` \| `public`), `principal_id`, `resource_type` (`agent` \| `mcp_server` \| `skill` \| `plugin` \| `thread`), `resource_id`, `permissions` (bitmask: `view`=1, `use`=2, `edit`=4, `delete`=8, `share`=16), `granted_by`, `expires_at` |
+| **AclEntry** | `principal_type` (`user` \| `group`), `principal_id`, `resource_type` (`agent`), `resource_id`, `permission` (`use`), `granted_by` |
 
 ### 5.5 Operations
 
@@ -272,7 +272,7 @@ class LoginMethod(Protocol):
     kind: Literal["redirect", "credentials"]          # OIDC/SAML vs username+password/LDAP
     def routes(self) -> APIRouter: ...                # e.g. /auth/{name}/start, /auth/{name}/callback
     async def complete(self, request: Request) -> ExternalIdentity: ...
-        # returns subject, email, name, groups, claims (+ IdP tokens if kept for MCP on-behalf-of)
+        # returns subject, email, name, claims (+ IdP tokens if kept for MCP on-behalf-of)
 
 class ServiceTokenVerifier(Protocol):
     """Optional: accept tokens issued by an external IdP for service-to-service calls."""
@@ -624,7 +624,7 @@ Tools bound into a cached graph must not hold a session. Hargent therefore creat
 **Principle: many ways to log in, one token afterwards.** Login methods run only at login. Hargent then issues its **own** session; every later request is checked the same way.
 
 ```
-Login (OIDC · SAML · LDAP · local · custom)  ──►  ExternalIdentity  ──►  User upsert + role/group mapping
+Login (OIDC · SAML · LDAP · local · custom)  ──►  ExternalIdentity  ──►  User upsert (email, name)
                                                                           ──►  Hargent session
 Every request  ──►  credential type selects one check
 ```
@@ -633,9 +633,9 @@ Every request  ──►  credential type selects one check
 
 | Method | Notes |
 |---|---|
-| `oidc` | Authorization code + PKCE; groups/roles from claims; IdP tokens optionally kept (encrypted) for MCP on-behalf-of |
-| `saml` | SP-initiated SSO; attributes mapped to groups/roles |
-| `ldap` | Username/password bind; groups from directory |
+| `oidc` | Authorization code + PKCE; IdP tokens optionally kept (encrypted) for MCP on-behalf-of |
+| `saml` | SP-initiated SSO; email and name from attributes |
+| `ldap` | Username/password bind |
 | `local` | Username/password stored in Hargent (hashed); default on first run |
 | custom | Any `LoginMethod` passed to `Hargent(login=[...])` |
 
@@ -668,9 +668,11 @@ Every request  ──►  credential type selects one check
 
 ### 13.3 Authorization
 
-- **Role capabilities**: what a role may do per resource type (`use`, `create`, `share`, `share_public`, `admin`).
-- **ACL entries**: who can access a given resource (user, group, role, public) with a permission bitmask and optional expiry.
-- Owners have full rights on their resources; threads are private to their owner unless shared.
+- **Roles**: `admin` (the admin sections of Settings, every agent) or none. Roles and groups are set in Hargent, not taken from the identity provider.
+- **Groups**: created by hand by admins; members are users.
+- **Agent access**: an agent is usable by everyone (default), or only by chosen groups and users (`AclEntry` with `use`).
+- **Threads**: private to their owner, who can share one by link: a read-only snapshot (`ShareLink`), opened by anyone signed in (by anyone with the link when `HARGENT_PUBLIC_SHARE` is on); deleting the link stops access.
+- Owners have full rights on their resources.
 - `PolicyProvider.filter` returns a `QueryFilter` the repositories apply (list endpoints never post-filter in Python).
 - Default decision: **deny**.
 - The default `PolicyProvider` implements the above; custom providers (OPA, internal IAM) implement the same protocol.
@@ -693,6 +695,8 @@ Base path `/api`. OpenAPI generated by FastAPI; TypeScript and Python clients ge
 | `POST /threads/{id}/regenerate` | Replace the last answer: new run from the checkpoint before it (same message, optional `model_override`) |
 | `POST /threads/{id}/messages/{message_id}/edit` | Edit a user message (`content`): new run from the checkpoint before it; the message and later ones leave the conversation |
 | `POST /threads/{id}/upgrade` | Move the thread to the agent's latest published version |
+| `GET /threads/{id}/share` · `PUT /threads/{id}/share` · `DELETE /threads/{id}/share` | The thread's share link; create or update it (snapshot of the messages now); delete it |
+| `GET /shares` · `GET /shares/{token}` | The user's share links; a shared chat (read-only snapshot) |
 | `GET /threads/{id}/stream` | SSE event stream (`since`, `channels`, `Last-Event-ID`) |
 | `GET /threads/{id}/runs` · `GET /runs/{id}` | Run list / detail |
 | `POST /runs/{id}/cancel` | Cancel |
@@ -707,7 +711,7 @@ Base path `/api`. OpenAPI generated by FastAPI; TypeScript and Python clients ge
 
 ### 14.2 Admin API (`/api/admin`)
 
-CRUD + test endpoints for: `agents` (+ versions, publish), `mcp-servers` (+ `test`, `tools`), `skills` (+ `import/git`, `import/zip`, `sync`, revisions), `plugins` (+ `catalog`, `install`), `models` (+ `test`), `users`, `groups`, `roles`, `acl`, `api-keys`, `schedules`, `audit` (query), `settings`, `usage` (per user/agent/model).
+CRUD + test endpoints for: `agents` (+ versions, publish), `mcp-servers` (+ `test`, `tools`), `skills` (+ `import/git`, `import/zip`, `sync`, revisions), `plugins` (+ `catalog`, `install`), `models` (+ `test`), `users`, `groups`, `acl` (agent access), `api-keys`, `schedules`, `audit` (query), `settings`, `usage` (per user/agent/model).
 
 ### 14.3 Other surfaces
 
@@ -739,7 +743,7 @@ Errors use one envelope: `{"error": {"code": "thread_busy", "message": "...", "d
 
 ### 15.2 Apps
 
-- **Chat app**: agent picker, threads, chat, inbox page, settings: connections (MCP sign-ins and API keys) for every user, admin sections for admins.
+- **Chat app**: agent picker, threads, chat, inbox page, share button (top right of a chat), shared chat page (read-only), settings: connections (MCP sign-ins and API keys) and shared links for every user, admin sections for admins.
 - **Admin console**: agents (spec editor + test chat), MCP servers (add, test, tools, approval rules), skills (editor, upload, Git sync), plugins catalog, models, users/groups/roles/ACL, API keys, schedules, audit log, usage.
 - **Embed widget** (`@hargent/embed`): `<script src=".../embed.js" data-agent="..." data-mode="bubble|dock">` → shadow-DOM mount, token from host page callback.
 

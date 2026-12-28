@@ -57,7 +57,7 @@ async def connections(request: Request, p: CurrentPrincipal) -> dict[str, Any]:
     stored = {c.server: c for c in await svc.connections.connected(p.id)}
     out = []
     for server in svc.mcp.servers.values():
-        if server.scope_kind != "user":
+        if server.scope_kind != "user" or server.auth_type == "obo":  # obo: the sign-in account
             continue
         c = stored.get(server.name)
         out.append(

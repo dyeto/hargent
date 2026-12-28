@@ -106,11 +106,25 @@ Built so far: local login + setup (CSRF, setup token), threads and runs (one act
 - Done when: a user connects their own Jira account from the chat and the agent works with their tickets
 
 ## 7. Identity and access (13.1, 13.3, 5.4)
-- Login methods: OIDC, LDAP, SAML; `ServiceTokenVerifier` for external service tokens; dev-only `none` mode
-- Roles, groups, ACL entries, thread sharing; `PolicyProvider.filter` on every list endpoint
-- Local accounts: users change their own password, and a password set by an admin must be changed at first
-  sign-in
-- Done when: a user signs in with OIDC, sees only their own and shared threads, and an API client uses a service token
+- OIDC login (authorization code + PKCE), configured in `hargent.yaml` or env and shown read-only in Settings; the
+  login page lists the enabled methods; dev-only `none` mode
+- First OIDC sign-in creates a regular user (not admin); an existing local account with the same email is linked
+  only when the identity provider marks the email verified (`email_verified`), otherwise the sign-in is refused
+- `hargent demo-idp`: a fake OIDC provider (with token exchange) for tests and local trial
+- Groups, created by hand in Settings → Groups (members are users); Settings → Users shows each user's groups
+- Agent access: *Everyone* (default) or *Only* chosen groups and users; admins can use every agent; roles only say
+  who is an admin
+- Share links: *Share* (top right of an open chat, and in the thread's "…" menu) creates a link to a read-only
+  snapshot of the chat as it is; *Update* includes newer messages, *Delete* stops access; anyone signed in can open
+  a link (`HARGENT_PUBLIC_SHARE=true`: anyone with it); Settings → Shared links lists the user's links
+- `PolicyProvider.filter` on every list endpoint (agents)
+- Local accounts: users change their own password in Settings → Account, and a password set by an admin must be
+  changed at first sign-in
+- MCP on-behalf-of (`auth_type: obo`, 11.4): OIDC keeps the user's IdP tokens (`IdentityToken`, encrypted); a call
+  to the server exchanges them for a downstream token (token exchange), so users of an OBO server never see a
+  Connect card
+- Done when: a user signs in with OIDC, sees only the agents they may use, opens a chat shared by link, and an OBO
+  MCP server runs as the signed-in user
 
 ## 8. Skills and plugins (12)
 - Skill storage (inline, zip, Git), `SkillProvider` → deepagents `/skills/`; plugin catalog install/update/uninstall
@@ -127,7 +141,8 @@ Built so far: local login + setup (CSRF, setup token), threads and runs (one act
 
 ## 10. Then
 - OTLP telemetry (19.1)
-- API keys + JWT sessions (13.1), sandbox runner (7.2, 18), AG-UI and LangGraph compat (14.3)
+- LDAP and SAML login (13.1)
+- API keys + JWT sessions, `ServiceTokenVerifier` for external service tokens (13.1), sandbox runner (7.2, 18), AG-UI and LangGraph compat (14.3)
 - Audit sinks + AuditMiddleware (19.2); CORS, rate limits, SSRF-safe HTTP client (19.3); `/metrics`, `/readyz`
 - Files/attachments (5.1, 14.1); `@hargent/embed` widget (15); `/mcp` server surface (14.3)
 - ClientToolMiddleware + `tools.client` in AgentSpec: tools run by the front end (embed widget, custom apps)
@@ -136,6 +151,14 @@ Built so far: local login + setup (CSRF, setup token), threads and runs (one act
 - UI: message branches: an edited message keeps its earlier versions, with a `< 1/2 >` switcher
 - Theming and branding from config: logo, name, colors, light and dark mode
 - Publishing: PyPI package, `@hargent/react` on npm, Docker image; CI running tests, lint, typecheck; `docs/`
+- Deleting a group used in an agent's access keeps the agent restricted (admins only) instead of opening it
+  to everyone, or is refused while an agent uses the group
+- Changing or resetting a password ends the user's other sessions
+- The Share dialog says that a shared link copies tool results too
+- A chat whose agent the user can no longer use says so and turns off the message box
+- The MCP server form says that users signed in before the first OBO server sign in again with SSO
+- The send button stays off until the agent list is loaded
+- MCP OAuth Scopes hint: empty asks for every scope the server advertises
 
 ## Each step
 - Follow the layout and signatures in ARCHITECTURE.md; flag any deviation first and update the doc

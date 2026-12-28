@@ -6,7 +6,15 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 
-from hargent.admin.schemas import AgentInput, McpServerInput, ModelProviderInput, UserCreate, UserUpdate
+from hargent.admin.schemas import (
+    AgentAccessInput,
+    AgentInput,
+    GroupInput,
+    McpServerInput,
+    ModelProviderInput,
+    UserCreate,
+    UserUpdate,
+)
 from hargent.admin.service import AdminService
 from hargent.api.deps import principal, services
 from hargent.domain.errors import Forbidden
@@ -25,6 +33,26 @@ router = APIRouter(prefix="/api/admin", tags=["admin"])
 
 def admin(request: Request) -> AdminService:
     return services(request).admin
+
+
+# --- sign-in -----------------------------------------------------------------------------------
+
+
+@router.get("/login-methods")
+async def login_methods(request: Request, _: Admin) -> dict[str, Any]:
+    """The enabled login methods, as configured (read-only: hargent.yaml, env or code)."""
+    methods = services(request).auth.methods.values()
+    return {
+        "methods": [
+            {
+                "name": m.name,
+                "kind": m.kind,
+                "title": getattr(m, "title", m.name),
+                **(m.info() if hasattr(m, "info") else {}),
+            }
+            for m in methods
+        ]
+    }
 
 
 # --- models ------------------------------------------------------------------------------------
@@ -127,6 +155,48 @@ async def delete_agent(name: str, request: Request, _: Admin) -> Response:
     return Response(status_code=204)
 
 
+@router.get("/agents/{name}/access")
+async def get_agent_access(name: str, request: Request, _: Admin) -> dict[str, Any]:
+    return {"access": await admin(request).get_agent_access(name)}
+
+
+@router.put("/agents/{name}/access")
+async def set_agent_access(name: str, body: AgentAccessInput, request: Request, _: Admin) -> dict[str, Any]:
+    return {"agent": await admin(request).set_agent_access(name, body)}
+
+
+# --- groups ------------------------------------------------------------------------------------
+
+
+@router.get("/groups")
+async def list_groups(
+    request: Request, _: Admin, q: str | None = None, limit: int = Query(default=20, ge=1, le=200)
+) -> dict[str, Any]:
+    """Every group, or with `q` those whose name or description contains it (at most `limit`)."""
+    return {"groups": await admin(request).list_groups(q, limit)}
+
+
+@router.get("/groups/{group_id}")
+async def get_group(group_id: str, request: Request, _: Admin) -> dict[str, Any]:
+    return {"group": await admin(request).get_group(group_id)}
+
+
+@router.post("/groups", status_code=201)
+async def create_group(body: GroupInput, request: Request, _: Admin) -> dict[str, Any]:
+    return {"group": await admin(request).create_group(body)}
+
+
+@router.put("/groups/{group_id}")
+async def update_group(group_id: str, body: GroupInput, request: Request, _: Admin) -> dict[str, Any]:
+    return {"group": await admin(request).update_group(group_id, body)}
+
+
+@router.delete("/groups/{group_id}", status_code=204)
+async def delete_group(group_id: str, request: Request, _: Admin) -> Response:
+    await admin(request).delete_group(group_id)
+    return Response(status_code=204)
+
+
 # --- usage -------------------------------------------------------------------------------------
 
 
@@ -144,8 +214,11 @@ async def usage(
 
 
 @router.get("/users")
-async def list_users(request: Request, _: Admin) -> dict[str, Any]:
-    return {"users": await admin(request).list_users()}
+async def list_users(
+    request: Request, _: Admin, q: str | None = None, limit: int = Query(default=20, ge=1, le=200)
+) -> dict[str, Any]:
+    """Every user, or with `q` those whose email or name contains it (at most `limit`)."""
+    return {"users": await admin(request).list_users(q, limit)}
 
 
 @router.post("/users", status_code=201)

@@ -4,18 +4,21 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi import APIRouter, Header, Query, Request
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse, ServerSentEvent
 
-from hargent.api.deps import CurrentPrincipal, services
+from hargent.api.deps import CurrentPrincipal, principal, services
 from hargent.domain.errors import HargentError, NotFound
-from hargent.domain.models import InboxItem, Run, Thread
+from hargent.domain.models import InboxItem, Run, ShareLink, Thread
 from hargent.events.envelope import CHANNELS, parse_cursor
 from hargent.events.messages import serialize_message
 from hargent.inbox.service import Answer
+
+if TYPE_CHECKING:
+    from hargent.app import Services
 
 router = APIRouter(prefix="/api/v1")
 log = logging.getLogger(__name__)
@@ -84,9 +87,28 @@ async def config(request: Request, p: CurrentPrincipal) -> dict[str, Any]:
     return {"chat": services(request).chat.model_dump()}
 
 
+class ChangePassword(BaseModel):
+    current_password: str
+    new_password: str
+
+
 @router.get("/me")
-async def me(p: CurrentPrincipal) -> dict[str, Any]:
-    return {"id": p.id, "roles": p.roles, "email": p.claims.get("email"), "name": p.claims.get("name")}
+async def me(request: Request, p: CurrentPrincipal) -> dict[str, Any]:
+    user = await services(request).repos.users.get(p.id)
+    return {
+        "id": p.id,
+        "roles": p.roles,
+        "email": p.claims.get("email"),
+        "name": p.claims.get("name"),
+        "has_password": bool(user and user.password_hash),
+        "must_change_password": bool(p.claims.get("must_change_password")),
+    }
+
+
+@router.post("/me/password", status_code=204)
+async def change_password(body: ChangePassword, request: Request, p: CurrentPrincipal) -> None:
+    """Change one's own password (local accounts)."""
+    await services(request).auth.change_password(p.id, body.current_password, body.new_password)
 
 
 @router.get("/agents")
@@ -109,7 +131,7 @@ async def agents(request: Request, p: CurrentPrincipal) -> dict[str, Any]:
                 "model": choice(svc.runs.default_model_of(a)),
                 "allowed_models": [choice(ref) for ref in a.allowed_models],
             }
-            for a in svc.agents.visible()
+            for a in svc.agents.visible(await svc.policy.filter(p, "agent", "use"))
         ]
     }
 
@@ -193,24 +215,27 @@ async def upgrade_thread(thread_id: str, request: Request, p: CurrentPrincipal) 
     return {"thread": _thread(await services(request).runs.upgrade_thread(p, thread_id))}
 
 
-@router.get("/threads/{thread_id}/messages")
-async def messages(thread_id: str, request: Request, p: CurrentPrincipal) -> dict[str, Any]:
-    svc = services(request)
-    thread = await svc.runs.thread_for(p, thread_id)
+async def _history(svc: Services, thread: Thread) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """The thread's messages as serialized for the chat, and its graph state values."""
     try:
         graph = await svc.agents.graph(thread.agent_id, thread.agent_version)
     except NotFound:
-        return {"messages": [], "last_seq": thread.last_seq}
+        return [], {}
     state = await graph.aget_state({"configurable": {"thread_id": thread.id}})
     values = state.values or {}
     files = values.get("files")
     agent = svc.agents.get(thread.agent_id) if thread.agent_id in svc.agents.agents else None
     model = thread.model_override or (agent.spec.model if agent else None) or svc.settings.default_model
-    items = [
-        svc.usage_view.apply(serialize_message(m, files, model))
-        for m in values.get("messages", [])
-        if m.type != "system"
-    ]
+    items = [serialize_message(m, files, model) for m in values.get("messages", []) if m.type != "system"]
+    return items, values
+
+
+@router.get("/threads/{thread_id}/messages")
+async def messages(thread_id: str, request: Request, p: CurrentPrincipal) -> dict[str, Any]:
+    svc = services(request)
+    thread = await svc.runs.thread_for(p, thread_id)
+    items, values = await _history(svc, thread)
+    items = [svc.usage_view.apply(m) for m in items]
     # The user message of a run that has not reached its first checkpoint yet: its event is
     # older than `last_seq`, so the stream will not replay it.
     active = await svc.repos.runs.get_active(thread.id)
@@ -223,6 +248,89 @@ async def messages(thread_id: str, request: Request, p: CurrentPrincipal) -> dic
         "feedback": await svc.repos.feedback.for_thread(thread.id, p.id),
         "last_seq": thread.last_seq,
     }
+
+
+# --- share links -------------------------------------------------------------------------------
+
+
+def _share(link: ShareLink) -> dict[str, Any]:
+    return {
+        "token": link.token,
+        "thread_id": link.thread_id,
+        "title": link.snapshot.get("title", ""),
+        "created_at": link.created_at.isoformat(),
+        "updated_at": link.updated_at.isoformat(),
+    }
+
+
+@router.get("/threads/{thread_id}/share")
+async def get_share(thread_id: str, request: Request, p: CurrentPrincipal) -> dict[str, Any]:
+    svc = services(request)
+    thread = await svc.runs.thread_for(p, thread_id)
+    link = await svc.repos.shares.get_by_thread(thread.id)
+    if link is None:
+        return {"share": None, "public": svc.settings.public_share}
+    items, _ = await _history(svc, thread)
+    shared = {m["id"] for m in link.snapshot.get("messages", [])}
+    newer = sum(1 for m in items if m["id"] not in shared and _visible(m))
+    return {"share": {**_share(link), "newer": newer}, "public": svc.settings.public_share}
+
+
+def _visible(message: dict[str, Any]) -> bool:
+    """A message the chat shows as one: the user's, or an answer with text."""
+    return message["role"] == "user" or (message["role"] == "assistant" and bool(message.get("content")))
+
+
+@router.put("/threads/{thread_id}/share")
+async def put_share(thread_id: str, request: Request, p: CurrentPrincipal) -> dict[str, Any]:
+    """Share the chat as it is now: creates its link, or updates the copy behind it."""
+    svc = services(request)
+    thread = await svc.runs.thread_for(p, thread_id, "update")
+    items, values = await _history(svc, thread)
+    agent = svc.agents.agents.get(thread.agent_id)
+    tools: list[dict[str, Any]] = []
+    if agent is not None:
+        try:
+            version = await svc.agents.version(thread.agent_id, thread.agent_version)
+            catalog = await svc.tools.catalog_for(version.spec, version.code)
+            tools = [i.model_dump(include={"name", "title", "source", "server"}) for i in catalog]
+        except Exception as exc:  # tool titles are a nicety; the copy is made without them
+            log.warning("Tool catalog for shared thread %s unavailable: %s", thread.id, exc)
+    snapshot = {
+        "title": thread.title,
+        "agent": {"name": thread.agent_id, "title": (agent.title if agent else "") or thread.agent_id},
+        "messages": [{k: v for k, v in m.items() if k != "usage"} for m in items],
+        "todos": values.get("todos", []),
+        "tools": tools,
+    }
+    link = await svc.repos.shares.put(thread.id, thread.owner_id, snapshot)
+    return {"share": {**_share(link), "newer": 0}}
+
+
+@router.delete("/threads/{thread_id}/share", status_code=204)
+async def delete_share(thread_id: str, request: Request, p: CurrentPrincipal) -> None:
+    svc = services(request)
+    thread = await svc.runs.thread_for(p, thread_id, "update")
+    await svc.repos.shares.delete(thread.id)
+
+
+@router.get("/shares")
+async def list_shares(request: Request, p: CurrentPrincipal) -> dict[str, Any]:
+    """The links the user shared."""
+    return {"shares": [_share(link) for link in await services(request).repos.shares.list_for_owner(p.id)]}
+
+
+@router.get("/shares/{token}")
+async def open_share(token: str, request: Request) -> dict[str, Any]:
+    """A shared chat: for signed-in users, or anyone with the link when HARGENT_PUBLIC_SHARE is on."""
+    svc = services(request)
+    if not svc.settings.public_share:
+        await principal(request)
+    link = await svc.repos.shares.get_by_token(token)
+    if link is None:
+        raise NotFound("This shared chat does not exist or is no longer shared", code="share_not_found")
+    shared = {k: v for k, v in _share(link).items() if k != "thread_id"}
+    return {"share": {**shared, **link.snapshot}}
 
 
 @router.post("/threads/{thread_id}/messages/{message_id}/feedback")

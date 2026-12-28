@@ -1,9 +1,10 @@
 import type { AgentInfo, Me, Thread } from "@hargent/react";
-import { PanelLeft, SquarePen } from "lucide-react";
+import { PanelLeft, Share, SquarePen } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { client } from "../client";
 import { useThreadRoute } from "../lib/router";
 import { focusMessageBox, HINTS, useShortcuts } from "../lib/shortcuts";
+import { ShareDialog } from "./Share";
 import { Sidebar } from "./Sidebar";
 import { ThreadView } from "./ThreadView";
 
@@ -18,6 +19,7 @@ export function Chat({ onSignOut }: { onSignOut: () => void }) {
   const [me, setMe] = useState<Me | null>(null);
   const [pending, setPending] = useState<string[]>([]);
   const [sidebar, setSidebar] = useState(() => !isNarrow());
+  const [sharing, setSharing] = useState<string | null>(null); // thread whose Share dialog is open
 
   const reload = useCallback(async () => setThreads(await client.threads(showArchived)), [showArchived]);
   const reloadInbox = useCallback(async () => {
@@ -97,6 +99,7 @@ export function Chat({ onSignOut }: { onSignOut: () => void }) {
               pending={pending.length}
               onSelect={select}
               onOpenPending={() => pending[0] && select(pending[0])}
+              onShare={setSharing}
               onRename={async (id, title) => {
                 await client.renameThread(id, title);
                 void reload();
@@ -128,7 +131,24 @@ export function Chat({ onSignOut }: { onSignOut: () => void }) {
           <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex h-12 items-center gap-1 bg-linear-to-b from-white to-transparent px-3">
             {!sidebar && <div className="pointer-events-auto flex gap-1">{sidebarButtons}</div>}
             {openAgent && <span className="truncate px-1 text-sm font-medium text-zinc-700">{openAgent}</span>}
+            {openThread && (
+              <button
+                className="pointer-events-auto ml-auto rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900"
+                aria-label="Share chat"
+                title="Share"
+                onClick={() => setSharing(openThread.id)}
+              >
+                <Share className="size-5" />
+              </button>
+            )}
           </div>
+        )}
+        {sharing && (
+          <ShareDialog
+            threadId={sharing}
+            title={threads.find((t) => t.id === sharing)?.title ?? ""}
+            onClose={() => setSharing(null)}
+          />
         )}
         <div className="min-h-0 flex-1">
           <ThreadView

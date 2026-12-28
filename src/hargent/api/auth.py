@@ -23,7 +23,10 @@ def build_auth_router(app_services) -> APIRouter:
         svc = services(request)
         return {
             "setup_required": await svc.auth.setup_required(),
-            "methods": [{"name": m.name, "kind": m.kind} for m in svc.auth.methods.values()],
+            "methods": [
+                {"name": m.name, "kind": m.kind, "title": getattr(m, "title", m.name)}
+                for m in svc.auth.methods.values()
+            ],
         }
 
     @router.post("/auth/logout")

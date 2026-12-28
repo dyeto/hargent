@@ -30,6 +30,26 @@ class Principal(DomainModel):
         return "admin" in self.roles
 
 
+class Group(DomainModel):
+    id: str
+    tenant_id: str
+    name: str
+    description: str = ""
+    member_ids: list[str] = Field(default_factory=list)
+    created_at: datetime
+
+
+class ShareLink(DomainModel):
+    id: str
+    tenant_id: str
+    thread_id: str
+    owner_id: str
+    token: str
+    snapshot: dict[str, Any]
+    created_at: datetime
+    updated_at: datetime
+
+
 class User(DomainModel):
     id: str
     tenant_id: str
@@ -38,14 +58,15 @@ class User(DomainModel):
     roles: list[str]
     password_hash: str | None = None
     disabled: bool = False
+    must_change_password: bool = False
     created_at: datetime | None = None
 
-    def to_principal(self) -> Principal:
+    def to_principal(self, groups: list[str] | None = None) -> Principal:
+        claims: dict[str, Any] = {"email": self.email, "name": self.name}
+        if self.must_change_password:
+            claims["must_change_password"] = True
         return Principal(
-            id=self.id,
-            tenant_id=self.tenant_id,
-            roles=self.roles,
-            claims={"email": self.email, "name": self.name},
+            id=self.id, tenant_id=self.tenant_id, roles=self.roles, groups=groups or [], claims=claims
         )
 
 
@@ -137,7 +158,7 @@ class ExternalIdentity(DomainModel):
     subject: str
     email: str
     name: str = ""
-    groups: list[str] = Field(default_factory=list)
+    email_verified: bool = False  # the identity provider checked that the user owns the email
     claims: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -165,9 +186,21 @@ class StoredMcpServer(DomainModel):
     auth_type: str = "none"
     oauth: str | None = None  # sealed JSON object
     api_key: dict[str, Any] | None = None
+    obo: dict[str, Any] | None = None
     approval: list[str] | None = None
     timeout_s: float
     version: int
+    updated_at: datetime
+
+
+class IdentityToken(DomainModel):
+    """The tokens a user's identity provider gave at sign-in (`secret`: sealed JSON), kept for MCP
+    servers used on behalf of the user."""
+
+    user_id: str
+    method: str
+    secret: str
+    expires_at: datetime | None = None
     updated_at: datetime
 
 

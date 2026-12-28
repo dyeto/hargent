@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, DateTime, Float, ForeignKey, Index, String, Text, text
+from sqlalchemy import JSON, DateTime, Float, ForeignKey, Index, String, Text, false, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from hargent.domain.ids import DEFAULT_TENANT, new_id, utcnow
@@ -29,6 +29,81 @@ class User(Record, Base):
     roles: Mapped[list[Any]] = mapped_column(default=list)
     password_hash: Mapped[str | None] = mapped_column(String(300), default=None)
     disabled: Mapped[bool] = mapped_column(default=False)
+    # A password set by an admin: the user chooses their own at the next sign-in.
+    must_change_password: Mapped[bool] = mapped_column(default=False, server_default=false())
+
+
+class UserIdentity(Record, Base):
+    """A sign-in from an identity provider (OIDC `sub`) tied to a user."""
+
+    __tablename__ = "user_identities"
+    __table_args__ = (
+        Index("uq_user_identities_method_subject", "tenant_id", "method", "subject", unique=True),
+    )
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    method: Mapped[str] = mapped_column(String(64))
+    subject: Mapped[str] = mapped_column(String(255))
+
+
+class Group(Record, Base):
+    """Users grouped by hand by an admin, to give access to agents."""
+
+    __tablename__ = "groups"
+    __table_args__ = (Index("uq_groups_name", "tenant_id", "name", unique=True),)
+    name: Mapped[str] = mapped_column(String(100))
+    description: Mapped[str] = mapped_column(Text, default="")
+
+
+class GroupMember(Record, Base):
+    __tablename__ = "group_members"
+    __table_args__ = (Index("uq_group_members", "group_id", "user_id", unique=True),)
+    group_id: Mapped[str] = mapped_column(ForeignKey("groups.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+
+
+class AclEntry(Record, Base):
+    """A user or group allowed to do something with a resource (`use` an agent). A resource with no
+    entry for a permission is open to every user."""
+
+    __tablename__ = "acl_entries"
+    __table_args__ = (
+        Index(
+            "uq_acl_entries",
+            "tenant_id",
+            "resource_type",
+            "resource_id",
+            "permission",
+            "principal_type",
+            "principal_id",
+            unique=True,
+        ),
+    )
+    resource_type: Mapped[str] = mapped_column(String(32))
+    resource_id: Mapped[str] = mapped_column(String(255))
+    permission: Mapped[str] = mapped_column(String(32))
+    principal_type: Mapped[str] = mapped_column(String(16))  # user | group
+    principal_id: Mapped[str] = mapped_column(String(36), index=True)
+
+
+class ShareLink(Record, Base):
+    """A read-only copy of a chat, opened with its link (one per thread; updating keeps the link)."""
+
+    __tablename__ = "share_links"
+    thread_id: Mapped[str] = mapped_column(ForeignKey("threads.id", ondelete="CASCADE"), unique=True)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    token: Mapped[str] = mapped_column(String(64), unique=True)
+    snapshot: Mapped[dict[str, Any]] = mapped_column(JSON)
+
+
+class IdentityToken(Record, Base):
+    """A user's identity provider tokens (sealed), kept for MCP servers used on their behalf."""
+
+    __tablename__ = "identity_tokens"
+    __table_args__ = (Index("uq_identity_tokens_user_method", "tenant_id", "user_id", "method", unique=True),)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    method: Mapped[str] = mapped_column(String(64))
+    secret: Mapped[str] = mapped_column(Text)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 
 
 class AuthSession(Record, Base):
@@ -180,6 +255,7 @@ class McpServerRecord(Record, Base):
     auth_type: Mapped[str] = mapped_column(String(16), default="none")
     oauth: Mapped[str | None] = mapped_column(Text, default=None)  # sealed JSON object
     api_key: Mapped[dict[str, Any] | None] = mapped_column(default=None)
+    obo: Mapped[dict[str, Any] | None] = mapped_column(default=None)
     approval: Mapped[list[Any] | None] = mapped_column(default=None)
     timeout_s: Mapped[float] = mapped_column(Float, default=30.0)
     version: Mapped[int] = mapped_column(default=1)

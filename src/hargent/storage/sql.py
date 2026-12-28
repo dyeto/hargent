@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import secrets
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -59,6 +60,11 @@ class _Repo:
         self.tenant_id = tenant_id
 
 
+def _escape_like(text: str) -> str:
+    """`text` matched literally in a LIKE pattern."""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 class SqlUserRepo(_Repo):
     async def count(self) -> int:
         async with self.uow.session() as s:
@@ -79,7 +85,15 @@ class SqlUserRepo(_Repo):
             )
             return d.User.model_validate(row) if row else None
 
-    async def create(self, *, email: str, name: str, roles: list[str], password_hash: str | None) -> d.User:
+    async def create(
+        self,
+        *,
+        email: str,
+        name: str,
+        roles: list[str],
+        password_hash: str | None,
+        must_change_password: bool = False,
+    ) -> d.User:
         async with self.uow.session() as s:
             row = t.User(
                 tenant_id=self.tenant_id,
@@ -87,6 +101,7 @@ class SqlUserRepo(_Repo):
                 name=name,
                 roles=roles,
                 password_hash=password_hash,
+                must_change_password=must_change_password,
             )
             s.add(row)
             await s.flush()
@@ -98,6 +113,48 @@ class SqlUserRepo(_Repo):
                 select(t.User).where(t.User.tenant_id == self.tenant_id).order_by(t.User.created_at)
             )
             return [d.User.model_validate(r) for r in rows]
+
+    async def search(self, query: str, limit: int) -> list[d.User]:
+        like = f"%{_escape_like(query.strip().lower())}%"
+        async with self.uow.session() as s:
+            rows = await s.scalars(
+                select(t.User)
+                .where(
+                    t.User.tenant_id == self.tenant_id,
+                    func.lower(t.User.email).like(like, escape="\\")
+                    | func.lower(t.User.name).like(like, escape="\\"),
+                )
+                .order_by(t.User.email)
+                .limit(limit)
+            )
+            return [d.User.model_validate(r) for r in rows]
+
+    async def get_many(self, user_ids: Sequence[str]) -> list[d.User]:
+        if not user_ids:
+            return []
+        async with self.uow.session() as s:
+            rows = await s.scalars(
+                select(t.User).where(t.User.tenant_id == self.tenant_id, t.User.id.in_(list(user_ids)))
+            )
+            return [d.User.model_validate(r) for r in rows]
+
+    async def get_by_identity(self, method: str, subject: str) -> d.User | None:
+        async with self.uow.session() as s:
+            row = await s.scalar(
+                select(t.User)
+                .join(t.UserIdentity, t.UserIdentity.user_id == t.User.id)
+                .where(
+                    t.UserIdentity.tenant_id == self.tenant_id,
+                    t.UserIdentity.method == method,
+                    t.UserIdentity.subject == subject,
+                )
+            )
+            return d.User.model_validate(row) if row else None
+
+    async def add_identity(self, user_id: str, method: str, subject: str) -> None:
+        async with self.uow.session() as s:
+            s.add(t.UserIdentity(tenant_id=self.tenant_id, user_id=user_id, method=method, subject=subject))
+            await s.flush()
 
     async def update(self, user_id: str, **fields: Any) -> None:
         async with self.uow.session() as s:
@@ -183,7 +240,7 @@ class SqlThreadRepo(_Repo):
 
     async def delete(self, thread_id: str) -> None:
         async with self.uow.session() as s:
-            for table in (t.Event, t.InboxItem, t.Run):
+            for table in (t.Event, t.InboxItem, t.Run, t.ShareLink):
                 await s.execute(delete(table).where(table.thread_id == thread_id))
             await s.execute(delete(t.Thread).where(t.Thread.id == thread_id))
 
@@ -702,6 +759,267 @@ class SqlOAuthClientRepo(_Repo):
             await s.execute(delete(c).where(c.tenant_id == self.tenant_id, c.server == server))
 
 
+class SqlGroupRepo(_Repo):
+    async def list(self) -> list[d.Group]:
+        async with self.uow.session() as s:
+            rows = await s.scalars(
+                select(t.Group).where(t.Group.tenant_id == self.tenant_id).order_by(t.Group.name)
+            )
+            return [await self._group(s, row) for row in rows]
+
+    async def get(self, group_id: str) -> d.Group | None:
+        async with self.uow.session() as s:
+            row = await s.scalar(
+                select(t.Group).where(t.Group.tenant_id == self.tenant_id, t.Group.id == group_id)
+            )
+            return await self._group(s, row) if row else None
+
+    async def get_by_name(self, name: str) -> d.Group | None:
+        async with self.uow.session() as s:
+            row = await s.scalar(
+                select(t.Group).where(t.Group.tenant_id == self.tenant_id, t.Group.name == name)
+            )
+            return await self._group(s, row) if row else None
+
+    async def search(self, query: str, limit: int) -> list[d.Group]:
+        like = f"%{_escape_like(query.strip().lower())}%"
+        g = t.Group
+        async with self.uow.session() as s:
+            rows = await s.scalars(
+                select(g)
+                .where(
+                    g.tenant_id == self.tenant_id,
+                    func.lower(g.name).like(like, escape="\\")
+                    | func.lower(g.description).like(like, escape="\\"),
+                )
+                .order_by(g.name)
+                .limit(limit)
+            )
+            return [await self._group(s, row) for row in rows]
+
+    async def get_many(self, group_ids: Sequence[str]) -> list[d.Group]:
+        if not group_ids:
+            return []
+        async with self.uow.session() as s:
+            rows = await s.scalars(
+                select(t.Group).where(t.Group.tenant_id == self.tenant_id, t.Group.id.in_(list(group_ids)))
+            )
+            return [await self._group(s, row) for row in rows]
+
+    async def create(self, name: str, description: str, member_ids: Sequence[str]) -> d.Group:
+        async with self.uow.session() as s:
+            row = t.Group(tenant_id=self.tenant_id, name=name, description=description)
+            s.add(row)
+            await s.flush()
+            self._add_members(s, row.id, member_ids)
+            await s.flush()
+            return await self._group(s, row)
+
+    async def update(self, group_id: str, name: str, description: str, member_ids: Sequence[str]) -> None:
+        async with self.uow.session() as s:
+            await s.execute(
+                update(t.Group)
+                .where(t.Group.tenant_id == self.tenant_id, t.Group.id == group_id)
+                .values(name=name, description=description, updated_at=utcnow())
+            )
+            await s.execute(delete(t.GroupMember).where(t.GroupMember.group_id == group_id))
+            self._add_members(s, group_id, member_ids)
+            await s.flush()
+
+    async def delete(self, group_id: str) -> None:
+        async with self.uow.session() as s:
+            await s.execute(delete(t.GroupMember).where(t.GroupMember.group_id == group_id))
+            await s.execute(
+                delete(t.Group).where(t.Group.tenant_id == self.tenant_id, t.Group.id == group_id)
+            )
+
+    async def of_user(self, user_id: str) -> list[str]:
+        async with self.uow.session() as s:
+            rows = await s.scalars(
+                select(t.GroupMember.group_id).where(
+                    t.GroupMember.tenant_id == self.tenant_id, t.GroupMember.user_id == user_id
+                )
+            )
+            return list(rows)
+
+    def _add_members(self, s: AsyncSession, group_id: str, member_ids: Sequence[str]) -> None:
+        for user_id in dict.fromkeys(member_ids):
+            s.add(t.GroupMember(tenant_id=self.tenant_id, group_id=group_id, user_id=user_id))
+
+    async def _group(self, s: AsyncSession, row: t.Group) -> d.Group:
+        members = await s.scalars(select(t.GroupMember.user_id).where(t.GroupMember.group_id == row.id))
+        return d.Group(
+            id=row.id,
+            tenant_id=row.tenant_id,
+            name=row.name,
+            description=row.description,
+            member_ids=list(members),
+            created_at=row.created_at,
+        )
+
+
+class SqlAclRepo(_Repo):
+    async def list(self, resource_type: str, permission: str) -> dict[str, list[str]]:
+        e = t.AclEntry
+        async with self.uow.session() as s:
+            rows = await s.execute(
+                select(e.resource_id, e.principal_type, e.principal_id)
+                .where(
+                    e.tenant_id == self.tenant_id,
+                    e.resource_type == resource_type,
+                    e.permission == permission,
+                )
+                .order_by(e.created_at)
+            )
+            out: dict[str, list[str]] = {}
+            for resource_id, kind, principal_id in rows:
+                out.setdefault(resource_id, []).append(f"{kind}:{principal_id}")
+            return out
+
+    async def get(self, resource_type: str, resource_id: str, permission: str) -> list[str]:
+        e = t.AclEntry
+        async with self.uow.session() as s:
+            rows = await s.execute(
+                select(e.principal_type, e.principal_id).where(
+                    e.tenant_id == self.tenant_id,
+                    e.resource_type == resource_type,
+                    e.resource_id == resource_id,
+                    e.permission == permission,
+                )
+            )
+            return [f"{kind}:{principal_id}" for kind, principal_id in rows]
+
+    async def set(
+        self, resource_type: str, resource_id: str, permission: str, principals: Sequence[str]
+    ) -> None:
+        e = t.AclEntry
+        async with self.uow.session() as s:
+            await s.execute(
+                delete(e).where(
+                    e.tenant_id == self.tenant_id,
+                    e.resource_type == resource_type,
+                    e.resource_id == resource_id,
+                    e.permission == permission,
+                )
+            )
+            for principal in dict.fromkeys(principals):
+                kind, _, principal_id = principal.partition(":")
+                s.add(
+                    e(
+                        tenant_id=self.tenant_id,
+                        resource_type=resource_type,
+                        resource_id=resource_id,
+                        permission=permission,
+                        principal_type=kind,
+                        principal_id=principal_id,
+                    )
+                )
+            await s.flush()
+
+    async def remove_principal(self, principal: str) -> None:
+        e = t.AclEntry
+        kind, _, principal_id = principal.partition(":")
+        async with self.uow.session() as s:
+            await s.execute(
+                delete(e).where(
+                    e.tenant_id == self.tenant_id, e.principal_type == kind, e.principal_id == principal_id
+                )
+            )
+
+
+class SqlShareRepo(_Repo):
+    async def get_by_thread(self, thread_id: str) -> d.ShareLink | None:
+        return await self._one(t.ShareLink.thread_id == thread_id)
+
+    async def get_by_token(self, token: str) -> d.ShareLink | None:
+        return await self._one(t.ShareLink.token == token)
+
+    async def put(self, thread_id: str, owner_id: str, snapshot: dict[str, Any]) -> d.ShareLink:
+        async with self.uow.session() as s:
+            row = await s.scalar(
+                select(t.ShareLink).where(
+                    t.ShareLink.tenant_id == self.tenant_id, t.ShareLink.thread_id == thread_id
+                )
+            )
+            if row is None:
+                row = t.ShareLink(
+                    tenant_id=self.tenant_id,
+                    thread_id=thread_id,
+                    owner_id=owner_id,
+                    token=secrets.token_urlsafe(18),
+                    snapshot=snapshot,
+                )
+                s.add(row)
+            else:
+                row.snapshot = snapshot
+                row.updated_at = utcnow()
+            await s.flush()
+            return d.ShareLink.model_validate(row)
+
+    async def delete(self, thread_id: str) -> None:
+        async with self.uow.session() as s:
+            await s.execute(
+                delete(t.ShareLink).where(
+                    t.ShareLink.tenant_id == self.tenant_id, t.ShareLink.thread_id == thread_id
+                )
+            )
+
+    async def list_for_owner(self, owner_id: str) -> list[d.ShareLink]:
+        async with self.uow.session() as s:
+            rows = await s.scalars(
+                select(t.ShareLink)
+                .where(t.ShareLink.tenant_id == self.tenant_id, t.ShareLink.owner_id == owner_id)
+                .order_by(t.ShareLink.updated_at.desc())
+            )
+            return [d.ShareLink.model_validate(r) for r in rows]
+
+    async def _one(self, where: Any) -> d.ShareLink | None:
+        async with self.uow.session() as s:
+            row = await s.scalar(select(t.ShareLink).where(t.ShareLink.tenant_id == self.tenant_id, where))
+            return d.ShareLink.model_validate(row) if row else None
+
+
+class SqlIdentityTokenRepo(_Repo):
+    async def get(self, user_id: str) -> d.IdentityToken | None:
+        it = t.IdentityToken
+        async with self.uow.session() as s:
+            row = await s.scalar(
+                select(it)
+                .where(it.tenant_id == self.tenant_id, it.user_id == user_id)
+                .order_by(it.updated_at.desc())
+                .limit(1)
+            )
+            return d.IdentityToken.model_validate(row) if row else None
+
+    async def put(self, user_id: str, method: str, secret: str, expires_at: datetime | None) -> None:
+        it = t.IdentityToken
+        async with self.uow.session() as s:
+            row = await s.scalar(
+                select(it).where(it.tenant_id == self.tenant_id, it.user_id == user_id, it.method == method)
+            )
+            if row is None:
+                s.add(
+                    it(
+                        tenant_id=self.tenant_id,
+                        user_id=user_id,
+                        method=method,
+                        secret=secret,
+                        expires_at=expires_at,
+                    )
+                )
+            else:
+                row.secret, row.expires_at, row.updated_at = secret, expires_at, utcnow()
+            await s.flush()
+
+    async def users(self) -> list[str]:
+        it = t.IdentityToken
+        async with self.uow.session() as s:
+            rows = await s.scalars(
+                select(it.user_id).where(it.tenant_id == self.tenant_id).order_by(it.updated_at.desc())
+            )
+            return list(dict.fromkeys(rows))
+
+
 class SqlRepositories:
     """`Repositories` backed by SQLAlchemy async: SQLite (development) or PostgreSQL."""
 
@@ -722,6 +1040,10 @@ class SqlRepositories:
         self.credentials = SqlCredentialRepo(self._uow, tenant_id)
         self.oauth_flows = SqlOAuthFlowRepo(self._uow, tenant_id)
         self.oauth_clients = SqlOAuthClientRepo(self._uow, tenant_id)
+        self.groups = SqlGroupRepo(self._uow, tenant_id)
+        self.acl = SqlAclRepo(self._uow, tenant_id)
+        self.shares = SqlShareRepo(self._uow, tenant_id)
+        self.identity_tokens = SqlIdentityTokenRepo(self._uow, tenant_id)
 
     def transaction(self):  # -> AbstractAsyncContextManager[None]
         return self._uow.transaction()

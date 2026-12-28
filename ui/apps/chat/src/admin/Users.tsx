@@ -2,7 +2,7 @@ import { Check, Copy, MoreHorizontal, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { client } from "../client";
 import { admin, type AdminUser } from "./api";
-import { Badge, ErrorText, Field, input, message, PageHeader, primary, secondary, Section, Toggle } from "./ui";
+import { Badge, ErrorText, Field, input, message, Modal, PageHeader, primary, secondary, Toggle } from "./ui";
 
 const ALPHABET = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
@@ -19,8 +19,6 @@ export function Users() {
   const [meId, setMeId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  const [form, setForm] = useState(emptyForm);
-  const [copied, setCopied] = useState(false);
 
   const reload = useCallback(() => admin.users().then(setUsers, (e) => setError(message(e))), []);
   useEffect(() => {
@@ -43,75 +41,16 @@ export function Users() {
       <PageHeader
         title="Users"
         action={
-          !adding && (
-            <button className={primary} onClick={() => setAdding(true)}>
-              Add user
-            </button>
-          )
+          <button className={primary} onClick={() => setAdding(true)}>
+            Add user
+          </button>
         }
       />
       {adding && (
-        <div className="mb-4">
-          <Section title="New user">
-            <Field label="Name">
-              <input className={input} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-            </Field>
-            <Field label="Email">
-              <input className={input} type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
-            </Field>
-            <Field label="Password" hint="Generated; you can type another (at least 10 characters). Send it to the user.">
-              <div className="flex gap-2">
-                <input
-                  className={`${input} font-mono`}
-                  autoComplete="new-password"
-                  spellCheck={false}
-                  value={form.password}
-                  onChange={(e) => setForm({ ...form, password: e.target.value })}
-                />
-                <button
-                  className={secondary}
-                  aria-label="Copy password"
-                  title="Copy"
-                  onClick={async () => {
-                    await navigator.clipboard.writeText(form.password);
-                    setCopied(true);
-                    setTimeout(() => setCopied(false), 1500);
-                  }}
-                >
-                  {copied ? <Check className="size-4" /> : <Copy className="size-4" />}
-                </button>
-                <button className={secondary} aria-label="New password" title="New password" onClick={() => setForm({ ...form, password: generatePassword() })}>
-                  <RefreshCw className="size-4" />
-                </button>
-              </div>
-            </Field>
-            <Toggle label="Admin" checked={form.admin} onChange={(v) => setForm({ ...form, admin: v })} />
-            <div className="flex gap-2">
-              <button
-                className={primary}
-                disabled={!form.email || !form.password}
-                onClick={() =>
-                  act(async () => {
-                    await admin.createUser(form);
-                    setAdding(false);
-                    setForm(emptyForm());
-                  })
-                }
-              >
-                Create
-              </button>
-              <button
-                className={secondary}
-                onClick={() => {
-                  setAdding(false);
-                  setForm(emptyForm());
-                }}
-              >
-                Cancel
-              </button>
-            </div>
-          </Section>
-        </div>
+        <AddUserModal
+          onClose={() => setAdding(false)}
+          onCreated={() => void reload()}
+        />
       )}
       <ErrorText error={error} />
       {users && (
@@ -122,6 +61,7 @@ export function Users() {
                 <th className="px-4 py-2 font-medium">Name</th>
                 <th className="px-4 py-2 font-medium">Email</th>
                 <th className="px-4 py-2 font-medium">Role</th>
+                <th className="px-4 py-2 font-medium">Groups</th>
                 <th className="px-4 py-2 font-medium">Status</th>
                 <th className="px-4 py-2 font-medium">Created</th>
                 <th className="w-12 px-2 py-2">
@@ -138,6 +78,13 @@ export function Users() {
                   </td>
                   <td className="px-4 py-2.5 text-zinc-600">{u.email}</td>
                   <td className="px-4 py-2.5">{u.admin ? "Admin" : "User"}</td>
+                  <td className="px-4 py-2.5">
+                    <span className="flex flex-wrap gap-1">
+                      {u.groups.map((g) => (
+                        <Badge key={g.id}>{g.name}</Badge>
+                      ))}
+                    </span>
+                  </td>
                   <td className="px-4 py-2.5">
                     {u.disabled ? <Badge tone="red">Disabled</Badge> : <Badge tone="green">Active</Badge>}
                   </td>
@@ -209,5 +156,98 @@ function UserMenu(props: { user: AdminUser; onRole: () => void; onStatus: () => 
         </div>
       )}
     </div>
+  );
+}
+
+/** Add a user; then show the email and password to send them (they choose their own at first sign-in). */
+function AddUserModal({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
+  const [form, setForm] = useState(emptyForm);
+  const [created, setCreated] = useState<{ email: string; password: string } | null>(null);
+  const [copied, setCopied] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const copy = async (what: string, text: string) => {
+    await navigator.clipboard.writeText(text);
+    setCopied(what);
+    setTimeout(() => setCopied(null), 1500);
+  };
+  const create = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await admin.createUser(form);
+      setCreated({ email: form.email, password: form.password });
+      onCreated();
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (created)
+    return (
+      <Modal title="User created" onClose={onClose}>
+        <p className="mb-3 text-sm text-zinc-600">Send these to the user. They choose their own password at first sign-in.</p>
+        {[
+          ["Email", created.email],
+          ["Password", created.password],
+        ].map(([label, value]) => (
+          <Field key={label} label={label!}>
+            <div className="flex gap-2">
+              <input className={`${input} font-mono`} readOnly value={value} onFocus={(e) => e.target.select()} />
+              <button className={secondary} aria-label={`Copy ${label!.toLowerCase()}`} title="Copy" onClick={() => copy(label!, value!)}>
+                {copied === label ? <Check className="size-4" /> : <Copy className="size-4" />}
+              </button>
+            </div>
+          </Field>
+        ))}
+        <button
+          className={`${secondary} mb-4 flex items-center gap-1.5`}
+          onClick={() => copy("both", `Email: ${created.email}\nPassword: ${created.password}`)}
+        >
+          {copied === "both" ? <Check className="size-4" /> : <Copy className="size-4" />} Copy both
+        </button>
+        <div className="flex justify-end">
+          <button className={primary} onClick={onClose}>
+            Done
+          </button>
+        </div>
+      </Modal>
+    );
+  return (
+    <Modal title="Add user" onClose={onClose}>
+      <Field label="Name">
+        <input className={input} autoFocus value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+      </Field>
+      <Field label="Email">
+        <input className={input} type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
+      </Field>
+      <Field label="Password" hint="Generated; you can type another (at least 10 characters). The user chooses their own at first sign-in.">
+        <div className="flex gap-2">
+          <input
+            className={`${input} font-mono`}
+            autoComplete="new-password"
+            spellCheck={false}
+            value={form.password}
+            onChange={(e) => setForm({ ...form, password: e.target.value })}
+          />
+          <button className={secondary} aria-label="New password" title="New password" onClick={() => setForm({ ...form, password: generatePassword() })}>
+            <RefreshCw className="size-4" />
+          </button>
+        </div>
+      </Field>
+      <Toggle label="Admin" checked={form.admin} onChange={(v) => setForm({ ...form, admin: v })} />
+      <ErrorText error={error} />
+      <div className="mt-4 flex gap-2">
+        <button className={primary} disabled={busy || !form.email || !form.password} onClick={create}>
+          Create
+        </button>
+        <button className={secondary} onClick={onClose}>
+          Cancel
+        </button>
+      </div>
+    </Modal>
   );
 }
