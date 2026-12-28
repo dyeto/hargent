@@ -151,6 +151,14 @@ Built so far: local login + setup (CSRF, setup token), threads and runs (one act
 - UI: message branches: an edited message keeps its earlier versions, with a `< 1/2 >` switcher
 - Theming and branding from config: logo, name, colors, light and dark mode
 - Publishing: PyPI package, `@hargent/react` on npm, Docker image; CI running tests, lint, typecheck; `docs/`
+- Deleting a group used in an agent's access keeps the agent restricted (admins only) instead of opening it
+  to everyone, or is refused while an agent uses the group
+- Changing or resetting a password ends the user's other sessions
+- The Share dialog says that a shared link copies tool results too
+- A chat whose agent the user can no longer use says so and turns off the message box
+- The MCP server form says that users signed in before the first OBO server sign in again with SSO
+- The send button stays off until the agent list is loaded
+- MCP OAuth Scopes hint: empty asks for every scope the server advertises
 
 ## Each step
 - Follow the layout and signatures in ARCHITECTURE.md; flag any deviation first and update the doc
