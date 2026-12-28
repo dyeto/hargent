@@ -99,6 +99,24 @@ class SqlUserRepo(_Repo):
             )
             return [d.User.model_validate(r) for r in rows]
 
+    async def get_by_identity(self, method: str, subject: str) -> d.User | None:
+        async with self.uow.session() as s:
+            row = await s.scalar(
+                select(t.User)
+                .join(t.UserIdentity, t.UserIdentity.user_id == t.User.id)
+                .where(
+                    t.UserIdentity.tenant_id == self.tenant_id,
+                    t.UserIdentity.method == method,
+                    t.UserIdentity.subject == subject,
+                )
+            )
+            return d.User.model_validate(row) if row else None
+
+    async def add_identity(self, user_id: str, method: str, subject: str) -> None:
+        async with self.uow.session() as s:
+            s.add(t.UserIdentity(tenant_id=self.tenant_id, user_id=user_id, method=method, subject=subject))
+            await s.flush()
+
     async def update(self, user_id: str, **fields: Any) -> None:
         async with self.uow.session() as s:
             await s.execute(

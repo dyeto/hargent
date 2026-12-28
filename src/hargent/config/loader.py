@@ -23,7 +23,7 @@ from hargent.domain.usage import ChatSettings
 
 _VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 
-LOGIN_PROVIDERS = ["local"]
+LOGIN_PROVIDERS = ["local", "oidc"]
 
 
 class ConfigError(ValueError):
@@ -37,6 +37,17 @@ class _Strict(BaseModel):
 class LoginEntry(_Strict):
     provider: str
     options: dict[str, Any] = Field(default_factory=dict)
+
+
+class OidcOptions(_Strict):
+    """`options` of an `oidc` login entry (the arguments of `OidcLogin`)."""
+
+    issuer: str
+    client_id: str
+    client_secret: str = ""
+    name: str = "oidc"
+    title: str = ""
+    scopes: list[str] | None = None
 
 
 class AgentEntry(AgentSpec):
@@ -113,11 +124,16 @@ def load_config(path: str | Path, env_file: str | Path | None = ".env") -> Harge
         raise ConfigError(f"{path}: {_describe(exc)}") from None
     except ValueError as exc:
         raise ConfigError(f"{path}: {exc}") from None
-    for entry in config.login or []:
+    for i, entry in enumerate(config.login or []):
         if entry.provider not in LOGIN_PROVIDERS:
             raise ConfigError(
                 f"{path}: unknown login provider '{entry.provider}'; available: {LOGIN_PROVIDERS}"
             )
+        if entry.provider == "oidc":
+            try:
+                OidcOptions.model_validate(entry.options)
+            except ValidationError as exc:
+                raise ConfigError(f"{path}: login[{i}].options: {_describe(exc)}") from None
     return config
 
 

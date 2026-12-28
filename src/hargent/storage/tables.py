@@ -31,6 +31,18 @@ class User(Record, Base):
     disabled: Mapped[bool] = mapped_column(default=False)
 
 
+class UserIdentity(Record, Base):
+    """A sign-in from an identity provider (OIDC `sub`) tied to a user."""
+
+    __tablename__ = "user_identities"
+    __table_args__ = (
+        Index("uq_user_identities_method_subject", "tenant_id", "method", "subject", unique=True),
+    )
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    method: Mapped[str] = mapped_column(String(64))
+    subject: Mapped[str] = mapped_column(String(255))
+
+
 class AuthSession(Record, Base):
     __tablename__ = "auth_sessions"
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)

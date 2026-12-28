@@ -111,7 +111,17 @@ export type ModelChoice = { ref: string; title: string };
 const r = client.request.bind(client);
 const enc = encodeURIComponent;
 
+export type LoginMethodInfo = {
+  name: string;
+  kind: "redirect" | "credentials";
+  title: string;
+  issuer?: string;
+  client_id?: string;
+  scopes?: string[];
+};
+
 export const admin = {
+  loginMethods: async () => (await r<{ methods: LoginMethodInfo[] }>("GET", "/api/admin/login-methods")).methods,
   providers: async () => (await r<{ providers: Provider[] }>("GET", "/api/admin/models")).providers,
   modelChoices: async () => (await r<{ models: ModelChoice[] }>("GET", "/api/admin/models/choices")).models,
   testProvider: async (body: unknown) => (await r<{ models: string[] }>("POST", "/api/admin/models/test", body)).models,

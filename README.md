@@ -282,6 +282,34 @@ agents:
 `Hargent(config="hargent.yaml", ...)` merges the file with what code declares; Python tools are declared
 in code only.
 
+## Sign-in
+
+Local accounts (email and password) are on by default. To add single sign-on with an OpenID Connect
+provider (Entra ID, Okta, Keycloak, Google Workspace…), register Hargent there with the redirect URI
+`<public URL>/auth/oidc/callback`, then set:
+
+```bash
+HARGENT_OIDC_ISSUER=https://login.example.com
+HARGENT_OIDC_CLIENT_ID=hargent
+HARGENT_OIDC_CLIENT_SECRET=...          # empty for a public client
+HARGENT_OIDC_TITLE="Sign in with Example"
+```
+
+or list the methods in `hargent.yaml` (only those listed are enabled):
+
+```yaml
+login:
+  - provider: local
+  - provider: oidc
+    options: {issuer: https://login.example.com, client_id: hargent, client_secret: "${OIDC_SECRET}"}
+```
+
+In code: `Hargent(login=[LocalLogin(), OidcLogin(issuer, client_id, client_secret)])`. A user's first
+sign-in creates a regular user (not admin); it uses an existing local account with the same email only
+when the provider says it checked the email. `hargent demo-idp` runs a fake provider to try it
+(`HARGENT_OIDC_ISSUER=http://127.0.0.1:9200`, any client id). `HARGENT_NO_LOGIN=true` turns sign-in off
+for development on localhost: every request is the admin `dev@localhost`.
+
 ## Admin console
 
 **Settings** opens from the user menu (`/settings`). Every user has **Connections** there (their own
@@ -294,6 +322,7 @@ accounts on per-user MCP servers). Admins also manage, without restart:
   questions to the user, subagents, limits, suggested prompts, enabled. Saving a changed configuration
   publishes a new version: conversations keep their version and move with *Use latest version*;
 - **Users**: add (with a generated password to send), admin role, disable;
+- **Sign-in**: the enabled login methods, read-only;
 - **Usage**: runs, tokens and cost per user, agent or model.
 
 Models, MCP servers and agents declared in code or `hargent.yaml` show read-only; a new entry cannot reuse
@@ -328,6 +357,8 @@ hargent init                    # hargent.yaml and .env (with a new secret key) 
 hargent serve                   # loads ./hargent.yaml; the first start prints a setup token
 hargent db upgrade              # apply database migrations
 hargent admin create-user --email ops@example.com --admin   # asks for the password
+hargent demo-mcp --auth oauth   # demo MCP server (--auth none | oauth | api_key)
+hargent demo-idp                # fake OpenID Connect provider on port 9200
 ```
 
 Creating a user with `hargent admin create-user` skips the first-run setup page.

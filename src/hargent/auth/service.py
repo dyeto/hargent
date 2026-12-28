@@ -32,10 +32,35 @@ class AuthService:
         self._setup_lock = asyncio.Lock()
 
     async def sign_in(self, identity: ExternalIdentity, response: Response) -> User:
-        user = await self.repos.users.get_by_email(identity.email)
+        user = await self.user_for(identity)
         if user is None or user.disabled:
             raise Unauthenticated("Unknown or disabled user")
         await self.sessions.issue(response, user, identity.method)
+        return user
+
+    async def user_for(self, identity: ExternalIdentity) -> User | None:
+        """The user an identity signs in as. Local accounts sign in by email. An identity provider's
+        subject is tied to a user at its first sign-in: the local account with the same email when the
+        provider says it checked the email, else a new regular user."""
+        if identity.method == "local":
+            return await self.repos.users.get_by_email(identity.email)
+        user = await self.repos.users.get_by_identity(identity.method, identity.subject)
+        if user is not None:
+            return user
+        if not identity.email:
+            raise Unauthenticated("The identity provider sent no email", code="no_email")
+        async with self.repos.transaction():
+            user = await self.repos.users.get_by_email(identity.email)
+            if user is None:
+                user = await self.repos.users.create(
+                    email=identity.email, name=identity.name or identity.email, roles=[], password_hash=None
+                )
+            elif not identity.email_verified:
+                raise Forbidden(
+                    "An account with this email already exists. Ask an admin to give you access.",
+                    code="account_exists",
+                )
+            await self.repos.users.add_identity(user.id, identity.method, identity.subject)
         return user
 
     # --- first-run setup -------------------------------------------------------------------

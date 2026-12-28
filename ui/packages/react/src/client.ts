@@ -44,7 +44,10 @@ export class HargentClient {
 
   // auth and setup
   authMethods = () =>
-    this.request<{ setup_required: boolean; methods: { name: string; kind: string }[] }>("GET", "/auth/methods");
+    this.request<{ setup_required: boolean; methods: { name: string; kind: "redirect" | "credentials"; title: string }[] }>(
+      "GET",
+      "/auth/methods",
+    );
   login = (email: string, password: string) => this.request("POST", "/auth/local/login", { email, password });
   logout = () => this.request("POST", "/auth/logout");
   setup = (token: string, email: string, name: string, password: string) =>

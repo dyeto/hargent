@@ -93,12 +93,20 @@ def main(argv: list[str] | None = None) -> None:
         default="none",
         help="Require a sign-in (http only): oauth, or an API key `demo-<name>`",
     )
+    idp = sub.add_parser("demo-idp", help="Run a fake OpenID Connect provider (to try sign-in)")
+    idp.add_argument("--host", default="127.0.0.1")
+    idp.add_argument("--port", type=int, default=9200)
     args = parser.parse_args(argv)
 
     if args.command in ("init", "db", "admin"):
         print(_admin_command(args))
         return
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    if args.command == "demo-idp":
+        from hargent.testing.idp import demo_idp_app
+
+        uvicorn.run(demo_idp_app(), host=args.host, port=args.port)
+        return
     if args.command == "demo-mcp":
         from hargent.testing.mcp_server import build_demo_server, demo_app, demo_sse_app
 

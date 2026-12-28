@@ -27,6 +27,26 @@ def admin(request: Request) -> AdminService:
     return services(request).admin
 
 
+# --- sign-in -----------------------------------------------------------------------------------
+
+
+@router.get("/login-methods")
+async def login_methods(request: Request, _: Admin) -> dict[str, Any]:
+    """The enabled login methods, as configured (read-only: hargent.yaml, env or code)."""
+    methods = services(request).auth.methods.values()
+    return {
+        "methods": [
+            {
+                "name": m.name,
+                "kind": m.kind,
+                "title": getattr(m, "title", m.name),
+                **(m.info() if hasattr(m, "info") else {}),
+            }
+            for m in methods
+        ]
+    }
+
+
 # --- models ------------------------------------------------------------------------------------
 
 

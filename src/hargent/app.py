@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
@@ -21,13 +22,15 @@ from hargent.api import errors
 from hargent.api.admin import router as admin_router
 from hargent.api.auth import build_auth_router
 from hargent.api.connections import router as connections_router
+from hargent.api.deps import DEV_USER
 from hargent.api.v1 import router as v1_router
 from hargent.auth.local import LocalLogin
+from hargent.auth.oidc import OidcLogin
 from hargent.auth.policy import DefaultPolicy
 from hargent.auth.secret_box import LocalSecretBox
 from hargent.auth.service import AuthService
 from hargent.auth.sessions import SessionManager
-from hargent.config.loader import HargentConfig, load_config
+from hargent.config.loader import HargentConfig, OidcOptions, load_config
 from hargent.config.settings import Settings
 from hargent.domain.agent import Agent, AnyAgent
 from hargent.domain.ids import utcnow
@@ -127,7 +130,6 @@ class Hargent:
             "mcp_server": _sources(mcp_servers, file.mcp_servers),
             "model_provider": _sources(model_providers, file.models),
         }
-        # `login` in hargent.yaml picks providers by name; `local`, the default, is the only one so far.
         if policy is None and file.default_approval is not None:
             policy = DefaultPolicy(default_ask=file.default_approval)
 
@@ -184,7 +186,7 @@ class Hargent:
         )
         runs.executor = executor
         sessions = SessionManager(repos, s.resolved_secret_key, secure=s.secure_cookies)
-        auth = AuthService(repos, sessions, login if login is not None else [LocalLogin(repos)])
+        auth = AuthService(repos, sessions, login if login is not None else _login_methods(file, s))
         admin = AdminService(
             repos,
             box,
@@ -337,9 +339,36 @@ async def _expire_inbox(svc: Services) -> None:
             log.exception("Inbox expiry failed")
 
 
+def _login_methods(file: HargentConfig, s: Settings) -> list[LoginMethod]:
+    """`login` in hargent.yaml; else local accounts, and OpenID Connect when `HARGENT_OIDC_ISSUER` is set."""
+    if file.login is not None:
+        return [
+            LocalLogin()
+            if entry.provider == "local"
+            else OidcLogin(**OidcOptions.model_validate(entry.options).model_dump())
+            for entry in file.login
+        ]
+    methods: list[LoginMethod] = [LocalLogin()]
+    if s.oidc_issuer:
+        methods.append(
+            OidcLogin(
+                s.oidc_issuer,
+                s.oidc_client_id,
+                s.oidc_client_secret,
+                title=s.oidc_title,
+                scopes=s.oidc_scopes.split(),
+            )
+        )
+    return methods
+
+
 async def _startup_checks(svc: Services) -> None:
     """Database schema, secret key and the models agents use; fails before serving anything."""
     s = svc.settings
+    if s.no_login and (
+        s.env == "production" or urlsplit(s.public_url).hostname not in ("localhost", "127.0.0.1")
+    ):
+        raise RuntimeError("HARGENT_NO_LOGIN is for development on localhost only")
     if s.auto_migrate:
         await svc.repos.migrate()
     elif await svc.repos.pending_migrations():
@@ -352,6 +381,8 @@ async def _startup_checks(svc: Services) -> None:
             "(or use a secret manager) so sessions survive losing the data directory.",
             s.data_dir / "secret.key",
         )
+    if s.no_login and await svc.repos.users.get_by_email(DEV_USER) is None:
+        await svc.repos.users.create(email=DEV_USER, name="Developer", roles=["admin"], password_hash=None)
     await svc.admin.load()
     for agent in [a for a in svc.agents.agents.values() if a.name in svc.agents.declared]:
         for ref in [agent.spec.model or s.default_model, *agent.spec.allowed_models]:

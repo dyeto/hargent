@@ -137,7 +137,7 @@ class ExternalIdentity(DomainModel):
     subject: str
     email: str
     name: str = ""
-    groups: list[str] = Field(default_factory=list)
+    email_verified: bool = False  # the identity provider checked that the user owns the email
     claims: dict[str, Any] = Field(default_factory=dict)
 
 
