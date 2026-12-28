@@ -39,6 +39,17 @@ class Group(DomainModel):
     created_at: datetime
 
 
+class ShareLink(DomainModel):
+    id: str
+    tenant_id: str
+    thread_id: str
+    owner_id: str
+    token: str
+    snapshot: dict[str, Any]
+    created_at: datetime
+    updated_at: datetime
+
+
 class User(DomainModel):
     id: str
     tenant_id: str

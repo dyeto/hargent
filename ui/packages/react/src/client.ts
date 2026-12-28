@@ -1,4 +1,19 @@
-import type { AgentInfo, Answer, ApiMessage, ChatConfig, Connection, InboxItem, Me, Rating, Run, Thread, Todo, ToolInfo } from "./types";
+import type {
+  AgentInfo,
+  Answer,
+  ApiMessage,
+  ChatConfig,
+  Connection,
+  InboxItem,
+  Me,
+  Rating,
+  Run,
+  SharedChat,
+  ShareLink,
+  Thread,
+  Todo,
+  ToolInfo,
+} from "./types";
 
 export class HargentApiError extends Error {
   constructor(
@@ -86,6 +101,15 @@ export class HargentClient {
   renameThread = (id: string, title: string) => this.request("PATCH", `/api/v1/threads/${id}`, { title });
   archiveThread = (id: string, archived: boolean) => this.request("PATCH", `/api/v1/threads/${id}`, { archived });
   deleteThread = (id: string) => this.request("DELETE", `/api/v1/threads/${id}`);
+  /** The thread's share link (null: not shared) and whether links open without signing in. */
+  threadShare = (id: string) =>
+    this.request<{ share: ShareLink | null; public: boolean }>("GET", `/api/v1/threads/${id}/share`);
+  /** Share the chat as it is now: creates its link, or updates the copy behind it. */
+  share = async (id: string) => (await this.request<{ share: ShareLink }>("PUT", `/api/v1/threads/${id}/share`)).share;
+  unshare = (id: string) => this.request("DELETE", `/api/v1/threads/${id}/share`);
+  shares = async () => (await this.request<{ shares: ShareLink[] }>("GET", "/api/v1/shares")).shares;
+  sharedChat = async (token: string) =>
+    (await this.request<{ share: SharedChat }>("GET", `/api/v1/shares/${encodeURIComponent(token)}`)).share;
   messages = (id: string) =>
     this.request<{ messages: ApiMessage[]; todos?: Todo[]; feedback: Record<string, Rating>; last_seq: number }>(
       "GET",

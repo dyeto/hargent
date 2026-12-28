@@ -4,6 +4,7 @@ import {
   ArchiveRestore,
   LogOut,
   MoreHorizontal,
+  Share,
   PanelLeft,
   Pencil,
   Search,
@@ -24,6 +25,7 @@ type Props = {
   onSelect: (id: string | null) => void;
   onOpenPending: () => void;
   onRename: (id: string, title: string) => void;
+  onShare: (id: string) => void;
   onArchive: (id: string, archived: boolean) => void;
   onDelete: (id: string) => void;
   onToggleArchived: () => void;
@@ -184,6 +186,9 @@ function ThreadRow(props: Props & { thread: Thread; active: boolean; archived: b
       </button>
       {menu && (
         <div role="menu" className="absolute top-8 right-0 z-20 w-40 rounded-xl border border-zinc-200 bg-white p-1 shadow-lg">
+          <button role="menuitem" className={item} onClick={() => (setMenu(false), props.onShare(t.id))}>
+            <Share className="size-4" /> Share
+          </button>
           <button role="menuitem" className={item} onClick={() => (setMenu(false), setEditing(true))}>
             <Pencil className="size-4" /> Rename
           </button>

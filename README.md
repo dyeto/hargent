@@ -310,10 +310,17 @@ when the provider says it checked the email. `hargent demo-idp` runs a fake prov
 (`HARGENT_OIDC_ISSUER=http://127.0.0.1:9200`, any client id). `HARGENT_NO_LOGIN=true` turns sign-in off
 for development on localhost: every request is the admin `dev@localhost`.
 
+## Shared chats
+
+**Share** (top right of an open chat, or in a chat's "…" menu) creates a link to a read-only copy of the
+chat as it is. *Update link* adds the newer messages; *Delete link* stops access. Anyone signed in can
+open a link; with `HARGENT_PUBLIC_SHARE=true`, anyone who has it. Each user finds their links in
+**Settings → Shared links**.
+
 ## Admin console
 
 **Settings** opens from the user menu (`/settings`). Every user has **Connections** there (their own
-accounts on per-user MCP servers). Admins also manage, without restart:
+accounts on per-user MCP servers) and **Shared links**. Admins also manage, without restart:
 
 - **MCP servers**: URL, headers or per-user sign-in (OAuth or each user's API key), *Test & discover* to
   list the tools, and which tools ask for approval;

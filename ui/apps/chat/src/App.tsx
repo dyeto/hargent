@@ -3,6 +3,7 @@ import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { client } from "./client";
 import { Chat } from "./components/Chat";
 import { Login, Setup } from "./components/Auth";
+import { SharedChat } from "./components/SharedChat";
 import { usePath } from "./lib/router";
 
 type Screen = "loading" | "setup" | "login" | "chat";
@@ -12,9 +13,15 @@ const Settings = lazy(() => import("./admin/Admin").then((m) => ({ default: m.Se
 const loading = <div className="grid h-full place-items-center text-zinc-400">Loading…</div>;
 
 export function App() {
+  const path = usePath();
+  // A chat shared by link handles its own sign-in (public links need none).
+  if (path.startsWith("/s/")) return <SharedChat token={decodeURIComponent(path.slice(3))} />;
+  return <Signed path={path} />;
+}
+
+function Signed({ path }: { path: string }) {
   const [screen, setScreen] = useState<Screen>("loading");
   const [isAdmin, setIsAdmin] = useState(false);
-  const path = usePath();
 
   const refresh = useCallback(async () => {
     const methods = await client.authMethods();

@@ -1,4 +1,4 @@
-import { ArrowLeft, Bot, Cpu, Gauge, KeyRound, Link2, Plug, UsersRound, Users as UsersIcon } from "lucide-react";
+import { ArrowLeft, Bot, Cpu, Gauge, KeyRound, Link2, Plug, Share2, UsersRound, Users as UsersIcon } from "lucide-react";
 import { useEffect } from "react";
 import { go } from "../lib/router";
 import { AgentForm, AgentList } from "./Agents";
@@ -6,12 +6,14 @@ import { Connections } from "./Connections";
 import { McpServerForm, McpServerList } from "./McpServers";
 import { Groups } from "./Groups";
 import { ProviderForm, ProviderList } from "./Models";
+import { SharedLinks } from "./SharedLinks";
 import { SignIn } from "./SignIn";
 import { Usage } from "./Usage";
 import { Users } from "./Users";
 
 const SECTIONS = [
   { path: "/settings/connections", label: "Connections", icon: Link2, everyone: true },
+  { path: "/settings/shared-links", label: "Shared links", icon: Share2, everyone: true },
   { path: "/settings/agents", label: "Agents", icon: Bot },
   { path: "/settings/mcp-servers", label: "MCP servers", icon: Plug },
   { path: "/settings/models", label: "Models", icon: Cpu },
@@ -22,7 +24,8 @@ const SECTIONS = [
 ];
 
 /** Settings: `/settings/<section>`, `/settings/<section>/new`, `/settings/<section>/<name>`. Everyone has
- * Connections; admins also manage agents, MCP servers, models, users and usage. */
+ * Connections and Shared links; admins also manage agents, MCP servers, models, users, groups, sign-in and
+ * usage. */
 export function Settings({ path, isAdmin }: { path: string; isAdmin: boolean }) {
   const [, , section, item] = path.split("/").map(decodeURIComponent);
   const sections = SECTIONS.filter((s) => isAdmin || s.everyone);
@@ -34,6 +37,7 @@ export function Settings({ path, isAdmin }: { path: string; isAdmin: boolean }) 
   const content = () => {
     const name = item === "new" ? undefined : item;
     if (section === "connections") return <Connections />;
+    if (section === "shared-links") return <SharedLinks />;
     if (!isAdmin) return null;
     switch (section) {
       case "agents":

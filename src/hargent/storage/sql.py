@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import secrets
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -201,7 +202,7 @@ class SqlThreadRepo(_Repo):
 
     async def delete(self, thread_id: str) -> None:
         async with self.uow.session() as s:
-            for table in (t.Event, t.InboxItem, t.Run):
+            for table in (t.Event, t.InboxItem, t.Run, t.ShareLink):
                 await s.execute(delete(table).where(table.thread_id == thread_id))
             await s.execute(delete(t.Thread).where(t.Thread.id == thread_id))
 
@@ -863,6 +864,58 @@ class SqlAclRepo(_Repo):
             )
 
 
+class SqlShareRepo(_Repo):
+    async def get_by_thread(self, thread_id: str) -> d.ShareLink | None:
+        return await self._one(t.ShareLink.thread_id == thread_id)
+
+    async def get_by_token(self, token: str) -> d.ShareLink | None:
+        return await self._one(t.ShareLink.token == token)
+
+    async def put(self, thread_id: str, owner_id: str, snapshot: dict[str, Any]) -> d.ShareLink:
+        async with self.uow.session() as s:
+            row = await s.scalar(
+                select(t.ShareLink).where(
+                    t.ShareLink.tenant_id == self.tenant_id, t.ShareLink.thread_id == thread_id
+                )
+            )
+            if row is None:
+                row = t.ShareLink(
+                    tenant_id=self.tenant_id,
+                    thread_id=thread_id,
+                    owner_id=owner_id,
+                    token=secrets.token_urlsafe(18),
+                    snapshot=snapshot,
+                )
+                s.add(row)
+            else:
+                row.snapshot = snapshot
+                row.updated_at = utcnow()
+            await s.flush()
+            return d.ShareLink.model_validate(row)
+
+    async def delete(self, thread_id: str) -> None:
+        async with self.uow.session() as s:
+            await s.execute(
+                delete(t.ShareLink).where(
+                    t.ShareLink.tenant_id == self.tenant_id, t.ShareLink.thread_id == thread_id
+                )
+            )
+
+    async def list_for_owner(self, owner_id: str) -> list[d.ShareLink]:
+        async with self.uow.session() as s:
+            rows = await s.scalars(
+                select(t.ShareLink)
+                .where(t.ShareLink.tenant_id == self.tenant_id, t.ShareLink.owner_id == owner_id)
+                .order_by(t.ShareLink.updated_at.desc())
+            )
+            return [d.ShareLink.model_validate(r) for r in rows]
+
+    async def _one(self, where: Any) -> d.ShareLink | None:
+        async with self.uow.session() as s:
+            row = await s.scalar(select(t.ShareLink).where(t.ShareLink.tenant_id == self.tenant_id, where))
+            return d.ShareLink.model_validate(row) if row else None
+
+
 class SqlRepositories:
     """`Repositories` backed by SQLAlchemy async: SQLite (development) or PostgreSQL."""
 
@@ -885,6 +938,7 @@ class SqlRepositories:
         self.oauth_clients = SqlOAuthClientRepo(self._uow, tenant_id)
         self.groups = SqlGroupRepo(self._uow, tenant_id)
         self.acl = SqlAclRepo(self._uow, tenant_id)
+        self.shares = SqlShareRepo(self._uow, tenant_id)
 
     def transaction(self):  # -> AbstractAsyncContextManager[None]
         return self._uow.transaction()

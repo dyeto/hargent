@@ -17,6 +17,7 @@ from hargent.domain.models import (
     Group,
     InboxItem,
     Run,
+    ShareLink,
     StoredAgent,
     StoredCredential,
     StoredMcpServer,
@@ -249,6 +250,17 @@ class AclRepo(Protocol):
     async def remove_principal(self, principal: str) -> None: ...
 
 
+class ShareRepo(Protocol):
+    async def get_by_thread(self, thread_id: str) -> ShareLink | None: ...
+    async def get_by_token(self, token: str) -> ShareLink | None: ...
+    async def put(self, thread_id: str, owner_id: str, snapshot: dict[str, Any]) -> ShareLink:
+        """Create the thread's link, or replace its snapshot (the link stays the same)."""
+        ...
+
+    async def delete(self, thread_id: str) -> None: ...
+    async def list_for_owner(self, owner_id: str) -> list[ShareLink]: ...
+
+
 class Repositories(Protocol):
     users: UserRepo
     sessions: SessionRepo
@@ -266,6 +278,7 @@ class Repositories(Protocol):
     oauth_clients: OAuthClientRepo
     groups: GroupRepo
     acl: AclRepo
+    shares: ShareRepo
 
     def transaction(self) -> AbstractAsyncContextManager[None]: ...
     async def migrate(self) -> None: ...

@@ -83,6 +83,16 @@ class AclEntry(Record, Base):
     principal_id: Mapped[str] = mapped_column(String(36), index=True)
 
 
+class ShareLink(Record, Base):
+    """A read-only copy of a chat, opened with its link (one per thread; updating keeps the link)."""
+
+    __tablename__ = "share_links"
+    thread_id: Mapped[str] = mapped_column(ForeignKey("threads.id", ondelete="CASCADE"), unique=True)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    token: Mapped[str] = mapped_column(String(64), unique=True)
+    snapshot: Mapped[dict[str, Any]] = mapped_column(JSON)
+
+
 class AuthSession(Record, Base):
     __tablename__ = "auth_sessions"
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)

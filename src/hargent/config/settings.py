@@ -36,6 +36,8 @@ class Settings(BaseSettings):
     # What each answer shows on hover in the chat: comma-separated `tokens`, `cost` (overrides
     # `chat.show_usage` in hargent.yaml; empty: nothing).
     chat_show_usage: str | None = None
+    # Chats shared by link open for anyone with the link, signed in or not (default: signed-in users).
+    public_share: bool = False
     # OpenID Connect sign-in, next to local accounts (when `login` is not set in hargent.yaml).
     oidc_issuer: str = ""
     oidc_client_id: str = ""
