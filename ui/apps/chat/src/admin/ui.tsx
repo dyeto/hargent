@@ -1,6 +1,6 @@
 import { HargentApiError } from "@hargent/react";
 import { ArrowLeft, Plus, X } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect } from "react";
 import { go } from "../lib/router";
 import type { Source } from "./api";
 
@@ -208,5 +208,53 @@ export function ToolTags({ tags }: { tags: string[] }) {
       <Badge tone="amber">write</Badge>
       {tags.includes("@destructive") && <Badge tone="red">destructive</Badge>}
     </>
+  );
+}
+
+/** A dialog over the page: Esc or a click outside closes it. */
+export function Modal(props: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
+  const { onClose } = props;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  return (
+    <div className="fixed inset-0 z-50 grid place-items-center bg-black/30 p-4" onMouseDown={onClose}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={props.title}
+        className={`max-h-[90vh] w-full overflow-y-auto rounded-2xl bg-white p-5 shadow-xl ${props.wide ? "max-w-xl" : "max-w-md"}`}
+        onMouseDown={(e) => e.stopPropagation()}
+      >
+        <div className="mb-4 flex items-center justify-between gap-3">
+          <h2 className="font-medium">{props.title}</h2>
+          <button className="rounded-lg p-1 text-zinc-500 hover:bg-zinc-100" aria-label="Close" onClick={onClose}>
+            <X className="size-5" />
+          </button>
+        </div>
+        {props.children}
+      </div>
+    </div>
+  );
+}
+
+/** Tabs over the parts of a page. */
+export function Tabs<T extends string>(props: { tabs: readonly { id: T; label: string }[]; value: T; onChange: (id: T) => void }) {
+  return (
+    <div role="tablist" className="mb-4 flex gap-1 border-b border-zinc-200">
+      {props.tabs.map((t) => (
+        <button
+          key={t.id}
+          role="tab"
+          aria-selected={props.value === t.id}
+          className={`-mb-px border-b-2 px-3 py-2 text-sm ${props.value === t.id ? "border-zinc-900 font-medium text-zinc-900" : "border-transparent text-zinc-500 hover:text-zinc-900"}`}
+          onClick={() => props.onChange(t.id)}
+        >
+          {t.label}
+        </button>
+      ))}
+    </div>
   );
 }

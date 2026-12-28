@@ -75,6 +75,7 @@ async def test_oidc_sign_in(make_app, idp):
         assert refused.headers["location"].startswith(
             "/?login_error=An+account+with+this+email+already+exists"
         )
+        assert "Verify+your+email+with+your+identity+provider+first" in refused.headers["location"]
         browser3, linked = await sign_in(base, provider, "admin@example.com")
         assert (await browser3.get("/api/v1/me")).json()["roles"] == ["admin"]
 

@@ -464,6 +464,18 @@ class AdminService:
         self.agents.remove(name)
         self.agents.access.pop(name, None)
 
+    async def get_agent_access(self, name: str) -> dict[str, Any]:
+        """Who may use the agent, with names: everyone, or the chosen groups and users."""
+        self.agents.get(name)
+        access = _access_view(self.agents.access.get(name, []))
+        groups = await self.repos.groups.get_many(access["groups"])
+        users = await self.repos.users.get_many(access["users"])
+        return {
+            "everyone": access["everyone"],
+            "groups": [{"id": g.id, "name": g.name} for g in sorted(groups, key=lambda g: g.name)],
+            "users": [_person(u) for u in sorted(users, key=lambda u: u.email)],
+        }
+
     async def set_agent_access(self, name: str, data: AgentAccessInput) -> dict[str, Any]:
         """Every user, or only the chosen groups and users. Applies to every agent, declared in code too."""
         self.agents.get(name)
@@ -561,14 +573,30 @@ class AdminService:
 
     # --- users -----------------------------------------------------------------------------------
 
-    async def list_users(self) -> list[dict[str, Any]]:
+    async def list_users(self, query: str | None = None, limit: int = 20) -> list[dict[str, Any]]:
+        """Every user, or those matching `query` (at most `limit`)."""
         groups = await self.repos.groups.list()
-        return [_user_view(u, groups) for u in await self.repos.users.list()]
+        users = (
+            await self.repos.users.list() if query is None else await self.repos.users.search(query, limit)
+        )
+        return [_user_view(u, groups) for u in users]
 
     # --- groups ----------------------------------------------------------------------------------
 
-    async def list_groups(self) -> list[dict[str, Any]]:
-        return [_group_view(g) for g in await self.repos.groups.list()]
+    async def list_groups(self, query: str | None = None, limit: int = 20) -> list[dict[str, Any]]:
+        """Every group, or those matching `query` (at most `limit`)."""
+        groups = (
+            await self.repos.groups.list() if query is None else await self.repos.groups.search(query, limit)
+        )
+        return [_group_view(g) for g in groups]
+
+    async def get_group(self, group_id: str) -> dict[str, Any]:
+        """A group with its members' names and emails."""
+        group = await self.repos.groups.get(group_id)
+        if group is None:
+            raise NotFound("Group not found", code="group_not_found")
+        members = await self.repos.users.get_many(group.member_ids)
+        return {**_group_view(group), "members": [_person(u) for u in sorted(members, key=lambda u: u.email)]}
 
     async def create_group(self, data: GroupInput) -> dict[str, Any]:
         await self._check_group(data, None)
@@ -703,6 +731,10 @@ def _user_view(u: User, groups: list[Group] | None = None) -> dict[str, Any]:
         "created_at": u.created_at,
         "groups": [{"id": g.id, "name": g.name} for g in groups or [] if u.id in g.member_ids],
     }
+
+
+def _person(u: User) -> dict[str, Any]:
+    return {"id": u.id, "name": u.name, "email": u.email}
 
 
 def _group_view(g: Group) -> dict[str, Any]:

@@ -67,17 +67,27 @@ export function Settings({ path, isAdmin }: { path: string; isAdmin: boolean }) 
       <aside className="flex w-56 shrink-0 flex-col bg-zinc-50" aria-label="Settings sections">
         <div className="px-5 py-3 font-semibold">Settings</div>
         <nav className="flex-1 space-y-0.5 px-3">
-          {sections.map((s) => (
-            <button
-              key={s.path}
-              className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-sm hover:bg-zinc-200 ${
-                path.startsWith(s.path) ? "bg-zinc-200 font-medium" : ""
-              }`}
-              onClick={() => go(s.path)}
-            >
-              <s.icon className="size-4" /> {s.label}
-            </button>
-          ))}
+          {[
+            { heading: "Your account", items: sections.filter((s) => s.everyone) },
+            { heading: "Administration", items: sections.filter((s) => !s.everyone) },
+          ]
+            .filter((g) => g.items.length > 0)
+            .map((g) => (
+              <div key={g.heading} className="pb-3">
+                {isAdmin && <h3 className="px-2 pt-1 pb-1 text-xs font-medium text-zinc-500">{g.heading}</h3>}
+                {g.items.map((s) => (
+                  <button
+                    key={s.path}
+                    className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-sm hover:bg-zinc-200 ${
+                      path.startsWith(s.path) ? "bg-zinc-200 font-medium" : ""
+                    }`}
+                    onClick={() => go(s.path)}
+                  >
+                    <s.icon className="size-4" /> {s.label}
+                  </button>
+                ))}
+              </div>
+            ))}
         </nav>
         <div className="border-t border-zinc-200 p-3">
           <button className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-sm hover:bg-zinc-200" onClick={() => go("/")}>

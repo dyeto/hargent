@@ -60,6 +60,11 @@ class _Repo:
         self.tenant_id = tenant_id
 
 
+def _escape_like(text: str) -> str:
+    """`text` matched literally in a LIKE pattern."""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 class SqlUserRepo(_Repo):
     async def count(self) -> int:
         async with self.uow.session() as s:
@@ -106,6 +111,30 @@ class SqlUserRepo(_Repo):
         async with self.uow.session() as s:
             rows = await s.scalars(
                 select(t.User).where(t.User.tenant_id == self.tenant_id).order_by(t.User.created_at)
+            )
+            return [d.User.model_validate(r) for r in rows]
+
+    async def search(self, query: str, limit: int) -> list[d.User]:
+        like = f"%{_escape_like(query.strip().lower())}%"
+        async with self.uow.session() as s:
+            rows = await s.scalars(
+                select(t.User)
+                .where(
+                    t.User.tenant_id == self.tenant_id,
+                    func.lower(t.User.email).like(like, escape="\\")
+                    | func.lower(t.User.name).like(like, escape="\\"),
+                )
+                .order_by(t.User.email)
+                .limit(limit)
+            )
+            return [d.User.model_validate(r) for r in rows]
+
+    async def get_many(self, user_ids: Sequence[str]) -> list[d.User]:
+        if not user_ids:
+            return []
+        async with self.uow.session() as s:
+            rows = await s.scalars(
+                select(t.User).where(t.User.tenant_id == self.tenant_id, t.User.id.in_(list(user_ids)))
             )
             return [d.User.model_validate(r) for r in rows]
 
@@ -751,6 +780,31 @@ class SqlGroupRepo(_Repo):
                 select(t.Group).where(t.Group.tenant_id == self.tenant_id, t.Group.name == name)
             )
             return await self._group(s, row) if row else None
+
+    async def search(self, query: str, limit: int) -> list[d.Group]:
+        like = f"%{_escape_like(query.strip().lower())}%"
+        g = t.Group
+        async with self.uow.session() as s:
+            rows = await s.scalars(
+                select(g)
+                .where(
+                    g.tenant_id == self.tenant_id,
+                    func.lower(g.name).like(like, escape="\\")
+                    | func.lower(g.description).like(like, escape="\\"),
+                )
+                .order_by(g.name)
+                .limit(limit)
+            )
+            return [await self._group(s, row) for row in rows]
+
+    async def get_many(self, group_ids: Sequence[str]) -> list[d.Group]:
+        if not group_ids:
+            return []
+        async with self.uow.session() as s:
+            rows = await s.scalars(
+                select(t.Group).where(t.Group.tenant_id == self.tenant_id, t.Group.id.in_(list(group_ids)))
+            )
+            return [await self._group(s, row) for row in rows]
 
     async def create(self, name: str, description: str, member_ids: Sequence[str]) -> d.Group:
         async with self.uow.session() as s:

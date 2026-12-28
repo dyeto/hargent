@@ -73,6 +73,11 @@ export type AdminAgent = {
 /** Who may use an agent: every user, or only these groups and users (admins use every agent). */
 export type AgentAccess = { everyone: boolean; groups: string[]; users: string[] };
 export type Group = { id: string; name: string; description: string; members: string[] };
+export type Person = { id: string; name: string; email: string };
+/** A group with its members' names and emails. */
+export type GroupDetail = Omit<Group, "members"> & { members: Person[] };
+/** An agent's access with names (as `GET /agents/{name}/access` returns it). */
+export type NamedAccess = { everyone: boolean; groups: { id: string; name: string }[]; users: Person[] };
 
 export type SubagentSpec = {
   name: string;
@@ -168,6 +173,13 @@ export const admin = {
     (await r<{ agent: AdminAgent }>("PUT", `/api/admin/agents/${enc(name)}/access`, body)).agent,
 
   groups: async () => (await r<{ groups: Group[] }>("GET", "/api/admin/groups")).groups,
+  searchGroups: async (q: string, limit = 20) =>
+    (await r<{ groups: Group[] }>("GET", `/api/admin/groups?q=${enc(q)}&limit=${limit}`)).groups,
+  group: async (id: string) => (await r<{ group: GroupDetail }>("GET", `/api/admin/groups/${enc(id)}`)).group,
+  searchUsers: async (q: string, limit = 20) =>
+    (await r<{ users: AdminUser[] }>("GET", `/api/admin/users?q=${enc(q)}&limit=${limit}`)).users,
+  agentAccess: async (name: string) =>
+    (await r<{ access: NamedAccess }>("GET", `/api/admin/agents/${enc(name)}/access`)).access,
   saveGroup: async (body: Omit<Group, "id">, id?: string) =>
     id
       ? (await r<{ group: Group }>("PUT", `/api/admin/groups/${enc(id)}`, body)).group

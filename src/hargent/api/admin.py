@@ -155,6 +155,11 @@ async def delete_agent(name: str, request: Request, _: Admin) -> Response:
     return Response(status_code=204)
 
 
+@router.get("/agents/{name}/access")
+async def get_agent_access(name: str, request: Request, _: Admin) -> dict[str, Any]:
+    return {"access": await admin(request).get_agent_access(name)}
+
+
 @router.put("/agents/{name}/access")
 async def set_agent_access(name: str, body: AgentAccessInput, request: Request, _: Admin) -> dict[str, Any]:
     return {"agent": await admin(request).set_agent_access(name, body)}
@@ -164,8 +169,16 @@ async def set_agent_access(name: str, body: AgentAccessInput, request: Request, 
 
 
 @router.get("/groups")
-async def list_groups(request: Request, _: Admin) -> dict[str, Any]:
-    return {"groups": await admin(request).list_groups()}
+async def list_groups(
+    request: Request, _: Admin, q: str | None = None, limit: int = Query(default=20, ge=1, le=200)
+) -> dict[str, Any]:
+    """Every group, or with `q` those whose name or description contains it (at most `limit`)."""
+    return {"groups": await admin(request).list_groups(q, limit)}
+
+
+@router.get("/groups/{group_id}")
+async def get_group(group_id: str, request: Request, _: Admin) -> dict[str, Any]:
+    return {"group": await admin(request).get_group(group_id)}
 
 
 @router.post("/groups", status_code=201)
@@ -201,8 +214,11 @@ async def usage(
 
 
 @router.get("/users")
-async def list_users(request: Request, _: Admin) -> dict[str, Any]:
-    return {"users": await admin(request).list_users()}
+async def list_users(
+    request: Request, _: Admin, q: str | None = None, limit: int = Query(default=20, ge=1, le=200)
+) -> dict[str, Any]:
+    """Every user, or with `q` those whose email or name contains it (at most `limit`)."""
+    return {"users": await admin(request).list_users(q, limit)}
 
 
 @router.post("/users", status_code=201)

@@ -1,34 +1,55 @@
-import { useEffect, useState } from "react";
-import { admin, type AdminAgent, type AdminUser, type AgentAccess as Access, type Group } from "./api";
+import { useCallback, useEffect, useState } from "react";
+import { admin, type AdminAgent, type NamedAccess } from "./api";
+import { type Choice, personChoice, SearchPicker, searchGroups, searchUsers } from "./Pickers";
 import { ErrorText, message, primary, Section } from "./ui";
+
+type Draft = { everyone: boolean; groups: Choice[]; users: Choice[] };
+
+const toDraft = (a: NamedAccess): Draft => ({
+  everyone: a.everyone,
+  groups: a.groups.map((g) => ({ id: g.id, label: g.name })),
+  users: a.users.map(personChoice),
+});
+const key = (d: Draft) => JSON.stringify([d.everyone, d.groups.map((g) => g.id), d.users.map((u) => u.id)]);
 
 /** Who may use an agent: every user, or only chosen groups and users. Saved on its own (no new version). */
 export function AgentAccess({ agent, onSaved }: { agent: AdminAgent; onSaved: (a: AdminAgent) => void }) {
-  const [access, setAccess] = useState<Access>(agent.access);
-  const [groups, setGroups] = useState<Group[]>([]);
-  const [users, setUsers] = useState<AdminUser[]>([]);
+  const [stored, setStored] = useState<Draft | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
 
+  const load = useCallback(
+    () =>
+      admin.agentAccess(agent.name).then(
+        (a) => {
+          setStored(toDraft(a));
+          setDraft(toDraft(a));
+        },
+        (e) => setError(message(e)),
+      ),
+    [agent.name],
+  );
   useEffect(() => {
-    admin.groups().then(setGroups, () => {});
-    admin.users().then((all) => setUsers(all.filter((u) => !u.admin)), () => {});
-  }, []);
-  useEffect(() => setAccess(agent.access), [agent]);
+    void load();
+  }, [load]);
 
-  const changed = JSON.stringify(access) !== JSON.stringify(agent.access);
-  const toggle = (key: "groups" | "users", id: string) => {
+  if (!draft || !stored) return <ErrorText error={error} />;
+  const change = (patch: Partial<Draft>) => {
     setSaved(false);
-    const list = access[key];
-    setAccess({ ...access, [key]: list.includes(id) ? list.filter((x) => x !== id) : [...list, id] });
+    setDraft({ ...draft, ...patch });
   };
+  const changed = key(draft) !== key(stored);
   const save = async () => {
     setBusy(true);
     setError(null);
     try {
-      const body = access.everyone ? { everyone: true, groups: [], users: [] } : access;
+      const body = draft.everyone
+        ? { everyone: true, groups: [], users: [] }
+        : { everyone: false, groups: draft.groups.map((g) => g.id), users: draft.users.map((u) => u.id) };
       onSaved(await admin.setAgentAccess(agent.name, body));
+      await load();
       setSaved(true);
     } catch (e) {
       setError(message(e));
@@ -41,29 +62,31 @@ export function AgentAccess({ agent, onSaved }: { agent: AdminAgent; onSaved: (a
     <Section title="Access">
       <div className="space-y-1.5 text-sm" role="radiogroup" aria-label="Who can use this agent">
         <label className="flex items-center gap-2">
-          <input type="radio" checked={access.everyone} onChange={() => (setSaved(false), setAccess({ ...access, everyone: true }))} />
+          <input type="radio" checked={draft.everyone} onChange={() => change({ everyone: true })} />
           Everyone
         </label>
         <label className="flex items-center gap-2">
-          <input type="radio" checked={!access.everyone} onChange={() => (setSaved(false), setAccess({ ...access, everyone: false }))} />
+          <input type="radio" checked={!draft.everyone} onChange={() => change({ everyone: false })} />
           Only chosen groups and users
         </label>
       </div>
-      {!access.everyone && (
+      {!draft.everyone && (
         <div className="grid gap-4 sm:grid-cols-2">
-          <Choices
-            title="Groups"
-            empty="No groups yet: create them in Groups."
-            items={groups.map((g) => ({ id: g.id, label: g.name, detail: `${g.members.length} member${g.members.length === 1 ? "" : "s"}` }))}
-            chosen={access.groups}
-            onToggle={(id) => toggle("groups", id)}
+          <SearchPicker
+            label="Groups"
+            placeholder="Add a group"
+            chosen={draft.groups}
+            search={searchGroups}
+            onAdd={(g) => change({ groups: [...draft.groups, g] })}
+            onRemove={(id) => change({ groups: draft.groups.filter((g) => g.id !== id) })}
           />
-          <Choices
-            title="Users"
-            empty="No users other than admins."
-            items={users.map((u) => ({ id: u.id, label: u.name || u.email, detail: u.email }))}
-            chosen={access.users}
-            onToggle={(id) => toggle("users", id)}
+          <SearchPicker
+            label="Users"
+            placeholder="Add a user"
+            chosen={draft.users}
+            search={searchUsers}
+            onAdd={(u) => change({ users: [...draft.users, u] })}
+            onRemove={(id) => change({ users: draft.users.filter((u) => u.id !== id) })}
           />
         </div>
       )}
@@ -76,32 +99,5 @@ export function AgentAccess({ agent, onSaved }: { agent: AdminAgent; onSaved: (a
         {saved && !changed && <span className="text-sm text-emerald-700">Saved.</span>}
       </div>
     </Section>
-  );
-}
-
-function Choices(props: {
-  title: string;
-  empty: string;
-  items: { id: string; label: string; detail: string }[];
-  chosen: string[];
-  onToggle: (id: string) => void;
-}) {
-  return (
-    <fieldset>
-      <legend className="mb-1 text-xs font-medium text-zinc-600">{props.title}</legend>
-      {props.items.length === 0 ? (
-        <p className="text-xs text-zinc-500">{props.empty}</p>
-      ) : (
-        <div className="max-h-48 space-y-1 overflow-y-auto rounded-lg border border-zinc-200 p-2">
-          {props.items.map((item) => (
-            <label key={item.id} className="flex items-center gap-2 text-sm">
-              <input type="checkbox" checked={props.chosen.includes(item.id)} onChange={() => props.onToggle(item.id)} />
-              <span className="truncate">{item.label}</span>
-              <span className="truncate text-xs text-zinc-400">{item.detail}</span>
-            </label>
-          ))}
-        </div>
-      )}
-    </fieldset>
   );
 }

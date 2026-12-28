@@ -192,6 +192,24 @@ class Hargent:
         connections.identity.wanted = lambda: any(
             srv.auth_type == "obo" for srv in mcp_provider.servers.values()
         )
+
+        async def obo_tools(user_id: str) -> None:
+            """A user's tokens were kept: OBO servers whose tools were unknown list them with them, and
+            agents are rebuilt with those tools."""
+            unknown = [
+                srv
+                for srv in mcp_provider.servers.values()
+                if srv.auth_type == "obo" and not mcp_provider.catalog.has(srv)
+            ]
+            for srv in unknown:
+                try:
+                    await mcp_provider.catalog.tools(srv)
+                except Exception:  # listed again when an agent is built
+                    log.warning("Cannot list the tools of MCP server %s", srv.name, exc_info=True)
+            if unknown:
+                registry.invalidate()
+
+        connections.identity.on_kept = obo_tools
         admin = AdminService(
             repos,
             box,

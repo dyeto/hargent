@@ -35,6 +35,9 @@ async def test_obo_server_runs_as_the_signed_in_user(make_app):
             login=[LocalLogin(), OidcLogin(issuer, "hargent", "secret")],
         )
         async with running(h) as (api, _):
+            # Before any SSO sign-in the server's tools are unknown: the agent is built without them.
+            _, events = await ask(api, WHOAMI)
+            assert "Unknown tool" in answer_of(events)
             async with httpx.AsyncClient(base_url=issuer) as idp:
                 grace, _ = await sign_in(str(api.client.base_url), idp, "grace@example.com")
                 lin, _ = await sign_in(str(api.client.base_url), idp, "lin@example.com")

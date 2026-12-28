@@ -11,7 +11,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from typing import Any
 
@@ -33,6 +33,8 @@ class IdentityTokens:
         self.methods = methods
         # Whether tokens are kept at sign-in: set by the app (true while an MCP server uses `obo`).
         self.wanted: Callable[[], bool] = lambda: False
+        # Called after a sign-in kept tokens (the app lists the tools of servers that had none yet).
+        self.on_kept: Callable[[str], Awaitable[None]] | None = None
         self._exchanged: dict[tuple[str, str, str], tuple[str, float]] = {}  # → (token, expires at)
         self._locks: dict[str, asyncio.Lock] = {}
 
@@ -41,6 +43,8 @@ class IdentityTokens:
         if not self.wanted() or not tokens.get("access_token"):
             return
         await self._save(user_id, method, tokens, tokens.get("refresh_token"))
+        if self.on_kept is not None:
+            await self.on_kept(user_id)
 
     async def users(self) -> list[str]:
         return await self.repos.identity_tokens.users()

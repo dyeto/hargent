@@ -77,7 +77,8 @@ class AuthService:
                 )
             elif not identity.email_verified:
                 raise Forbidden(
-                    "An account with this email already exists. Ask an admin to give you access.",
+                    "An account with this email already exists. Verify your email with your identity "
+                    "provider first, or sign in with your password.",
                     code="account_exists",
                 )
             await self.repos.users.add_identity(user.id, identity.method, identity.subject)

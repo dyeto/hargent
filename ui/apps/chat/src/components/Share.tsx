@@ -99,19 +99,22 @@ export function ShareDialog({ threadId, title, onClose }: { threadId: string; ti
               <input className="min-w-0 flex-1 rounded-lg border border-zinc-300 bg-zinc-50 px-3 py-1.5 text-sm" readOnly value={shareUrl(share.token)} aria-label="Link" onFocus={(e) => e.target.select()} />
               <CopyLink token={share.token} />
             </div>
-            <div className="flex justify-between">
-              <button className={`${button} border border-zinc-300 hover:bg-zinc-50`} disabled={busy} onClick={() => act(() => client.share(threadId))}>
-                Update link
-              </button>
+            {(share.newer ?? 0) > 0 && (
               <button
-                className={`${button} text-red-700 hover:bg-red-50`}
+                className={`${button} mb-3 w-full border border-zinc-300 hover:bg-zinc-50`}
                 disabled={busy}
-                onClick={() => act(async () => (await client.unshare(threadId), null))}
+                onClick={() => act(() => client.share(threadId))}
               >
-                Delete link
+                Update link: adds the {share.newer} newer message{share.newer === 1 ? "" : "s"}
               </button>
-            </div>
-            <p className="mt-3 text-xs text-zinc-500">Update includes the newer messages. Delete stops access.</p>
+            )}
+            <button
+              className="text-xs text-zinc-500 underline hover:text-red-700 disabled:opacity-40"
+              disabled={busy}
+              onClick={() => act(async () => (await client.unshare(threadId), null))}
+            >
+              Delete link (stops access)
+            </button>
           </>
         )}
         {error && <p className="mt-3 text-sm text-red-700">{error}</p>}

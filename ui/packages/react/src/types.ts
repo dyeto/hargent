@@ -117,7 +117,15 @@ export type ToolInfo = { name: string; title: string; source: "mcp" | "code" | "
 export type Rating = "up" | "down";
 
 /** A chat shared by link: a read-only copy made when it was shared or last updated. */
-export type ShareLink = { token: string; thread_id: string; title: string; created_at: string; updated_at: string };
+export type ShareLink = {
+  token: string;
+  thread_id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+  /** Messages of the chat newer than the copy (from the chat's share link only). */
+  newer?: number;
+};
 export type SharedChat = Omit<ShareLink, "thread_id"> & {
   agent: { name: string; title: string };
   messages: ApiMessage[];

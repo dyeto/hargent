@@ -41,7 +41,9 @@ async def test_share_links(make_app):
         assert shared["thread_id"] == thread
 
         # Anyone signed in opens the copy; it does not follow the chat until it is updated.
+        assert (await bob.get(f"/api/v1/threads/{thread}/share")).json()["share"]["newer"] == 0
         await ask(bob, "second question", thread)
+        assert (await bob.get(f"/api/v1/threads/{thread}/share")).json()["share"]["newer"] == 2
         seen = (await api.get(f"/api/v1/shares/{token}")).json()["share"]
         assert texts(seen) == ["first question"]
         assert seen["agent"] == {"name": "a", "title": "Desk"} and "thread_id" not in seen

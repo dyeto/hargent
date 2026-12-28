@@ -268,7 +268,17 @@ async def get_share(thread_id: str, request: Request, p: CurrentPrincipal) -> di
     svc = services(request)
     thread = await svc.runs.thread_for(p, thread_id)
     link = await svc.repos.shares.get_by_thread(thread.id)
-    return {"share": _share(link) if link else None, "public": svc.settings.public_share}
+    if link is None:
+        return {"share": None, "public": svc.settings.public_share}
+    items, _ = await _history(svc, thread)
+    shared = {m["id"] for m in link.snapshot.get("messages", [])}
+    newer = sum(1 for m in items if m["id"] not in shared and _visible(m))
+    return {"share": {**_share(link), "newer": newer}, "public": svc.settings.public_share}
+
+
+def _visible(message: dict[str, Any]) -> bool:
+    """A message the chat shows as one: the user's, or an answer with text."""
+    return message["role"] == "user" or (message["role"] == "assistant" and bool(message.get("content")))
 
 
 @router.put("/threads/{thread_id}/share")
@@ -293,7 +303,8 @@ async def put_share(thread_id: str, request: Request, p: CurrentPrincipal) -> di
         "todos": values.get("todos", []),
         "tools": tools,
     }
-    return {"share": _share(await svc.repos.shares.put(thread.id, thread.owner_id, snapshot))}
+    link = await svc.repos.shares.put(thread.id, thread.owner_id, snapshot)
+    return {"share": {**_share(link), "newer": 0}}
 
 
 @router.delete("/threads/{thread_id}/share", status_code=204)

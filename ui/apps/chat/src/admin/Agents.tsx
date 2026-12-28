@@ -28,6 +28,7 @@ import {
   Section,
   SourceBadge,
   StringList,
+  Tabs,
   Toggle,
   ToolTags,
 } from "./ui";
@@ -112,7 +113,17 @@ function toInput(a: AdminAgent): AgentInput {
   };
 }
 
+const TABS = [
+  { id: "agent", label: "Agent" },
+  { id: "models", label: "Models" },
+  { id: "tools", label: "Tools" },
+  { id: "subagents", label: "Subagents" },
+  { id: "access", label: "Access" },
+] as const;
+type Tab = (typeof TABS)[number]["id"];
+
 export function AgentForm({ name }: { name?: string }) {
+  const [tab, setTab] = useState<Tab>("agent");
   const [current, setCurrent] = useState<AdminAgent | null>(null);
   const [form, setForm] = useState<AgentInput>(EMPTY);
   const [servers, setServers] = useState<McpServer[]>([]);
@@ -194,7 +205,9 @@ export function AgentForm({ name }: { name?: string }) {
         ))}
       </datalist>
       <div className="space-y-4">
-        {current && <AgentAccess agent={current} onSaved={setCurrent} />}
+        <Tabs tabs={current ? TABS : TABS.filter((t) => t.id !== "access")} value={tab} onChange={setTab} />
+        {tab === "access" && current && <AgentAccess agent={current} onSaved={setCurrent} />}
+        {tab === "agent" && (
         <Section title="Agent">
           <Field label="Name" hint="Lowercase letters, digits, - and _; cannot change later">
             <input className={input} value={form.name} disabled={!!name} onChange={(e) => update({ name: e.target.value })} placeholder="support" />
@@ -213,7 +226,9 @@ export function AgentForm({ name }: { name?: string }) {
           </Field>
           <Toggle label="Enabled" hint="Disabled agents are hidden from new conversations; existing ones keep working." checked={form.enabled} disabled={readOnly} onChange={(enabled) => update({ enabled })} />
         </Section>
+        )}
 
+        {tab === "models" && (
         <Section title="Models">
           <Field label="Default model" hint="Empty: the server's default model (HARGENT_DEFAULT_MODEL)">
             <input className={input} list="model-choices" value={form.model ?? ""} disabled={readOnly} onChange={(e) => update({ model: e.target.value || null })} placeholder="provider:model" />
@@ -222,7 +237,9 @@ export function AgentForm({ name }: { name?: string }) {
             <StringList values={form.allowed_models} onChange={(allowed_models) => update({ allowed_models })} disabled={readOnly} listId="model-choices" placeholder="provider:model" />
           </Field>
         </Section>
+        )}
 
+        {tab === "tools" && (
         <Section title="Tools">
           {servers.length === 0 && <p className="text-xs text-zinc-500">No MCP servers yet.</p>}
           {servers.map((s) => (
@@ -261,7 +278,9 @@ export function AgentForm({ name }: { name?: string }) {
             />
           </Field>
         </Section>
+        )}
 
+        {tab === "subagents" && (
         <Section title="Subagents">
           <p className="text-xs text-zinc-500">
             Helpers the agent hands tasks to: each works in its own context, with its own tools, and returns one answer.
@@ -282,7 +301,9 @@ export function AgentForm({ name }: { name?: string }) {
             </button>
           )}
         </Section>
+        )}
 
+        {tab === "agent" && (
         <Section title="Limits">
           <p className="text-xs text-zinc-500">A run that reaches a limit stops with a message in the chat. Empty: the server default.</p>
           <div className="flex gap-3">
@@ -310,10 +331,11 @@ export function AgentForm({ name }: { name?: string }) {
             </Field>
           </div>
         </Section>
+        )}
 
         <ErrorText error={error} />
         {saved && <p className="text-sm text-emerald-700">{saved}</p>}
-        {!readOnly && (
+        {!readOnly && tab !== "access" && (
           <div className="flex justify-between">
             <button className={primary} disabled={busy || !form.name} onClick={save}>
               {name ? "Save" : "Create agent"}

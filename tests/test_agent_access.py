@@ -34,6 +34,19 @@ async def test_agent_access(make_app):
         assert users["ann@example.com"]["groups"] == [{"id": finance["id"], "name": "Finance"}]
         assert users["bob@example.com"]["groups"] == []
 
+        # Search, for the pickers: by email or name, and by group name or description, case ignored.
+        found = (await api.get("/api/admin/users", params={"q": "ANN", "limit": 5})).json()["users"]
+        assert [u["email"] for u in found] == ["ann@example.com"]
+        assert (
+            len((await api.get("/api/admin/users", params={"q": "example", "limit": 2})).json()["users"]) == 2
+        )
+        assert (await api.get("/api/admin/users", params={"q": "%"})).json()["users"] == []
+        assert [
+            g["name"] for g in (await api.get("/api/admin/groups", params={"q": "mon"})).json()["groups"]
+        ] == ["Finance"]
+        detail = (await api.get(f"/api/admin/groups/{finance['id']}")).json()["group"]
+        assert detail["members"] == [{"id": ann_id, "name": "ann", "email": "ann@example.com"}]
+
         # Everyone by default.
         assert await agent_names(bob) == ["general", "finance", "hr"]
 
@@ -41,6 +54,11 @@ async def test_agent_access(make_app):
         r = await api.put("/api/admin/agents/finance/access", {"everyone": False, "groups": [finance["id"]]})
         assert r.json()["agent"]["access"] == {"everyone": False, "groups": [finance["id"]], "users": []}
         await api.put("/api/admin/agents/hr/access", {"everyone": False, "users": [bob_id]})
+        assert (await api.get("/api/admin/agents/hr/access")).json()["access"] == {
+            "everyone": False,
+            "groups": [],
+            "users": [{"id": bob_id, "name": "bob", "email": "bob@example.com"}],
+        }
         assert await agent_names(ann) == ["general", "finance"]
         assert await agent_names(bob) == ["general", "hr"]
         assert await agent_names(api) == ["general", "finance", "hr"]  # admins use every agent
