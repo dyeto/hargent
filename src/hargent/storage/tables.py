@@ -43,6 +43,46 @@ class UserIdentity(Record, Base):
     subject: Mapped[str] = mapped_column(String(255))
 
 
+class Group(Record, Base):
+    """Users grouped by hand by an admin, to give access to agents."""
+
+    __tablename__ = "groups"
+    __table_args__ = (Index("uq_groups_name", "tenant_id", "name", unique=True),)
+    name: Mapped[str] = mapped_column(String(100))
+    description: Mapped[str] = mapped_column(Text, default="")
+
+
+class GroupMember(Record, Base):
+    __tablename__ = "group_members"
+    __table_args__ = (Index("uq_group_members", "group_id", "user_id", unique=True),)
+    group_id: Mapped[str] = mapped_column(ForeignKey("groups.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+
+
+class AclEntry(Record, Base):
+    """A user or group allowed to do something with a resource (`use` an agent). A resource with no
+    entry for a permission is open to every user."""
+
+    __tablename__ = "acl_entries"
+    __table_args__ = (
+        Index(
+            "uq_acl_entries",
+            "tenant_id",
+            "resource_type",
+            "resource_id",
+            "permission",
+            "principal_type",
+            "principal_id",
+            unique=True,
+        ),
+    )
+    resource_type: Mapped[str] = mapped_column(String(32))
+    resource_id: Mapped[str] = mapped_column(String(255))
+    permission: Mapped[str] = mapped_column(String(32))
+    principal_type: Mapped[str] = mapped_column(String(16))  # user | group
+    principal_id: Mapped[str] = mapped_column(String(36), index=True)
+
+
 class AuthSession(Record, Base):
     __tablename__ = "auth_sessions"
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)

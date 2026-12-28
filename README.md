@@ -318,10 +318,12 @@ accounts on per-user MCP servers). Admins also manage, without restart:
 - **MCP servers**: URL, headers or per-user sign-in (OAuth or each user's API key), *Test & discover* to
   list the tools, and which tools ask for approval;
 - **Models**: providers (OpenAI-compatible, Anthropic, Google), API key, *Test*, and the models agents can use;
-- **Agents**: instructions, default and other models, MCP servers (all or chosen tools), built-in tools,
+- **Agents**: who can use it (everyone, or only chosen groups and users; admins use every agent),
+  instructions, default and other models, MCP servers (all or chosen tools), built-in tools,
   questions to the user, subagents, limits, suggested prompts, enabled. Saving a changed configuration
   publishes a new version: conversations keep their version and move with *Use latest version*;
-- **Users**: add (with a generated password to send), admin role, disable;
+- **Users**: add (with a generated password to send), admin role, disable, and each user's groups;
+- **Groups**: groups of users, made by hand, to choose who can use an agent;
 - **Sign-in**: the enabled login methods, read-only;
 - **Usage**: runs, tokens and cost per user, agent or model.
 

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { go } from "../lib/router";
+import { AgentAccess } from "./Access";
 import {
   admin,
   type AdminAgent,
@@ -79,6 +80,7 @@ export function AgentList() {
                   <SourceBadge source={a.source} />
                   {a.kind === "langgraph" && <Badge>LangGraph</Badge>}
                   {!a.enabled && <Badge tone="red">Disabled</Badge>}
+                  {!a.access.everyone && <Badge tone="amber">Restricted</Badge>}
                 </>
               }
               meta={`${a.name} · version ${a.version}${a.spec?.model ? ` · ${a.spec.model}` : ""}`}
@@ -173,7 +175,8 @@ export function AgentForm({ name }: { name?: string }) {
       <>
         <PageHeader title={current.title || current.name} back="/settings/agents" />
         <ReadOnlyNotice source={current.source} />
-        <p className="text-sm text-zinc-600">A LangGraph graph written in code. Its tools and models are set in code.</p>
+        <p className="mb-4 text-sm text-zinc-600">A LangGraph graph written in code. Its tools and models are set in code.</p>
+        <AgentAccess agent={current} onSaved={setCurrent} />
       </>
     );
 
@@ -191,6 +194,7 @@ export function AgentForm({ name }: { name?: string }) {
         ))}
       </datalist>
       <div className="space-y-4">
+        {current && <AgentAccess agent={current} onSaved={setCurrent} />}
         <Section title="Agent">
           <Field label="Name" hint="Lowercase letters, digits, - and _; cannot change later">
             <input className={input} value={form.name} disabled={!!name} onChange={(e) => update({ name: e.target.value })} placeholder="support" />

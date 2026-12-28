@@ -6,7 +6,15 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 
-from hargent.admin.schemas import AgentInput, McpServerInput, ModelProviderInput, UserCreate, UserUpdate
+from hargent.admin.schemas import (
+    AgentAccessInput,
+    AgentInput,
+    GroupInput,
+    McpServerInput,
+    ModelProviderInput,
+    UserCreate,
+    UserUpdate,
+)
 from hargent.admin.service import AdminService
 from hargent.api.deps import principal, services
 from hargent.domain.errors import Forbidden
@@ -144,6 +152,35 @@ async def update_agent(name: str, body: AgentInput, request: Request, p: Admin) 
 @router.delete("/agents/{name}", status_code=204)
 async def delete_agent(name: str, request: Request, _: Admin) -> Response:
     await admin(request).delete_agent(name)
+    return Response(status_code=204)
+
+
+@router.put("/agents/{name}/access")
+async def set_agent_access(name: str, body: AgentAccessInput, request: Request, _: Admin) -> dict[str, Any]:
+    return {"agent": await admin(request).set_agent_access(name, body)}
+
+
+# --- groups ------------------------------------------------------------------------------------
+
+
+@router.get("/groups")
+async def list_groups(request: Request, _: Admin) -> dict[str, Any]:
+    return {"groups": await admin(request).list_groups()}
+
+
+@router.post("/groups", status_code=201)
+async def create_group(body: GroupInput, request: Request, _: Admin) -> dict[str, Any]:
+    return {"group": await admin(request).create_group(body)}
+
+
+@router.put("/groups/{group_id}")
+async def update_group(group_id: str, body: GroupInput, request: Request, _: Admin) -> dict[str, Any]:
+    return {"group": await admin(request).update_group(group_id, body)}
+
+
+@router.delete("/groups/{group_id}", status_code=204)
+async def delete_group(group_id: str, request: Request, _: Admin) -> Response:
+    await admin(request).delete_group(group_id)
     return Response(status_code=204)
 
 

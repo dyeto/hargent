@@ -122,6 +122,7 @@ export function Users() {
                 <th className="px-4 py-2 font-medium">Name</th>
                 <th className="px-4 py-2 font-medium">Email</th>
                 <th className="px-4 py-2 font-medium">Role</th>
+                <th className="px-4 py-2 font-medium">Groups</th>
                 <th className="px-4 py-2 font-medium">Status</th>
                 <th className="px-4 py-2 font-medium">Created</th>
                 <th className="w-12 px-2 py-2">
@@ -138,6 +139,13 @@ export function Users() {
                   </td>
                   <td className="px-4 py-2.5 text-zinc-600">{u.email}</td>
                   <td className="px-4 py-2.5">{u.admin ? "Admin" : "User"}</td>
+                  <td className="px-4 py-2.5">
+                    <span className="flex flex-wrap gap-1">
+                      {u.groups.map((g) => (
+                        <Badge key={g.id}>{g.name}</Badge>
+                      ))}
+                    </span>
+                  </td>
                   <td className="px-4 py-2.5">
                     {u.disabled ? <Badge tone="red">Disabled</Badge> : <Badge tone="green">Active</Badge>}
                   </td>

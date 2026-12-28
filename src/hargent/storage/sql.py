@@ -720,6 +720,149 @@ class SqlOAuthClientRepo(_Repo):
             await s.execute(delete(c).where(c.tenant_id == self.tenant_id, c.server == server))
 
 
+class SqlGroupRepo(_Repo):
+    async def list(self) -> list[d.Group]:
+        async with self.uow.session() as s:
+            rows = await s.scalars(
+                select(t.Group).where(t.Group.tenant_id == self.tenant_id).order_by(t.Group.name)
+            )
+            return [await self._group(s, row) for row in rows]
+
+    async def get(self, group_id: str) -> d.Group | None:
+        async with self.uow.session() as s:
+            row = await s.scalar(
+                select(t.Group).where(t.Group.tenant_id == self.tenant_id, t.Group.id == group_id)
+            )
+            return await self._group(s, row) if row else None
+
+    async def get_by_name(self, name: str) -> d.Group | None:
+        async with self.uow.session() as s:
+            row = await s.scalar(
+                select(t.Group).where(t.Group.tenant_id == self.tenant_id, t.Group.name == name)
+            )
+            return await self._group(s, row) if row else None
+
+    async def create(self, name: str, description: str, member_ids: Sequence[str]) -> d.Group:
+        async with self.uow.session() as s:
+            row = t.Group(tenant_id=self.tenant_id, name=name, description=description)
+            s.add(row)
+            await s.flush()
+            self._add_members(s, row.id, member_ids)
+            await s.flush()
+            return await self._group(s, row)
+
+    async def update(self, group_id: str, name: str, description: str, member_ids: Sequence[str]) -> None:
+        async with self.uow.session() as s:
+            await s.execute(
+                update(t.Group)
+                .where(t.Group.tenant_id == self.tenant_id, t.Group.id == group_id)
+                .values(name=name, description=description, updated_at=utcnow())
+            )
+            await s.execute(delete(t.GroupMember).where(t.GroupMember.group_id == group_id))
+            self._add_members(s, group_id, member_ids)
+            await s.flush()
+
+    async def delete(self, group_id: str) -> None:
+        async with self.uow.session() as s:
+            await s.execute(delete(t.GroupMember).where(t.GroupMember.group_id == group_id))
+            await s.execute(
+                delete(t.Group).where(t.Group.tenant_id == self.tenant_id, t.Group.id == group_id)
+            )
+
+    async def of_user(self, user_id: str) -> list[str]:
+        async with self.uow.session() as s:
+            rows = await s.scalars(
+                select(t.GroupMember.group_id).where(
+                    t.GroupMember.tenant_id == self.tenant_id, t.GroupMember.user_id == user_id
+                )
+            )
+            return list(rows)
+
+    def _add_members(self, s: AsyncSession, group_id: str, member_ids: Sequence[str]) -> None:
+        for user_id in dict.fromkeys(member_ids):
+            s.add(t.GroupMember(tenant_id=self.tenant_id, group_id=group_id, user_id=user_id))
+
+    async def _group(self, s: AsyncSession, row: t.Group) -> d.Group:
+        members = await s.scalars(select(t.GroupMember.user_id).where(t.GroupMember.group_id == row.id))
+        return d.Group(
+            id=row.id,
+            tenant_id=row.tenant_id,
+            name=row.name,
+            description=row.description,
+            member_ids=list(members),
+            created_at=row.created_at,
+        )
+
+
+class SqlAclRepo(_Repo):
+    async def list(self, resource_type: str, permission: str) -> dict[str, list[str]]:
+        e = t.AclEntry
+        async with self.uow.session() as s:
+            rows = await s.execute(
+                select(e.resource_id, e.principal_type, e.principal_id)
+                .where(
+                    e.tenant_id == self.tenant_id,
+                    e.resource_type == resource_type,
+                    e.permission == permission,
+                )
+                .order_by(e.created_at)
+            )
+            out: dict[str, list[str]] = {}
+            for resource_id, kind, principal_id in rows:
+                out.setdefault(resource_id, []).append(f"{kind}:{principal_id}")
+            return out
+
+    async def get(self, resource_type: str, resource_id: str, permission: str) -> list[str]:
+        e = t.AclEntry
+        async with self.uow.session() as s:
+            rows = await s.execute(
+                select(e.principal_type, e.principal_id).where(
+                    e.tenant_id == self.tenant_id,
+                    e.resource_type == resource_type,
+                    e.resource_id == resource_id,
+                    e.permission == permission,
+                )
+            )
+            return [f"{kind}:{principal_id}" for kind, principal_id in rows]
+
+    async def set(
+        self, resource_type: str, resource_id: str, permission: str, principals: Sequence[str]
+    ) -> None:
+        e = t.AclEntry
+        async with self.uow.session() as s:
+            await s.execute(
+                delete(e).where(
+                    e.tenant_id == self.tenant_id,
+                    e.resource_type == resource_type,
+                    e.resource_id == resource_id,
+                    e.permission == permission,
+                )
+            )
+            for principal in dict.fromkeys(principals):
+                kind, _, principal_id = principal.partition(":")
+                s.add(
+                    e(
+                        tenant_id=self.tenant_id,
+                        resource_type=resource_type,
+                        resource_id=resource_id,
+                        permission=permission,
+                        principal_type=kind,
+                        principal_id=principal_id,
+                    )
+                )
+            await s.flush()
+
+    async def remove_principal(self, principal: str) -> None:
+        e = t.AclEntry
+        kind, _, principal_id = principal.partition(":")
+        async with self.uow.session() as s:
+            await s.execute(
+                delete(e).where(
+                    e.tenant_id == self.tenant_id, e.principal_type == kind, e.principal_id == principal_id
+                )
+            )
+
+
 class SqlRepositories:
     """`Repositories` backed by SQLAlchemy async: SQLite (development) or PostgreSQL."""
 
@@ -740,6 +883,8 @@ class SqlRepositories:
         self.credentials = SqlCredentialRepo(self._uow, tenant_id)
         self.oauth_flows = SqlOAuthFlowRepo(self._uow, tenant_id)
         self.oauth_clients = SqlOAuthClientRepo(self._uow, tenant_id)
+        self.groups = SqlGroupRepo(self._uow, tenant_id)
+        self.acl = SqlAclRepo(self._uow, tenant_id)
 
     def transaction(self):  # -> AbstractAsyncContextManager[None]
         return self._uow.transaction()

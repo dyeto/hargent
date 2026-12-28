@@ -65,7 +65,12 @@ export type AdminAgent = {
   editable: boolean;
   code_tools: string[];
   spec: AgentSpec | null;
+  access: AgentAccess;
 };
+
+/** Who may use an agent: every user, or only these groups and users (admins use every agent). */
+export type AgentAccess = { everyone: boolean; groups: string[]; users: string[] };
+export type Group = { id: string; name: string; description: string; members: string[] };
 
 export type SubagentSpec = {
   name: string;
@@ -93,7 +98,15 @@ export type AgentInput = {
   subagents: SubagentSpec[];
 };
 
-export type AdminUser = { id: string; email: string; name: string; admin: boolean; disabled: boolean; created_at: string };
+export type AdminUser = {
+  id: string;
+  email: string;
+  name: string;
+  admin: boolean;
+  disabled: boolean;
+  created_at: string;
+  groups: { id: string; name: string }[];
+};
 export type UsageRow = {
   key: string;
   label: string;
@@ -149,6 +162,15 @@ export const admin = {
       ? (await r<{ agent: AdminAgent }>("PUT", `/api/admin/agents/${enc(name)}`, body)).agent
       : (await r<{ agent: AdminAgent }>("POST", "/api/admin/agents", body)).agent,
   deleteAgent: (name: string) => r("DELETE", `/api/admin/agents/${enc(name)}`),
+  setAgentAccess: async (name: string, body: AgentAccess) =>
+    (await r<{ agent: AdminAgent }>("PUT", `/api/admin/agents/${enc(name)}/access`, body)).agent,
+
+  groups: async () => (await r<{ groups: Group[] }>("GET", "/api/admin/groups")).groups,
+  saveGroup: async (body: Omit<Group, "id">, id?: string) =>
+    id
+      ? (await r<{ group: Group }>("PUT", `/api/admin/groups/${enc(id)}`, body)).group
+      : (await r<{ group: Group }>("POST", "/api/admin/groups", body)).group,
+  deleteGroup: (id: string) => r("DELETE", `/api/admin/groups/${enc(id)}`),
 
   usage: async (groupBy: string, days: number) =>
     (await r<{ rows: UsageRow[] }>("GET", `/api/admin/usage?group_by=${groupBy}&days=${days}`)).rows,

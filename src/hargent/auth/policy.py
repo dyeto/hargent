@@ -19,7 +19,7 @@ DECISIONS = ["approve", "edit", "reject", "respond"]
 class DefaultPolicy:
     """Owners have full rights on their resources; admins on everything; default deny.
 
-    Agents declared in code are usable by every signed-in user.
+    An agent is used by every user, or only by the users and groups in its access list (`attrs["access"]`).
     """
 
     def __init__(self, default_ask: list[str] | None = None) -> None:
@@ -32,12 +32,20 @@ class DefaultPolicy:
         if resource.owner_id is not None and resource.owner_id == p.id:
             return Decision(allowed=True, reason="owner")
         if resource.type == "agent" and action == "use":
-            return Decision(allowed=True, reason="code agent")
+            if self._principals(p).allows(resource.attrs.get("access") or []):
+                return Decision(allowed=True, reason="agent access")
+            return Decision(allowed=False, reason="not in the agent's access list")
         return Decision(allowed=False, reason="default deny")
 
     async def filter(self, p: Principal, resource_type: str, action: str) -> QueryFilter:
+        if resource_type == "agent":
+            return QueryFilter() if p.is_admin else self._principals(p)
         # Chat lists show the user's own resources, admins included.
         return QueryFilter(owner_id=p.id)
+
+    @staticmethod
+    def _principals(p: Principal) -> QueryFilter:
+        return QueryFilter(principals=[f"user:{p.id}", *(f"group:{g}" for g in p.groups)])
 
     async def tool_decision(self, p: Principal, tool: ToolRef, args: dict[str, Any]) -> ToolDecision:
         if any(tag in tool.tags for tag in self.default_ask if tag.startswith("@")):

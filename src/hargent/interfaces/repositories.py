@@ -14,6 +14,7 @@ from typing import Any, Protocol
 from hargent.domain.models import (
     AuthSession,
     Event,
+    Group,
     InboxItem,
     Run,
     StoredAgent,
@@ -222,6 +223,32 @@ class OAuthClientRepo(Protocol):
     async def delete(self, server: str) -> None: ...
 
 
+class GroupRepo(Protocol):
+    async def list(self) -> list[Group]: ...
+    async def get(self, group_id: str) -> Group | None: ...
+    async def get_by_name(self, name: str) -> Group | None: ...
+    async def create(self, name: str, description: str, member_ids: Sequence[str]) -> Group: ...
+    async def update(self, group_id: str, name: str, description: str, member_ids: Sequence[str]) -> None: ...
+    async def delete(self, group_id: str) -> None: ...
+    async def of_user(self, user_id: str) -> list[str]:
+        """Ids of the groups a user is a member of."""
+        ...
+
+
+class AclRepo(Protocol):
+    """Who may do what with a resource: principals are `user:<id>` or `group:<id>`."""
+
+    async def list(self, resource_type: str, permission: str) -> dict[str, list[str]]:
+        """resource id → principals, for resources with at least one entry."""
+        ...
+
+    async def get(self, resource_type: str, resource_id: str, permission: str) -> list[str]: ...
+    async def set(
+        self, resource_type: str, resource_id: str, permission: str, principals: Sequence[str]
+    ) -> None: ...
+    async def remove_principal(self, principal: str) -> None: ...
+
+
 class Repositories(Protocol):
     users: UserRepo
     sessions: SessionRepo
@@ -237,6 +264,8 @@ class Repositories(Protocol):
     credentials: CredentialRepo
     oauth_flows: OAuthFlowRepo
     oauth_clients: OAuthClientRepo
+    groups: GroupRepo
+    acl: AclRepo
 
     def transaction(self) -> AbstractAsyncContextManager[None]: ...
     async def migrate(self) -> None: ...

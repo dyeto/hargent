@@ -77,7 +77,7 @@ class SessionManager:
             raise Unauthenticated("Session expired")
         if request.method not in SAFE_METHODS:
             self._check_csrf(request)
-        return user.to_principal()
+        return user.to_principal(await self.repos.groups.of_user(user.id))
 
     @staticmethod
     def _check_csrf(request: Request) -> None:

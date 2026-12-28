@@ -30,6 +30,15 @@ class Principal(DomainModel):
         return "admin" in self.roles
 
 
+class Group(DomainModel):
+    id: str
+    tenant_id: str
+    name: str
+    description: str = ""
+    member_ids: list[str] = Field(default_factory=list)
+    created_at: datetime
+
+
 class User(DomainModel):
     id: str
     tenant_id: str
@@ -40,11 +49,12 @@ class User(DomainModel):
     disabled: bool = False
     created_at: datetime | None = None
 
-    def to_principal(self) -> Principal:
+    def to_principal(self, groups: list[str] | None = None) -> Principal:
         return Principal(
             id=self.id,
             tenant_id=self.tenant_id,
             roles=self.roles,
+            groups=groups or [],
             claims={"email": self.email, "name": self.name},
         )
 

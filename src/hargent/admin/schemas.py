@@ -83,6 +83,20 @@ class AgentInput(_Input):
         return value
 
 
+class AgentAccessInput(_Input):
+    """Who may use an agent: every user, or only the chosen groups and users (admins use every agent)."""
+
+    everyone: bool = True
+    groups: list[str] = Field(default_factory=list)
+    users: list[str] = Field(default_factory=list)
+
+
+class GroupInput(_Input):
+    name: str = Field(min_length=1, max_length=100)
+    description: str = ""
+    members: list[str] = Field(default_factory=list)  # user ids
+
+
 class UserCreate(_Input):
     email: str = Field(min_length=3, max_length=320)
     name: str = ""

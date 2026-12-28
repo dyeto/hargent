@@ -1,9 +1,10 @@
-import { ArrowLeft, Bot, Cpu, Gauge, KeyRound, Link2, Plug, Users as UsersIcon } from "lucide-react";
+import { ArrowLeft, Bot, Cpu, Gauge, KeyRound, Link2, Plug, UsersRound, Users as UsersIcon } from "lucide-react";
 import { useEffect } from "react";
 import { go } from "../lib/router";
 import { AgentForm, AgentList } from "./Agents";
 import { Connections } from "./Connections";
 import { McpServerForm, McpServerList } from "./McpServers";
+import { Groups } from "./Groups";
 import { ProviderForm, ProviderList } from "./Models";
 import { SignIn } from "./SignIn";
 import { Usage } from "./Usage";
@@ -15,6 +16,7 @@ const SECTIONS = [
   { path: "/settings/mcp-servers", label: "MCP servers", icon: Plug },
   { path: "/settings/models", label: "Models", icon: Cpu },
   { path: "/settings/users", label: "Users", icon: UsersIcon },
+  { path: "/settings/groups", label: "Groups", icon: UsersRound },
   { path: "/settings/sign-in", label: "Sign-in", icon: KeyRound },
   { path: "/settings/usage", label: "Usage", icon: Gauge },
 ];
@@ -42,6 +44,8 @@ export function Settings({ path, isAdmin }: { path: string; isAdmin: boolean }) 
         return item ? <ProviderForm key={item} name={name} /> : <ProviderList />;
       case "users":
         return <Users />;
+      case "groups":
+        return <Groups />;
       case "sign-in":
         return <SignIn />;
       case "usage":

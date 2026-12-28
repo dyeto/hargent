@@ -23,6 +23,12 @@ class QueryFilter(BaseModel):
     """Restriction applied by repositories to list queries; `None` fields mean unrestricted."""
 
     owner_id: str | None = None
+    # Resources open to every user or to one of these principals (`user:<id>`, `group:<id>`).
+    principals: list[str] | None = None
+
+    def allows(self, access: list[str]) -> bool:
+        """Whether a resource with this access list (empty: open to every user) passes the filter."""
+        return self.principals is None or not access or any(p in access for p in self.principals)
 
 
 class ToolRef(BaseModel):
