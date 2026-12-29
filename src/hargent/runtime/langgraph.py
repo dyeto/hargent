@@ -35,8 +35,9 @@ class LangGraphDeps:
     - `middleware`: for graphs made with LangChain `create_agent`; uses the run's model, stores large
       tool results as files the model reads with `read_file`, and gives the model the agent's skills.
     - `skills`: the middleware giving the model the agent's skills (`LangGraphAgent(skills=[...])`): listed
-      in the system prompt, read under `/skills/` with `read_file`; included in `middleware`. Empty when the
-      agent has no skills.
+      in the system prompt, read under `/skills/` with `read_file`; included in `middleware`. A hand-written
+      graph adds it where it calls `create_agent` (`middleware=deps.skills`). Empty when the agent has no
+      skills.
     - `chat_model(ctx)`: the run's chat model (the user's pick or the default), for hand-written nodes.
     """
 
@@ -59,14 +60,25 @@ class LangGraphRuntime:
         tools = await deps.tools.tools_for(spec, agent.code)
         catalog = await deps.tools.catalog_for(spec, agent.code)
         skills = await agent_skills(spec, deps)
-        backend = skills_backend(skills) if skills else None
-        skills_middleware: list[AgentMiddleware] = (
-            [AgentSkillsMiddleware(backend, skills)] if skills and backend else []
+        skills_middleware: list[AgentMiddleware] = []
+        if skills:
+            backend = skills_backend(skills)
+            limit = large_result_limit(spec, deps)
+            skills_middleware = [
+                FilesystemMiddleware(
+                    backend=backend, tools=["read_file"], tool_token_limit_before_evict=limit
+                ),
+                AgentSkillsMiddleware(backend, skills),
+            ]
+        middleware = (
+            [ModelSelectMiddleware(deps.models, model_ref), *skills_middleware]
+            if skills_middleware
+            else langgraph_middleware(spec, deps, model_ref)
         )
         graph_deps = LangGraphDeps(
             tools=with_approvals(tools, deps.policy.interrupt_on(catalog)),
             model=await deps.models.chat_model(model_ref),
-            middleware=langgraph_middleware(spec, deps, model_ref, backend) + skills_middleware,
+            middleware=middleware,
             models=deps.models,
             default_model=model_ref,
             skills=skills_middleware,
@@ -86,17 +98,11 @@ class LangGraphRuntime:
         )
 
 
-def langgraph_middleware(
-    spec: AgentSpec, deps: RuntimeDeps, model_ref: str, backend: Any = None
-) -> list[AgentMiddleware]:
-    """The run's model; `read_file` when large results are stored as files or the agent has skills
-    (`backend`: its files, skills included)."""
+def langgraph_middleware(spec: AgentSpec, deps: RuntimeDeps, model_ref: str) -> list[AgentMiddleware]:
+    """The run's model; `read_file` when large results are stored as files."""
     middleware: list[AgentMiddleware] = [ModelSelectMiddleware(deps.models, model_ref)]
-    limit = large_result_limit(spec, deps)
-    if limit or backend is not None:
-        middleware.append(
-            FilesystemMiddleware(backend=backend, tools=["read_file"], tool_token_limit_before_evict=limit)
-        )
+    if limit := large_result_limit(spec, deps):
+        middleware.append(FilesystemMiddleware(tools=["read_file"], tool_token_limit_before_evict=limit))
     return middleware
 
 

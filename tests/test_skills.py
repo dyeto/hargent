@@ -15,6 +15,7 @@ from typing import Any, ClassVar
 import pytest
 from langchain.agents import create_agent
 from langchain_core.messages import BaseMessage
+from langgraph.graph import END, START, MessagesState, StateGraph
 
 from hargent import Agent, LangGraphAgent
 from hargent.agents import LangGraphDeps
@@ -173,28 +174,51 @@ async def test_skill_folders_and_langgraph_agents(make_app, tmp_path: Path):
     (folder / "templates").mkdir(parents=True)
     (folder / "SKILL.md").write_text(RELEASE_NOTES)
     (folder / "templates" / "notes.md").write_text("## Fixed\n")
+    (tmp_path / "conf" / "more" / "house-style").mkdir(parents=True)
+    (tmp_path / "conf" / "more" / "house-style" / "SKILL.md").write_text(HOUSE_STYLE)
+    (tmp_path / "conf" / "hargent.yaml").write_text("skill_folders: [./more]\n")  # relative to the file
 
-    def graph(deps: LangGraphDeps) -> Any:
-        assert len(deps.skills) == 1 and deps.skills[0] in deps.middleware
+    def with_create_agent(deps: LangGraphDeps) -> Any:
+        assert all(m in deps.middleware for m in deps.skills)
         return create_agent(deps.model, deps.tools, middleware=deps.middleware)
 
+    def hand_written(deps: LangGraphDeps) -> Any:
+        """Its own graph, with the skills only in the node that adds them."""
+        graph = StateGraph(MessagesState)
+        graph.add_node("work", create_agent(deps.model, deps.tools, middleware=deps.skills))
+        graph.add_edge(START, "work")
+        graph.add_edge("work", END)
+        return graph
+
+    skills = [{"name": "release-notes"}, {"name": "house-style", "always_apply": True}]
     h = make_app(
-        [LangGraphAgent(name="lg", model="rec", graph=graph, skills=[{"name": "release-notes"}])],
+        [
+            LangGraphAgent(name="lg", model="rec", graph=with_create_agent, skills=skills),
+            LangGraphAgent(name="hand", model="rec", graph=hand_written, skills=skills),
+        ],
         models={"rec": Recorder()},
         skill_folders=[tmp_path / "skills"],
+        config=str(tmp_path / "conf" / "hargent.yaml"),
     )
     async with running(h) as (api, _):
-        skill = (await api.get("/api/admin/skills/release-notes")).json()["skill"]
-        assert skill["source"] == "code" and not skill["editable"] and not skill["stored"]
+        listed = {s["name"]: s for s in (await api.get("/api/admin/skills")).json()["skills"]}
+        assert listed["release-notes"]["source"] == "code" and listed["house-style"]["source"] == "yaml"
+        assert not any(s["editable"] or s["stored"] for s in listed.values())
         r = await api.put("/api/admin/skills/release-notes", {"files": {"SKILL.md": RELEASE_NOTES}})
         assert r.json()["error"]["code"] == "read_only"
-        assert (await api.delete("/api/admin/skills/release-notes")).json()["error"]["code"] == "read_only"
+        assert (await api.delete("/api/admin/skills/house-style")).json()["error"]["code"] == "read_only"
+        assert (await api.get("/api/admin/agents/lg")).json()["agent"]["skills"] == [
+            {"name": "release-notes", "always_apply": False},
+            {"name": "house-style", "always_apply": True},
+        ]
 
-        messages = await ask(
-            api, "lg", '/tool read_file {"file_path": "/skills/release-notes/templates/notes.md"}'
-        )
-        assert "release-notes" in system_prompt()
-        assert "## Fixed" in tool_results(messages)[0]
+        for agent in ("lg", "hand"):
+            messages = await ask(
+                api, agent, '/tool read_file {"file_path": "/skills/release-notes/templates/notes.md"}'
+            )
+            assert "/skills/release-notes/SKILL.md" in system_prompt()
+            assert "Write short sentences." in system_prompt()  # always_apply
+            assert "## Fixed" in tool_results(messages)[0], agent
 
 
 # --- zip upload and Git import -----------------------------------------------------------------

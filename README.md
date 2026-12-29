@@ -171,6 +171,26 @@ hover.
 The chat displays Markdown, math and Mermaid diagrams. With `chat.mermaid` (default `true`), agents are told
 in their system prompt that the chat draws Mermaid diagrams; LangGraph agents keep their own prompts.
 
+### Skills
+
+A skill is a folder with a `SKILL.md` (frontmatter `name` and `description`, then instructions) and the
+files it refers to, in the [Agent Skills](https://agentskills.io) format. An agent lists its skills' names
+and descriptions in its system prompt and reads a skill under `/skills/<name>/` with `read_file` when a task
+calls for it; *Always apply* puts the skill's instructions in the system prompt on every run.
+
+```python
+Hargent(
+    agents=[Agent(name="writer", skills=[{"name": "release-notes"},
+                                         {"name": "house-style", "always_apply": True}])],
+    skill_folders=["./skills"],            # each sub-folder with a SKILL.md is a skill
+)
+```
+
+Admins also write skills in **Settings → Skills**, upload them as a zip file, or import them from a Git
+repository (URL, ref, path, and an access token for a private one) and *Sync* them later. Agents cannot change
+their skills. Frontmatter `disable-model-invocation: true` keeps a skill out of the
+model's list. Git imports need the `git` command on the server and use `https` only in production.
+
 ### Agent options
 
 ```python
@@ -264,6 +284,8 @@ LangGraphAgent(name="tickets", graph=build, tools=[mcp_tools("tickets")])
 ```
 
 With `create_agent`: `graph=lambda deps: create_agent(deps.model, deps.tools, middleware=deps.middleware)`.
+`LangGraphAgent(skills=[{"name": "release-notes"}])` gives the graph skills: `deps.middleware` includes
+them, and a hand-written graph adds `deps.skills` where it calls `create_agent` (`middleware=deps.skills`).
 A node can ask the user a question with LangGraph's `interrupt("...")`: it shows in the chat, and the
 answer typed in the message box resumes the graph.
 
@@ -339,8 +361,10 @@ accounts on per-user MCP servers), **Shared links** and **Account** (change thei
 - **Models**: providers (OpenAI-compatible, Anthropic, Google), API key, *Test*, and the models agents can use;
 - **Agents**: who can use it (everyone, or only chosen groups and users; admins use every agent),
   instructions, default and other models, MCP servers (all or chosen tools), built-in tools,
-  questions to the user, subagents, limits, suggested prompts, enabled. Saving a changed configuration
-  publishes a new version: conversations keep their version and move with *Use latest version*;
+  questions to the user, skills, subagents, limits, suggested prompts, enabled. Saving a changed
+  configuration publishes a new version: conversations keep their version and move with *Use latest
+  version*;
+- **Skills**: write, upload (zip) or import from Git, *Sync*, enable or disable, and the agents using each;
 - **Users**: add (with a generated password to send; the user chooses their own at first sign-in), admin
   role, disable, and each user's groups;
 - **Groups**: groups of users, made by hand, to choose who can use an agent;
