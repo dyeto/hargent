@@ -36,9 +36,9 @@ export function useHargentThread(client: HargentClient, threadId: string | null)
   }, [client, threadId]);
 
   const send = useCallback(
-    async (text: string) => {
+    async (text: string, skills: string[] = []) => {
       if (!threadId) throw new Error("No thread");
-      await client.send(threadId, text);
+      await client.send(threadId, text, skills);
     },
     [client, threadId],
   );

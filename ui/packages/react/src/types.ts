@@ -41,7 +41,12 @@ export type ApiMessage = {
   status?: "success" | "error";
   reasoning?: string;
   usage?: MessageUsage;
+  /** A skill the user chose with `/`, added to the chat (shown as a marker). */
+  skill?: SkillInfo;
 };
+
+/** A skill users can choose with `/`. */
+export type SkillInfo = { name: string; description: string };
 
 export type Decision = "approve" | "edit" | "reject" | "respond";
 

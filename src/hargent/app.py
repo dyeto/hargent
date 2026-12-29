@@ -187,6 +187,7 @@ class Hargent:
         runs = RunService(
             repos, events, inbox, registry, policy_provider, s.default_model, model_provider, approvals
         )
+        runs.skills = skills
         price_of = getattr(model_provider, "price", lambda _ref: None)
         executor = LocalExecutor(
             RunRunner(

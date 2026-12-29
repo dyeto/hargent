@@ -4,11 +4,13 @@ import {
   ComposerPrimitive,
   MessagePrimitive,
   ThreadPrimitive,
+  useAui,
   useAuiState,
 } from "@assistant-ui/react";
 import {
   type AgentInfo,
   HargentApiError,
+  type SkillInfo,
   type Thread,
   type ToolInfo,
   type TurnInfo,
@@ -25,11 +27,13 @@ import {
   MessageCircleQuestion,
   Pencil,
   RefreshCw,
+  Sparkles,
   Square,
   ThumbsDown,
   ThumbsUp,
+  X,
 } from "lucide-react";
-import { createContext, type ReactNode, useContext, useEffect, useState } from "react";
+import { createContext, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { client } from "../client";
 import { formatCost, formatCount } from "../lib/format";
 import { useShortcuts } from "../lib/shortcuts";
@@ -62,6 +66,10 @@ export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, 
   const [sendError, setSendError] = useState<string | null>(null);
   const [tools, setTools] = useState<Record<string, ToolInfo>>({});
   const [newModel, setNewModel] = useState<string | null>(null); // model picked before the first message
+  const [skills, setSkills] = useState<SkillInfo[]>([]); // the agent's skills users can choose with /
+  const [chosen, setChosen] = useState<string[]>([]); // chosen for the next message
+  const chosenRef = useRef(chosen);
+  chosenRef.current = chosen;
   const agentInfo = agents.find((a) => a.name === agentName);
 
   useEffect(() => {
@@ -75,10 +83,23 @@ export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, 
       .agentTools(agentName)
       .then((list) => !stale && setTools(Object.fromEntries(list.map((t) => [t.name, t]))))
       .catch(() => !stale && setTools({}));
+    setChosen([]);
+    void client
+      .agentSkills(agentName)
+      .then((list) => !stale && setSkills(list))
+      .catch(() => !stale && setSkills([]));
     return () => {
       stale = true;
     };
   }, [agentName]);
+  const inUse = new Set(Object.values(thread.state.messages).flatMap((m) => (m.skill ? [m.skill.name] : [])));
+  const skillMenu: SkillMenuProps = {
+    skills,
+    chosen,
+    inUse,
+    onChoose: (name) => setChosen((list) => (list.includes(name) ? list : [...list, name])),
+    onRemove: (name) => setChosen((list) => list.filter((n) => n !== name)),
+  };
 
   // A question from the agent is answered from the message box.
   const question = Object.values(thread.state.inbox).find((i) => i.kind === "question");
@@ -88,8 +109,14 @@ export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, 
       setSendError(null);
       try {
         if (threadId && question) await thread.answer(question.item_id, { type: "respond", value: text });
-        else if (threadId) await thread.send(text);
-        else onCreated((await client.createThread(agent, text, newModel)).thread.id);
+        else if (threadId) {
+          await thread.send(text, chosenRef.current);
+          setChosen([]);
+        } else {
+          const created = await client.createThread(agent, text, newModel, chosenRef.current);
+          setChosen([]);
+          onCreated(created.thread.id);
+        }
       } catch (err) {
         setSendError(err instanceof HargentApiError ? err.message : String(err));
       }
@@ -116,6 +143,7 @@ export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, 
               <Welcome
                 agentInfo={agentInfo}
                 sendError={sendError}
+                skillMenu={skillMenu}
                 pickers={
                   <>
                     {agents.length > 1 && (
@@ -222,6 +250,7 @@ export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, 
                   )}
                   {sendError && <p className="mb-2 text-xs text-red-700">{sendError}</p>}
                   <Composer
+                    skillMenu={question ? undefined : skillMenu}
                     disabled={interrupted && !question}
                     placeholder={question ? "Your answer" : undefined}
                     pickers={
@@ -252,13 +281,13 @@ export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, 
   );
 }
 
-function Welcome(props: { agentInfo: AgentInfo | undefined; sendError: string | null; pickers: ReactNode }) {
+function Welcome(props: { agentInfo: AgentInfo | undefined; sendError: string | null; pickers: ReactNode; skillMenu: SkillMenuProps }) {
   return (
     <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-4">
       <div className="w-full max-w-3xl">
         <h2 className="mb-6 text-center text-2xl font-semibold">What can I help with?</h2>
         {props.sendError && <p className="mb-2 text-xs text-red-700">{props.sendError}</p>}
-        <Composer disabled={false} pickers={props.pickers} />
+        <Composer disabled={false} pickers={props.pickers} skillMenu={props.skillMenu} />
         {props.agentInfo && props.agentInfo.starters.length > 0 && <Starters starters={props.agentInfo.starters} />}
       </div>
     </div>
@@ -320,22 +349,110 @@ function Question({ text, options, onPick }: { text: string; options: string[]; 
   );
 }
 
+type SkillMenuProps = {
+  skills: SkillInfo[];
+  chosen: string[];
+  /** Skills already added to the chat. */
+  inUse: Set<string>;
+  onChoose: (name: string) => void;
+  onRemove: (name: string) => void;
+};
+
+/** Typing `/` lists the agent's skills; typing filters, Enter or a click chooses. Chosen skills show as
+ * chips until the message is sent. */
+function useSkillMenu(menu: SkillMenuProps | undefined) {
+  const aui = useAui();
+  const text = useAuiState((s) => s.composer.text);
+  const [active, setActive] = useState(0);
+  const [dismissed, setDismissed] = useState<string | null>(null);
+  const query = /^\/([a-z0-9-]*)$/.exec(text)?.[1];
+  const options =
+    menu && query !== undefined && dismissed !== text
+      ? menu.skills.filter((s) => !menu.chosen.includes(s.name) && (s.name.includes(query) || s.description.toLowerCase().includes(query)))
+      : [];
+  useEffect(() => setActive(0), [query]);
+  const choose = (skill: SkillInfo) => {
+    menu?.onChoose(skill.name);
+    aui.composer.setText("");
+  };
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (options.length === 0) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      setActive((i) => (i + (e.key === "ArrowDown" ? 1 : options.length - 1)) % options.length);
+    } else if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+      e.preventDefault();
+      choose(options[Math.min(active, options.length - 1)]!);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      setDismissed(text);
+    }
+  };
+  return { options, active, setActive, choose, onKeyDown };
+}
+
 function Composer({
   disabled,
   placeholder,
   pickers,
+  skillMenu,
 }: {
   disabled: boolean;
   placeholder?: string;
   pickers?: ReactNode;
+  skillMenu?: SkillMenuProps;
 }) {
+  const menu = useSkillMenu(skillMenu);
   return (
-    <ComposerPrimitive.Root className="flex flex-col rounded-3xl border border-zinc-300 bg-white p-2 shadow-sm focus-within:border-zinc-500">
+    <ComposerPrimitive.Root className="relative flex flex-col rounded-3xl border border-zinc-300 bg-white p-2 shadow-sm focus-within:border-zinc-500">
+      {menu.options.length > 0 && (
+        <div
+          role="listbox"
+          aria-label="Skills"
+          className="absolute inset-x-0 bottom-full z-30 mb-2 max-h-72 overflow-y-auto rounded-2xl border border-zinc-200 bg-white p-1 shadow-lg"
+        >
+          {menu.options.map((s, i) => (
+            <button
+              key={s.name}
+              type="button"
+              role="option"
+              aria-selected={i === menu.active}
+              className={`flex w-full items-start gap-2 rounded-xl px-3 py-2 text-left ${i === menu.active ? "bg-zinc-100" : ""}`}
+              onMouseEnter={() => menu.setActive(i)}
+              onMouseDown={(e) => e.preventDefault()} // keep the focus in the message box
+              onClick={() => menu.choose(s)}
+            >
+              <Sparkles className="mt-0.5 size-4 shrink-0 text-zinc-400" />
+              <span className="min-w-0 flex-1">
+                <span className="flex items-center gap-2 text-sm font-medium">
+                  {s.name}
+                  {skillMenu?.inUse.has(s.name) && <span className="rounded bg-zinc-100 px-1.5 text-xs font-normal text-zinc-500">in use</span>}
+                </span>
+                <span className="block truncate text-xs text-zinc-500">{s.description}</span>
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+      {skillMenu && skillMenu.chosen.length > 0 && (
+        <div className="flex flex-wrap gap-1.5 px-2 pt-1">
+          {skillMenu.chosen.map((name) => (
+            <span key={name} className="flex items-center gap-1 rounded-full bg-zinc-100 py-0.5 pr-1 pl-2 text-xs text-zinc-700">
+              <Sparkles className="size-3" /> {name}
+              <button className="rounded-full p-0.5 hover:bg-zinc-200" aria-label={`Remove skill ${name}`} onClick={() => skillMenu.onRemove(name)}>
+                <X className="size-3" />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
       <ComposerPrimitive.Input
         autoFocus
         disabled={disabled}
         placeholder={placeholder ?? (disabled ? "Answer the pending approval first" : "Ask anything")}
         aria-label="Message"
+        onKeyDown={menu.onKeyDown}
         className="max-h-48 resize-none bg-transparent px-3 py-1.5 text-sm outline-none"
       />
       <div className="flex items-center justify-end gap-1">
@@ -376,12 +493,13 @@ export function UserMessage() {
   const [draft, setDraft] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const skill = useAuiState((s) => (s.message.metadata?.custom as { skill?: SkillInfo } | undefined)?.skill);
   const locked = state.running || Object.keys(state.inbox).length > 0;
   const btn = "rounded-md p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-40 disabled:hover:bg-transparent";
 
   const save = async () => {
     if (draft === null || !draft.trim()) return;
-    const lastUser = [...state.order].reverse().find((m) => state.messages[m]?.role === "user");
+    const lastUser = [...state.order].reverse().find((m) => state.messages[m]?.role === "user" && !state.messages[m]?.skill);
     if (id !== lastUser && !confirm("Edit this message? The messages after it will be removed.")) return;
     setBusy(true);
     setError(null);
@@ -394,6 +512,13 @@ export function UserMessage() {
       setBusy(false);
     }
   };
+
+  if (skill)
+    return (
+      <MessagePrimitive.Root className="my-3 flex items-center justify-center gap-1.5 text-xs text-zinc-500" title={skill.description}>
+        <Sparkles className="size-3.5" /> Skill <span className="font-medium text-zinc-700">{skill.name}</span> added
+      </MessagePrimitive.Root>
+    );
 
   if (draft !== null)
     return (

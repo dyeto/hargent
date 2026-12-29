@@ -25,6 +25,17 @@ describe("thread store", () => {
     expect(s.order).toEqual(["m1"]);
   });
 
+  it("marks a skill the user chose, before their message", () => {
+    const skill = { name: "release-notes", description: "Write release notes." };
+    let s = fromHistory(thread, [], []);
+    s = reduce(s, ev("message.completed", { message: { id: "k1", role: "user", content: "<skill>", skill } }));
+    s = reduce(s, ev("message.completed", { message: { id: "u1", role: "user", content: "Notes for 1.2" } }));
+    const [marker, message] = toThreadMessages(s);
+    expect(marker?.metadata).toEqual({ custom: { skill } });
+    expect(message).toMatchObject({ id: "u1", role: "user" });
+    expect(message?.metadata).toBeUndefined();
+  });
+
   it("stops a message still streaming when the run is stopped", () => {
     let s = fromHistory(thread, [], []);
     s = reduce(s, ev("run.started", {}));

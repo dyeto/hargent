@@ -5,11 +5,13 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from hargent.domain.errors import NotFound
+from hargent.domain.ids import new_id
 from hargent.domain.skills import AgentSkills, Skill, SkillFolder, SkillRef, SkillSource
 from hargent.interfaces.repositories import Repositories
-from hargent.skills.format import find_skills
+from hargent.skills.format import find_skills, instructions
 
 log = logging.getLogger(__name__)
 
@@ -76,6 +78,32 @@ class SkillLibrary:
         if name in self.folders:
             return dict(self.folders[name].files)
         return await self.repos.skills.files(name)
+
+    def choosable(self, refs: list[SkillRef]) -> list[Skill]:
+        """The skills among `refs` users can choose with `/`: enabled, user-invocable, not always applied."""
+        return [
+            skill
+            for ref in refs
+            if not ref.always_apply
+            and (skill := self.skills.get(ref.name)) is not None
+            and skill.enabled
+            and skill.user_invocable
+        ]
+
+    async def chosen_message(self, skill: Skill) -> dict[str, Any]:
+        """The message that adds a skill the user chose: its `SKILL.md`, and where its files are."""
+        folder = f"/skills/{skill.name}/"
+        body = instructions((await self.files(skill.name))["SKILL.md"])
+        return {
+            "id": f"msg_{new_id()}",
+            "role": "user",
+            "content": (
+                f'<skill name="{skill.name}" folder="{folder}">\n'
+                f"The user chose the skill {skill.name}: follow it. Its other files are in {folder}.\n\n"
+                f"{body}\n</skill>"
+            ),
+            "skill": {"name": skill.name, "description": skill.description},
+        }
 
     def unavailable(self, refs: list[SkillRef]) -> list[str]:
         """Names among `refs` that are missing or disabled."""

@@ -16,6 +16,7 @@ from hargent.domain.errors import Conflict, Forbidden, HargentError, NotFound
 from hargent.domain.ids import new_id, utcnow
 from hargent.domain.models import Principal, Run, Thread
 from hargent.domain.policy import ResourceRef
+from hargent.domain.skills import Skill, SkillRef
 from hargent.domain.usage import PriceOf, UsageView
 from hargent.events.langgraph import STREAM_MODES, LangGraphTranslator
 from hargent.events.log import EventLog
@@ -27,6 +28,7 @@ from hargent.interfaces.model_provider import ModelProvider
 from hargent.interfaces.policy_provider import PolicyProvider
 from hargent.interfaces.repositories import ActiveRunExists, Repositories
 from hargent.runtime.registry import AgentRegistry
+from hargent.skills.library import SkillLibrary
 
 log = logging.getLogger(__name__)
 
@@ -62,6 +64,7 @@ class RunService:
         self.policy = policy
         self.default_model = default_model
         self.executor: Executor | None = None
+        self.skills: SkillLibrary | None = None
 
     # --- access ----------------------------------------------------------------------------
 
@@ -91,7 +94,7 @@ class RunService:
         agent = self.agents.get(agent_name)
         if agent.name in self.agents.disabled:
             raise Forbidden("This agent is disabled", code="agent_disabled")
-        await self._check_use(principal, agent.name)
+        await self.check_use(principal, agent.name)
         return await self.repos.threads.create(
             agent_id=agent.name,
             agent_version=agent.version,
@@ -100,7 +103,7 @@ class RunService:
             model_override=self.model_override(agent, model),
         )
 
-    async def _check_use(self, principal: Principal, agent_name: str) -> None:
+    async def check_use(self, principal: Principal, agent_name: str) -> None:
         access = self.agents.access.get(agent_name, [])
         ref = ResourceRef(type="agent", id=agent_name, attrs={"access": access})
         if not (await self.policy.check(principal, "use", ref)).allowed:
@@ -138,16 +141,26 @@ class RunService:
     # --- runs ------------------------------------------------------------------------------
 
     async def start_run(
-        self, principal: Principal, thread_id: str, text: str, client_capabilities: list[str] | None = None
+        self,
+        principal: Principal,
+        thread_id: str,
+        text: str,
+        client_capabilities: list[str] | None = None,
+        skills: list[str] | None = None,
     ) -> Run:
+        """`skills`: skills the user chose with `/`; each is added to the chat before the message."""
         thread = await self.thread_for(principal, thread_id, "update")
         if thread.status == "interrupted":
             raise Conflict("Answer or cancel the pending inbox items first", code="thread_interrupted")
-        await self._check_use(principal, thread.agent_id)
+        await self.check_use(principal, thread.agent_id)
+        chosen = await self._chosen_skills(thread, skills or [])
         message = {"id": f"msg_{new_id()}", "role": "user", "content": text}
         run = await self._create_run(
-            thread, input={"message": message, "client_capabilities": client_capabilities or []}
+            thread,
+            input={"message": message, "skills": chosen, "client_capabilities": client_capabilities or []},
         )
+        for added in chosen:
+            await self.events.append(thread.id, "message.completed", {"message": added}, run_id=run.id)
         await self.events.append(thread.id, "message.completed", {"message": message}, run_id=run.id)
         await self._submit(run)
         if thread.title == DEFAULT_TITLE and self.models is not None:
@@ -156,12 +169,31 @@ class RunService:
             task.add_done_callback(self._background.discard)
         return run
 
+    async def choosable_skills(self, agent: AnyAgent) -> list[Skill]:
+        """The agent's skills users can choose with `/`."""
+        return self.skills.choosable(agent.spec.skills) if self.skills else []
+
+    def check_skills(self, refs: list[SkillRef], names: list[str]) -> list[Skill]:
+        """The skills `names`, when users can choose them among `refs` (an agent's skills)."""
+        offered = {s.name: s for s in (self.skills.choosable(refs) if self.skills else [])}
+        if unknown := [n for n in names if n not in offered]:
+            raise HargentError(f"This agent has no skill {unknown} to choose", code="unknown_skill")
+        return [offered[n] for n in dict.fromkeys(names)]
+
+    async def _chosen_skills(self, thread: Thread, names: list[str]) -> list[dict[str, Any]]:
+        if not names:
+            return []
+        version = await self.agents.version(thread.agent_id, thread.agent_version)
+        chosen = self.check_skills(version.spec.skills, names)
+        assert self.skills is not None
+        return [await self.skills.chosen_message(skill) for skill in chosen]
+
     async def regenerate(self, principal: Principal, thread_id: str) -> Run:
         """Replace the last answer: a new run from the checkpoint holding the last user message."""
         thread = await self.thread_for(principal, thread_id, "update")
         if thread.status in ("busy", "interrupted"):
             raise Conflict("Finish or cancel the current run first", code="thread_busy")
-        await self._check_use(principal, thread.agent_id)
+        await self.check_use(principal, thread.agent_id)
         graph = await self.agents.graph(thread.agent_id, thread.agent_version)
         config = {"configurable": {"thread_id": thread.id}}
         messages = (await graph.aget_state(config)).values.get("messages", [])
@@ -189,7 +221,7 @@ class RunService:
         thread = await self.thread_for(principal, thread_id, "update")
         if thread.status in ("busy", "interrupted"):
             raise Conflict("Finish or cancel the current run first", code="thread_busy")
-        await self._check_use(principal, thread.agent_id)
+        await self.check_use(principal, thread.agent_id)
         graph = await self.agents.graph(thread.agent_id, thread.agent_version)
         config = {"configurable": {"thread_id": thread.id}}
         messages = (await graph.aget_state(config)).values.get("messages", [])
@@ -469,7 +501,9 @@ class RunRunner:
             graph_input = {"messages": [run_input["message"]]}  # fork before the edited message
             config["configurable"]["checkpoint_id"] = run_input["edit_from"]
         else:
-            graph_input = {"messages": [run_input["message"]]}
+            graph_input = {
+                "messages": [*map(skill_message, run_input.get("skills", [])), run_input["message"]]
+            }
         while True:
             try:
                 async for chunk in graph.astream(
@@ -571,3 +605,8 @@ def _clean_title(text: str) -> str:
     line = next((ln for ln in text.strip().splitlines() if ln.strip()), "")
     line = line.strip().strip("\"'*#`").strip()
     return line if len(line) <= TITLE_LENGTH else line[: TITLE_LENGTH - 1].rstrip() + "…"
+
+
+def skill_message(added: dict[str, Any]) -> HumanMessage:
+    """A skill the user chose, as the message the model reads (marked for the chat by `skill`)."""
+    return HumanMessage(content=added["content"], id=added["id"], additional_kwargs={"skill": added["skill"]})

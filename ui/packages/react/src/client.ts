@@ -10,6 +10,7 @@ import type {
   Run,
   SharedChat,
   ShareLink,
+  SkillInfo,
   Thread,
   Todo,
   ToolInfo,
@@ -83,6 +84,9 @@ export class HargentClient {
 
   // agents and threads
   agents = async () => (await this.request<{ agents: AgentInfo[] }>("GET", "/api/v1/agents")).agents;
+  /** The agent's skills users can choose with `/`. */
+  agentSkills = async (agent: string) =>
+    (await this.request<{ skills: SkillInfo[] }>("GET", `/api/v1/agents/${agent}/skills`)).skills;
   agentTools = async (agent: string) =>
     (await this.request<{ tools: ToolInfo[] }>("GET", `/api/v1/agents/${agent}/tools`)).tools;
   threads = async (archived = false) =>
@@ -92,8 +96,9 @@ export class HargentClient {
       "GET",
       `/api/v1/threads/${id}`,
     );
-  createThread = (agent: string, message?: string, model?: string | null) =>
-    this.request<{ thread: Thread; run?: Run }>("POST", "/api/v1/threads", { agent, message, model });
+  /** `skills`: chosen with `/`, added to the chat before the message. */
+  createThread = (agent: string, message?: string, model?: string | null, skills: string[] = []) =>
+    this.request<{ thread: Thread; run?: Run }>("POST", "/api/v1/threads", { agent, message, model, skills });
   /** Model of the thread's next runs; null → the agent's default. */
   /** Move the thread to its agent's latest version. */
   upgradeThread = async (id: string) =>
@@ -121,8 +126,8 @@ export class HargentClient {
     this.request("POST", `/api/v1/threads/${threadId}/messages/${messageId}/feedback`, { rating });
 
   // runs and inbox
-  send = (threadId: string, message: string) =>
-    this.request<{ run: Run }>("POST", `/api/v1/threads/${threadId}/runs`, { message });
+  send = (threadId: string, message: string, skills: string[] = []) =>
+    this.request<{ run: Run }>("POST", `/api/v1/threads/${threadId}/runs`, { message, skills });
   editMessage = (threadId: string, messageId: string, content: string) =>
     this.request<{ run: Run }>("POST", `/api/v1/threads/${threadId}/messages/${messageId}/edit`, { content });
   regenerate = (threadId: string) => this.request<{ run: Run }>("POST", `/api/v1/threads/${threadId}/regenerate`, {});

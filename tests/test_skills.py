@@ -437,3 +437,84 @@ async def test_git_limits(make_app, tmp_path: Path, monkeypatch):
         monkeypatch.setattr(skill_git, "CLONE_TIMEOUT_S", 0.001)
         assert "longer than" in (await refused({"repo": str(big_repo), "path": "s"}))["message"]
         assert temp_clones() == before
+
+
+# --- choosing a skill with / ----------------------------------------------------------------------
+
+
+async def test_choosing_a_skill(make_app):
+    Recorder.seen.clear()
+    folder_skills = {
+        "release-notes": RELEASE_NOTES,
+        "house-style": HOUSE_STYLE,
+        "manual-only": MANUAL,
+        "hidden": "---\nname: hidden\ndescription: Not in the list.\nuser-invocable: false\n---\nx\n",
+    }
+    agent_skills = [
+        {"name": "release-notes"},
+        {"name": "house-style", "always_apply": True},
+        {"name": "manual-only"},
+        {"name": "hidden"},
+    ]
+
+    def graph(deps: LangGraphDeps) -> Any:  # no skills middleware: chosen skills still reach the model
+        return create_agent(deps.model, deps.tools)
+
+    h = make_app(
+        [
+            Agent(name="writer", model="rec", skills=agent_skills),
+            LangGraphAgent(name="lg", model="rec", graph=graph, skills=agent_skills),
+            Agent(name="plain", model="rec"),
+        ],
+        models={"rec": Recorder()},
+    )
+    async with running(h) as (api, _):
+        for text in folder_skills.values():
+            assert (await api.post("/api/admin/skills", {"files": {"SKILL.md": text}})).status_code == 201
+
+        # The / list: not the always-applied skill, not user-invocable: false.
+        listed = (await api.get("/api/v1/agents/writer/skills")).json()["skills"]
+        assert [s["name"] for s in listed] == ["release-notes", "manual-only"]
+        assert listed[0]["description"] == "Write release notes from a list of changes."
+
+        for agent in ("writer", "lg"):
+            r = await api.post(
+                "/api/v1/threads", {"agent": agent, "message": "Notes for 1.2", "skills": ["manual-only"]}
+            )
+            assert r.status_code == 201, r.text
+            thread = r.json()["thread"]["id"]
+            await api.events(thread, run_ended)
+
+            # The model gets the skill's SKILL.md, then the message.
+            human = [m for m in Recorder.seen[-1] if m.type == "human"]
+            assert "Do it by hand." in str(human[-2].content) and "/skills/manual-only/" in str(
+                human[-2].content
+            )
+            assert human[-1].content == "Notes for 1.2"
+
+            # The history marks it; it stays in the chat for the next question.
+            history = (await api.get(f"/api/v1/threads/{thread}/messages")).json()["messages"]
+            marker = history[0]
+            assert marker["role"] == "user"
+            assert marker["skill"] == {"name": "manual-only", "description": "Only when the user asks."}
+            assert history[1]["content"] == "Notes for 1.2" and "skill" not in history[1]
+            since = (await api.get(f"/api/v1/threads/{thread}/messages")).json()["last_seq"]
+            await api.post(f"/api/v1/threads/{thread}/runs", {"message": "And for 1.3?"})
+            await api.events(thread, run_ended, since=str(since))
+            assert any("Do it by hand." in str(m.content) for m in Recorder.seen[-1] if m.type == "human")
+            shared = (await api.put(f"/api/v1/threads/{thread}/share")).json()["share"]
+            copy = (await api.get(f"/api/v1/shares/{shared['token']}")).json()["share"]
+            assert copy["messages"][0]["skill"]["name"] == "manual-only"  # the marker, in a shared chat too
+
+        # Only the agent's own skills users can choose.
+        for agent, skill in [
+            ("writer", "house-style"),
+            ("writer", "hidden"),
+            ("writer", "nope"),
+            ("plain", "release-notes"),
+        ]:
+            r = await api.post("/api/v1/threads", {"agent": agent, "message": "x", "skills": [skill]})
+            assert r.json()["error"]["code"] == "unknown_skill", (agent, skill)
+        assert (await api.get("/api/v1/agents/plain/skills")).json()["skills"] == []
+        threads = (await api.get("/api/v1/threads")).json()["threads"]
+        assert len(threads) == 2  # no thread left by a refused message

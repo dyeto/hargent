@@ -101,7 +101,12 @@ export function toThreadMessages(state: ThreadState): ThreadMessageLike[] {
     if (!m) continue;
     if (m.role === "user") {
       close();
-      out.push({ id: m.id, role: "user", content: [{ type: "text", text: m.text }] });
+      out.push({
+        id: m.id,
+        role: "user",
+        content: [{ type: "text", text: m.text }],
+        ...(m.skill ? { metadata: { custom: { skill: m.skill } } } : {}),
+      });
       continue;
     }
     turn ??= { id: m.id, content: [], streaming: false, info: { messageId: m.id } };
