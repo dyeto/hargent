@@ -1,0 +1,143 @@
+"""SkillAdmin: skills managed from the admin console (Settings → Skills)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from hargent.domain.errors import Conflict, HargentError, NotFound
+from hargent.domain.skills import Skill, SkillFolder, SkillOrigin, SkillSource
+from hargent.interfaces.repositories import Repositories
+from hargent.runtime.registry import AgentRegistry
+from hargent.skills.files import describe
+from hargent.skills.format import check, normalize_path
+from hargent.skills.library import SkillLibrary
+
+EDITABLE: set[str] = {"editor", "upload"}  # the others follow their source (Git, plugin, files)
+
+
+class SkillAdmin:
+    def __init__(self, repos: Repositories, library: SkillLibrary, agents: AgentRegistry) -> None:
+        self.repos = repos
+        self.library = library
+        self.agents = agents
+
+    async def list(self) -> list[dict[str, Any]]:
+        return [self._view(s) for s in sorted(self.library.skills.values(), key=lambda s: s.name)]
+
+    async def get(self, name: str) -> dict[str, Any]:
+        skill = self.library.get(name)
+        files = await self.library.files(name)
+        return {
+            **self._view(skill),
+            "files": [
+                {"path": path, "size": len(content), "is_binary": describe(path, content)[1]}
+                for path, content in sorted(files.items(), key=lambda f: (f[0] != "SKILL.md", f[0]))
+            ],
+        }
+
+    async def file(self, name: str, path: str) -> tuple[bytes, str]:
+        self.library.get(name)
+        files = await self.library.files(name)
+        path = normalize_path(path)
+        if path not in files:
+            raise NotFound(f"Skill '{name}' has no file '{path}'", code="skill_file_not_found")
+        return files[path], describe(path, files[path])[0]
+
+    async def create(self, files: dict[str, str]) -> dict[str, Any]:
+        folder = check({path: text.encode() for path, text in files.items()})
+        self._check_free(folder.name)
+        skill = await self.save(folder, "editor")
+        return await self.get(skill.name)
+
+    async def update(
+        self, name: str, files: dict[str, str], remove: list[str] | None = None
+    ) -> dict[str, Any]:
+        """Writes `files`, deletes `remove`, keeps the other files."""
+        current = self._editable(name)
+        merged = await self.library.files(name)
+        for path in remove or []:
+            merged.pop(normalize_path(path), None)
+        merged.update({normalize_path(path): text.encode() for path, text in files.items()})
+        folder = check(merged)
+        if folder.name != name:
+            raise HargentError("The name cannot change", code="name_immutable")
+        await self.save(folder, current.source)
+        return await self.get(name)
+
+    async def set_enabled(self, name: str, enabled: bool) -> dict[str, Any]:
+        self._stored(name)
+        self.library.put(await self.repos.skills.update(name, enabled=enabled))
+        return await self.get(name)
+
+    async def delete(self, name: str) -> None:
+        skill = self._stored(name)
+        if skill.source == "plugin":
+            raise Conflict(f"Skill '{name}' comes from a plugin: uninstall the plugin", code="read_only")
+        if users := self.used_by(name):
+            raise Conflict(f"Skill '{name}' is used by agents {users}", code="in_use")
+        await self.repos.skills.delete(name)
+        self.library.remove(name)
+
+    async def save(
+        self,
+        folder: SkillFolder,
+        source: SkillSource,
+        origin: SkillOrigin | None = None,
+        plugin_id: str | None = None,
+    ) -> Skill:
+        """Create the skill, or replace its files (its version goes up)."""
+        fields: dict[str, Any] = {
+            "description": folder.description,
+            "source": source,
+            "source_ref": origin.model_dump() if origin else None,
+            "plugin_id": plugin_id,
+            "model_invocable": folder.model_invocable,
+            "user_invocable": folder.user_invocable,
+        }
+        if await self.repos.skills.get(folder.name) is None:
+            skill = await self.repos.skills.create(folder.files, name=folder.name, **fields)
+        else:
+            skill = await self.repos.skills.update(folder.name, files=folder.files, **fields)
+        self.library.put(skill)
+        return skill
+
+    def used_by(self, name: str) -> list[str]:
+        return sorted(
+            a.name for a in self.agents.agents.values() if any(s.name == name for s in a.spec.skills)
+        )
+
+    def _check_free(self, name: str) -> None:
+        if name in self.library.declared:
+            raise Conflict(f"'{name}' is in skill_folders", code="name_taken")
+        if name in self.library.skills:
+            raise Conflict(f"Skill '{name}' exists", code="name_taken")
+
+    def _stored(self, name: str) -> Skill:
+        skill = self.library.get(name)
+        if name in self.library.declared:
+            raise Conflict(f"Skill '{name}' is in skill_folders (read-only)", code="read_only")
+        return skill
+
+    def _editable(self, name: str) -> Skill:
+        skill = self._stored(name)
+        if skill.source not in EDITABLE:
+            where = {"git": "its Git repository: use Sync", "plugin": "its plugin"}[skill.source]
+            raise Conflict(f"Skill '{name}' follows {where}", code="read_only")
+        return skill
+
+    def _view(self, s: Skill) -> dict[str, Any]:
+        return {
+            "name": s.name,
+            "description": s.description,
+            "source": s.source,
+            "source_ref": s.source_ref.model_dump() if s.source_ref else None,
+            "plugin_id": s.plugin_id,
+            "model_invocable": s.model_invocable,
+            "user_invocable": s.user_invocable,
+            "enabled": s.enabled,
+            "editable": s.source in EDITABLE and s.name not in self.library.declared,
+            "stored": s.name not in self.library.declared,
+            "version": s.version,
+            "updated_at": s.updated_at.isoformat() if s.updated_at else None,
+            "used_by": self.used_by(s.name),
+        }

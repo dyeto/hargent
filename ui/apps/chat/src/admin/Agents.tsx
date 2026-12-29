@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { go } from "../lib/router";
 import { AgentAccess } from "./Access";
+import { AgentSkills } from "./AgentSkills";
 import {
   admin,
   type AdminAgent,
@@ -48,6 +49,7 @@ const EMPTY: AgentInput = {
   limits: { max_steps: null, timeout_s: null },
   human_in_the_loop: { ask_user: false },
   subagents: [],
+  skills: [],
 };
 
 const NEW_SUBAGENT: SubagentSpec = {
@@ -110,6 +112,7 @@ function toInput(a: AdminAgent): AgentInput {
     limits: spec.limits ?? EMPTY.limits,
     human_in_the_loop: spec.human_in_the_loop ?? EMPTY.human_in_the_loop,
     subagents: spec.subagents ?? [],
+    skills: a.skills,
   };
 }
 
@@ -117,6 +120,7 @@ const TABS = [
   { id: "agent", label: "Agent" },
   { id: "models", label: "Models" },
   { id: "tools", label: "Tools" },
+  { id: "skills", label: "Skills" },
   { id: "subagents", label: "Subagents" },
   { id: "access", label: "Access" },
 ] as const;
@@ -186,7 +190,15 @@ export function AgentForm({ name }: { name?: string }) {
       <>
         <PageHeader title={current.title || current.name} back="/settings/agents" />
         <ReadOnlyNotice source={current.source} />
-        <p className="mb-4 text-sm text-zinc-600">A LangGraph graph written in code. Its tools and models are set in code.</p>
+        <p className="mb-4 text-sm text-zinc-600">A LangGraph graph written in code. Its tools, models and skills are set in code.</p>
+        <Warnings warnings={current.warnings} />
+        {current.skills.length > 0 && (
+          <div className="mb-4">
+            <Section title="Skills">
+              <AgentSkills value={current.skills} disabled onChange={() => {}} />
+            </Section>
+          </div>
+        )}
         <AgentAccess agent={current} onSaved={setCurrent} />
       </>
     );
@@ -197,6 +209,7 @@ export function AgentForm({ name }: { name?: string }) {
         {current && <p className="mt-1 text-sm text-zinc-500">Version {current.version}. Saving a changed configuration publishes a new version; conversations move to it with "Use latest version".</p>}
       </PageHeader>
       {current && <ReadOnlyNotice source={current.source} />}
+      {current && <Warnings warnings={current.warnings} />}
       <datalist id="model-choices">
         {choices.map((c) => (
           <option key={c.ref} value={c.ref}>
@@ -277,6 +290,15 @@ export function AgentForm({ name }: { name?: string }) {
               onChange={(e) => update({ context: { large_result_tokens: e.target.value === "" ? null : Number(e.target.value) } })}
             />
           </Field>
+        </Section>
+        )}
+
+        {tab === "skills" && (
+        <Section title="Skills">
+          <p className="text-xs text-zinc-500">
+            The agent reads a skill when a task calls for it. <i>Always apply</i>: the skill is part of its instructions on every run.
+          </p>
+          <AgentSkills value={form.skills} disabled={readOnly} onChange={(skills) => update({ skills })} />
         </Section>
         )}
 
@@ -468,6 +490,17 @@ function ServerTools(props: { server: McpServer; value: McpRef | undefined; disa
             ))}
         </div>
       )}
+    </div>
+  );
+}
+
+function Warnings({ warnings }: { warnings: string[] }) {
+  if (warnings.length === 0) return null;
+  return (
+    <div className="mb-4 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900" role="status">
+      {warnings.map((w) => (
+        <p key={w}>{w}</p>
+      ))}
     </div>
   );
 }

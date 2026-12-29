@@ -46,6 +46,7 @@ from hargent.mcp.pool import SessionPool
 from hargent.mcp.provider import McpToolProvider
 from hargent.runtime.models import DefaultModelProvider
 from hargent.runtime.registry import AgentRegistry
+from hargent.skills.library import SkillLibrary
 
 log = logging.getLogger(__name__)
 
@@ -66,6 +67,7 @@ class AdminService:
         mcp: McpToolProvider,
         agents: AgentRegistry,
         declared: dict[Kind, dict[str, Source]],
+        skills: SkillLibrary | None = None,
     ) -> None:
         self.repos = repos
         self.box = box
@@ -74,6 +76,7 @@ class AdminService:
         self.mcp = mcp
         self.agents = agents
         self.declared = declared  # kind → name → "code" | "file"
+        self.skills = skills
         agents.load_spec = repos.agents.spec
 
     # --- startup ---------------------------------------------------------------------------------
@@ -501,6 +504,9 @@ class AdminService:
         for ref in [*data.tools.mcp, *(r for s in data.subagents for r in s.tools.mcp)]:
             if ref.server not in self.mcp.servers:
                 raise HargentError(f"Unknown MCP server '{ref.server}'", code="unknown_mcp_server")
+        for ref in data.skills:
+            if self.skills is None or ref.name not in self.skills.skills:
+                raise HargentError(f"Unknown skill '{ref.name}'", code="unknown_skill")
         if any(s.tools.native or s.tools.client for s in data.subagents):
             raise HargentError("Subagents take MCP tools only", code="unsupported_tools")
         own_models = [s.model for s in data.subagents if s.model]
@@ -519,6 +525,7 @@ class AdminService:
             limits=data.limits,
             human_in_the_loop=data.human_in_the_loop,
             subagents=data.subagents,
+            skills=data.skills,
         )
         return spec.model_dump(mode="json", by_alias=True)
 
@@ -550,8 +557,18 @@ class AdminService:
             "editable": source == "admin" and stored is not None,
             "code_tools": [t.name for c in agent.code_tools for t in c.tools],
             "spec": spec,
+            "skills": [s.model_dump() for s in agent.spec.skills],
+            "warnings": self._warnings(agent),
             "access": _access_view(self.agents.access.get(agent.name, [])),
         }
+
+    def _warnings(self, agent: AnyAgent) -> list[str]:
+        """What the agent uses that is missing or disabled."""
+        if self.skills is None:
+            return []
+        return [
+            f"Skill '{name}' is missing or disabled" for name in self.skills.unavailable(agent.spec.skills)
+        ]
 
     # --- usage -----------------------------------------------------------------------------------
 

@@ -53,7 +53,29 @@ export type AgentSpec = {
   limits: LimitsSpec;
   human_in_the_loop: { ask_user: boolean };
   subagents: SubagentSpec[];
+  skills: SkillRef[];
 };
+
+/** A skill an agent uses; `always_apply`: part of its instructions instead of read when needed. */
+export type SkillRef = { name: string; always_apply: boolean };
+export type SkillSource = "editor" | "upload" | "git" | "yaml" | "code" | "plugin";
+export type Skill = {
+  name: string;
+  description: string;
+  source: SkillSource;
+  source_ref: { repo: string; ref: string; path: string; sha: string } | null;
+  plugin_id: string | null;
+  model_invocable: boolean;
+  user_invocable: boolean;
+  enabled: boolean;
+  editable: boolean;
+  stored: boolean;
+  version: number;
+  updated_at: string | null;
+  used_by: string[];
+};
+export type SkillFileInfo = { path: string; size: number; is_binary: boolean };
+export type SkillDetail = Skill & { files: SkillFileInfo[] };
 
 export type AdminAgent = {
   name: string;
@@ -67,6 +89,9 @@ export type AdminAgent = {
   editable: boolean;
   code_tools: string[];
   spec: AgentSpec | null;
+  skills: SkillRef[];
+  /** What the agent uses that is missing or disabled. */
+  warnings: string[];
   access: AgentAccess;
 };
 
@@ -103,6 +128,7 @@ export type AgentInput = {
   limits: LimitsSpec;
   human_in_the_loop: { ask_user: boolean };
   subagents: SubagentSpec[];
+  skills: SkillRef[];
 };
 
 export type AdminUser = {
@@ -171,6 +197,23 @@ export const admin = {
   deleteAgent: (name: string) => r("DELETE", `/api/admin/agents/${enc(name)}`),
   setAgentAccess: async (name: string, body: AgentAccess) =>
     (await r<{ agent: AdminAgent }>("PUT", `/api/admin/agents/${enc(name)}/access`, body)).agent,
+
+  skills: async () => (await r<{ skills: Skill[] }>("GET", "/api/admin/skills")).skills,
+  skill: async (name: string) => (await r<{ skill: SkillDetail }>("GET", `/api/admin/skills/${enc(name)}`)).skill,
+  /** Written in the editor: files by path (`SKILL.md` included), as text. */
+  /** Saving a skill writes `files`, deletes `remove` and keeps the other files. */
+  saveSkill: async (files: Record<string, string>, name?: string, remove: string[] = []) =>
+    name
+      ? (await r<{ skill: SkillDetail }>("PUT", `/api/admin/skills/${enc(name)}`, { files, remove })).skill
+      : (await r<{ skill: SkillDetail }>("POST", "/api/admin/skills", { files })).skill,
+  setSkillEnabled: async (name: string, enabled: boolean) =>
+    (await r<{ skill: SkillDetail }>("PUT", `/api/admin/skills/${enc(name)}/enabled`, { enabled })).skill,
+  deleteSkill: (name: string) => r("DELETE", `/api/admin/skills/${enc(name)}`),
+  skillFile: async (name: string, path: string) => {
+    const res = await fetch(`/api/admin/skills/${enc(name)}/files/${path.split("/").map(enc).join("/")}`, { credentials: "same-origin" });
+    if (!res.ok) throw new Error(`Cannot read ${path} (${res.status})`);
+    return res.text();
+  },
 
   groups: async () => (await r<{ groups: Group[] }>("GET", "/api/admin/groups")).groups,
   searchGroups: async (q: string, limit = 20) =>

@@ -28,6 +28,7 @@ from hargent.domain.models import (
     User,
 )
 from hargent.domain.policy import QueryFilter
+from hargent.domain.skills import Skill
 
 
 class ActiveRunExists(Exception):
@@ -174,6 +175,23 @@ class McpServerRepo(Protocol):
     async def delete(self, name: str) -> None: ...
 
 
+class SkillRepo(Protocol):
+    """Skills added in the admin console or by plugins, with their files (`SKILL.md` included)."""
+
+    async def list(self) -> list[Skill]: ...
+    async def get(self, name: str) -> Skill | None: ...
+    async def files(self, name: str) -> dict[str, bytes]:
+        """Every file of the skill, by path."""
+        ...
+
+    async def create(self, files: dict[str, bytes], **fields: Any) -> Skill: ...
+    async def update(self, name: str, /, files: dict[str, bytes] | None = None, **fields: Any) -> Skill:
+        """`files` replace every file when given. Increments `version` when the files change."""
+        ...
+
+    async def delete(self, name: str) -> None: ...
+
+
 class ModelProviderRepo(Protocol):
     async def list(self) -> list[StoredModelProvider]: ...
     async def get(self, name: str) -> StoredModelProvider | None: ...
@@ -302,6 +320,7 @@ class Repositories(Protocol):
     feedback: FeedbackRepo
     agents: AgentRepo
     mcp_servers: McpServerRepo
+    skills: SkillRepo
     model_providers: ModelProviderRepo
     usage: UsageRepo
     credentials: CredentialRepo

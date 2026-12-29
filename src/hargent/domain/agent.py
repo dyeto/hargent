@@ -9,6 +9,7 @@ from typing import Any, Literal
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from hargent.domain.skills import SkillRef
 from hargent.domain.tools import BUILTIN_TOOLS, REQUIRED_BUILTIN
 
 
@@ -115,6 +116,13 @@ class SubagentSpec(BaseModel):
     builtin_tools: BuiltinTools = Field(default_factory=BuiltinTools)
 
 
+def check_skill_names(skills: list[SkillRef]) -> list[SkillRef]:
+    names = [s.name for s in skills]
+    if duplicates := sorted({n for n in names if names.count(n) > 1}):
+        raise ValueError(f"skills listed twice: {duplicates}")
+    return skills
+
+
 def check_subagent_names(subagents: list[Any]) -> None:
     names = [s.name for s in subagents]
     duplicates = sorted({n for n in names if names.count(n) > 1})
@@ -134,12 +142,15 @@ class AgentSpec(BaseModel):
     limits: LimitsSpec = Field(default_factory=LimitsSpec)
     human_in_the_loop: HumanInTheLoop = Field(default_factory=HumanInTheLoop)
     subagents: list[SubagentSpec] = Field(default_factory=list)
+    skills: list[SkillRef] = Field(default_factory=list)
 
     @field_validator("subagents")
     @classmethod
     def _check_subagents(cls, value: list[SubagentSpec]) -> list[SubagentSpec]:
         check_subagent_names(value)
         return value
+
+    _check_skills = field_validator("skills")(lambda cls, value: check_skill_names(value))
 
 
 @dataclass(frozen=True)
@@ -173,6 +184,9 @@ class _AgentBase(BaseModel):
     context: ContextSpec = Field(default_factory=ContextSpec)
     limits: LimitsSpec = Field(default_factory=LimitsSpec)
     human_in_the_loop: HumanInTheLoop = Field(default_factory=HumanInTheLoop)
+    skills: list[SkillRef] = Field(default_factory=list)  # e.g. [{"name": "release-notes"}]
+
+    _check_skills = field_validator("skills")(lambda cls, value: check_skill_names(value))
 
     @field_validator("tools", mode="before")
     @classmethod
@@ -270,6 +284,7 @@ class Agent(_AgentBase):
             limits=self.limits,
             human_in_the_loop=self.human_in_the_loop,
             subagents=[s.spec for s in self.subagents],
+            skills=self.skills,
         )
 
     def current(self) -> AgentVersion:
@@ -308,6 +323,7 @@ class LangGraphAgent(_AgentBase):
             context=self.context,
             limits=self.limits,
             human_in_the_loop=self.human_in_the_loop,
+            skills=self.skills,
         )
 
     def current(self) -> AgentVersion:

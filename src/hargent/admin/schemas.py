@@ -17,6 +17,7 @@ from hargent.domain.agent import (
 )
 from hargent.domain.mcp import ApiKeySettings, OAuthSettings, OboSettings
 from hargent.domain.model_provider import ModelEntry, ProviderType
+from hargent.domain.skills import SkillRef
 
 NAME = r"^[a-z0-9][a-z0-9_-]*$"
 
@@ -76,12 +77,25 @@ class AgentInput(_Input):
     limits: LimitsSpec = Field(default_factory=LimitsSpec)
     human_in_the_loop: HumanInTheLoop = Field(default_factory=HumanInTheLoop)
     subagents: list[SubagentSpec] = Field(default_factory=list)
+    skills: list[SkillRef] = Field(default_factory=list)
 
     @field_validator("subagents")
     @classmethod
     def _check_subagents(cls, value: list[SubagentSpec]) -> list[SubagentSpec]:
         check_subagent_names(value)
         return value
+
+
+class SkillInput(_Input):
+    """A skill written in the editor: text files by path (`SKILL.md` included). When saving a skill, `files`
+    are written, `remove` are deleted and every other file is kept."""
+
+    files: dict[str, str]
+    remove: list[str] = Field(default_factory=list)
+
+
+class SkillEnabled(_Input):
+    enabled: bool
 
 
 class AgentAccessInput(_Input):

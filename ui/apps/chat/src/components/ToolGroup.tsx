@@ -1,9 +1,9 @@
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
 import { useAuiState } from "@assistant-ui/react";
 import { HargentApiError, pendingFor, type ThreadState } from "@hargent/react";
-import { Bot, Check, ChevronRight, Loader2, Pencil, Wrench, X } from "lucide-react";
+import { Bot, Check, ChevronRight, Loader2, Pencil, Sparkles, Wrench, X } from "lucide-react";
 import { createContext, type PropsWithChildren, useContext, useState } from "react";
-import { toolLabel, ToolsContext, useToolLabel } from "../lib/tools";
+import { skillRead, toolLabel, ToolsContext, useToolLabel } from "../lib/tools";
 import { CodeView } from "./CodeView";
 import { useThread } from "./threadContext";
 
@@ -28,20 +28,22 @@ export function ToolGroup({ startIndex, endIndex, children }: PropsWithChildren<
   const tools = useContext(ToolsContext);
   const content = useAuiState((s) => s.message.content); // select a stable reference; slice outside
   const parts = content.slice(startIndex, endIndex + 1);
-  const calls = parts.flatMap((p) => (p.type === "tool-call" ? [{ id: p.toolCallId, name: p.toolName }] : []));
+  const calls = parts.flatMap((p) =>
+    p.type === "tool-call" ? [{ id: p.toolCallId, name: p.toolName, skill: skillRead(p.toolName, p.args) }] : [],
+  );
   const statuses = calls.map((c) => statusOf(state, c.id));
   const [open, setOpen] = useState(false);
 
   const runningIndex = statuses.findIndex((s) => s === "running");
   const errors = statuses.filter((s) => s === "error").length;
   const subagent = (id: string) => state.subagents[id];
-  const title = (c: { id: string; name: string }) => toolLabel(c.name, tools[c.name]).title;
+  const title = (c: { id: string; name: string; skill: string | null }) => (c.skill ? `Skill: ${c.skill}` : toolLabel(c.name, tools[c.name]).title);
   const running = runningIndex >= 0 ? calls[runningIndex]! : null;
   const single = calls.length === 1 ? calls[0]! : null;
   let header: string;
   if (running) header = subagent(running.id) ? `${subagent(running.id)!.name} is working…` : `${title(running)}…`;
   else if (statuses.includes("approval")) header = "Waiting for your approval";
-  else if (single) header = subagent(single.id) ? `Asked ${subagent(single.id)!.name}` : `Used ${title(single)}`;
+  else if (single) header = subagent(single.id) ? `Asked ${subagent(single.id)!.name}` : single.skill ? title(single) : `Used ${title(single)}`;
   else header = `Used ${calls.length} tools`;
 
   return (
@@ -51,7 +53,7 @@ export function ToolGroup({ startIndex, endIndex, children }: PropsWithChildren<
         onClick={() => setOpen(!open)}
         aria-expanded={open}
       >
-        {runningIndex >= 0 ? <Loader2 className="size-3.5 animate-spin" /> : <Wrench className="size-3.5" />}
+        {runningIndex >= 0 ? <Loader2 className="size-3.5 animate-spin" /> : single?.skill ? <Sparkles className="size-3.5" /> : <Wrench className="size-3.5" />}
         <span className={runningIndex >= 0 ? "shimmer" : ""}>{header}</span>
         {errors > 0 && <span className="text-red-600">· {errors} failed</span>}
         <ChevronRight className={`size-3.5 transition ${open ? "rotate-90" : ""}`} />
@@ -130,7 +132,9 @@ function SubagentLine({ toolCallId, result, isError, visible }: { toolCallId: st
  * A pending approval stays visible when its group is collapsed. */
 function ToolRow({ toolCallId, toolName, args, result, isError, visible }: RowProps) {
   const { state } = useThread();
-  const label = useToolLabel(toolName);
+  const toolTitle = useToolLabel(toolName);
+  const skill = skillRead(toolName, args);
+  const label = skill ? { title: `Skill: ${skill}`, server: null } : toolTitle;
   const item = pendingFor(state, toolCallId);
   const status = statusOf(state, toolCallId);
   const [open, setOpen] = useState(false);
@@ -143,7 +147,7 @@ function ToolRow({ toolCallId, toolName, args, result, isError, visible }: RowPr
         onClick={() => setOpen(!open)}
         aria-expanded={open}
       >
-        <Wrench className="size-3.5 shrink-0 text-zinc-400" />
+        {skill ? <Sparkles className="size-3.5 shrink-0 text-zinc-400" /> : <Wrench className="size-3.5 shrink-0 text-zinc-400" />}
         <span className="truncate text-zinc-800">{label.title}</span>
         {label.server && <span className="shrink-0 rounded bg-zinc-100 px-1.5 text-xs text-zinc-500">{label.server}</span>}
         <span className="ml-auto shrink-0">

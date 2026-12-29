@@ -15,6 +15,8 @@ export function SearchPicker(props: {
   onAdd: (item: Choice) => void;
   onRemove: (id: string) => void;
   disabled?: boolean;
+  /** Show the chosen items as chips (default); false when the caller shows them itself. */
+  chips?: boolean;
 }) {
   const [q, setQ] = useState("");
   const [results, setResults] = useState<Choice[]>([]);
@@ -71,8 +73,8 @@ export function SearchPicker(props: {
 
   return (
     <div ref={box}>
-      <p className="mb-1 text-xs font-medium text-zinc-600">{props.label}</p>
-      {props.chosen.length > 0 && (
+      {props.label && <p className="mb-1 text-xs font-medium text-zinc-600">{props.label}</p>}
+      {props.chips !== false && props.chosen.length > 0 && (
         <div className="mb-2 flex flex-wrap gap-1.5">
           {props.chosen.map((c) => (
             <span key={c.id} className="flex items-center gap-1 rounded-full bg-zinc-100 py-0.5 pr-1 pl-2.5 text-sm" title={c.detail}>
