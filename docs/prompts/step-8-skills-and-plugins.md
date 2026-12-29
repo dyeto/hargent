@@ -59,8 +59,9 @@ and reads the rest when it needs it.
 - `SkillProvider.files_for(spec.skills)` returns the agent's enabled skills as files.
 - The built agent's backend becomes `CompositeBackend(default=StateBackend(), routes={"/skills/":
   SkillsBackend(files)})`; `SkillsBackend` is read-only (writing or editing under `/skills/` is refused).
-- `create_deep_agent(skills=["/skills/"])` adds deepagents' `SkillsMiddleware`: the skills' names and
-  descriptions go in the system prompt, and the model reads `SKILL.md` and its files with `read_file`.
+- `AgentSkillsMiddleware`, a deepagents `SkillsMiddleware` on the agent's skills, is added to the agent's
+  middleware: the skills' names and descriptions go in the system prompt, the *Always apply* skills'
+  instructions too, and the model reads `SKILL.md` and its files with `read_file`.
 - Listing `/skills/` shows only the skills the model may choose (`model_invocable`); the files of a skill
   the user chose with `/` are readable all the same.
 - Scripts in a skill are only read, never run (running them comes with the sandbox).

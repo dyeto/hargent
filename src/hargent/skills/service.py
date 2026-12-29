@@ -2,24 +2,37 @@
 
 from __future__ import annotations
 
+from pathlib import PurePosixPath
 from typing import Any
 
 from hargent.domain.errors import Conflict, HargentError, NotFound
 from hargent.domain.skills import Skill, SkillFolder, SkillOrigin, SkillSource
 from hargent.interfaces.repositories import Repositories
+from hargent.interfaces.secret_box import SecretBox
 from hargent.runtime.registry import AgentRegistry
+from hargent.skills import git
+from hargent.skills.archive import read_zip
 from hargent.skills.files import describe
-from hargent.skills.format import check, normalize_path
+from hargent.skills.format import InvalidSkill, check, locate_skills, normalize_path
 from hargent.skills.library import SkillLibrary
 
 EDITABLE: set[str] = {"editor", "upload"}  # the others follow their source (Git, plugin, files)
 
 
 class SkillAdmin:
-    def __init__(self, repos: Repositories, library: SkillLibrary, agents: AgentRegistry) -> None:
+    def __init__(
+        self,
+        repos: Repositories,
+        library: SkillLibrary,
+        agents: AgentRegistry,
+        box: SecretBox,
+        allow_local_git: bool = False,
+    ) -> None:
         self.repos = repos
         self.library = library
         self.agents = agents
+        self.box = box
+        self.allow_local_git = allow_local_git  # local repositories, outside production
 
     async def list(self) -> list[dict[str, Any]]:
         return [self._view(s) for s in sorted(self.library.skills.values(), key=lambda s: s.name)]
@@ -64,6 +77,59 @@ class SkillAdmin:
         await self.save(folder, current.source)
         return await self.get(name)
 
+    async def import_zip(self, data: bytes) -> list[dict[str, Any]]:
+        """Every skill in the zip file; none is added when one cannot be."""
+        folders = read_zip(data)
+        for folder in folders:
+            self._check_free(folder.name)
+        for folder in folders:
+            await self.save(folder, "upload")
+        return [await self.get(f.name) for f in folders]
+
+    async def import_git(
+        self, repo: str, ref: str = "", path: str = "", token: str | None = None
+    ) -> list[dict[str, Any]]:
+        """The skill at `path` in the repository, or each skill under it; none is added when one cannot be."""
+        path = normalize_path(path) if path.strip("/ ") else ""
+        async with git.checkout(repo, ref, token or None, allow_local=self.allow_local_git) as co:
+            found = locate_skills(
+                co.root.joinpath(path) if path else co.root, PurePosixPath(path).name or None
+            )
+            sha = co.sha
+        if not found:
+            raise InvalidSkill(f"No SKILL.md in '{path or '/'}'")
+        for _, folder in found:
+            self._check_free(folder.name)
+        sealed = self.box.seal(token) if token else None
+        for rel, folder in found:
+            where = "/".join(p for p in (path, rel) if p)
+            origin = SkillOrigin(repo=repo.strip(), ref=ref, path=where, sha=sha)
+            await self.save(folder, "git", origin, git_token=sealed)
+        return [await self.get(f.name) for _, f in found]
+
+    async def sync(self, name: str) -> dict[str, Any]:
+        """Fetches the skill's ref again; its files are replaced when they changed (a new version)."""
+        skill = self._stored(name)
+        origin = skill.source_ref
+        if skill.source != "git" or origin is None:
+            raise HargentError(f"Skill '{name}' was not imported from Git", code="not_git")
+        sealed = await self.repos.skills.git_token(name)
+        token = self.box.open(sealed) if sealed else None
+        async with git.checkout(origin.repo, origin.ref, token, allow_local=self.allow_local_git) as co:
+            folder = co.root.joinpath(origin.path) if origin.path else co.root
+            if not (folder / "SKILL.md").is_file():
+                raise InvalidSkill(f"The repository no longer has a skill in '{origin.path or '/'}'")
+            [(_, found)] = locate_skills(folder, PurePosixPath(origin.path).name or None)
+            sha = co.sha
+        if found.name != name:
+            raise InvalidSkill(f"The skill in '{origin.path or '/'}' is now named '{found.name}'")
+        origin = origin.model_copy(update={"sha": sha})
+        if found.files == await self.library.files(name):
+            self.library.put(await self.repos.skills.update(name, source_ref=origin.model_dump()))
+            return {**await self.get(name), "changed": False}
+        await self.save(found, "git", origin)
+        return {**await self.get(name), "changed": True}
+
     async def set_enabled(self, name: str, enabled: bool) -> dict[str, Any]:
         self._stored(name)
         self.library.put(await self.repos.skills.update(name, enabled=enabled))
@@ -84,9 +150,11 @@ class SkillAdmin:
         source: SkillSource,
         origin: SkillOrigin | None = None,
         plugin_id: str | None = None,
+        **extra: Any,
     ) -> Skill:
         """Create the skill, or replace its files (its version goes up)."""
         fields: dict[str, Any] = {
+            **extra,
             "description": folder.description,
             "source": source,
             "source_ref": origin.model_dump() if origin else None,

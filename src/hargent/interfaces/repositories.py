@@ -184,6 +184,10 @@ class SkillRepo(Protocol):
         """Every file of the skill, by path."""
         ...
 
+    async def git_token(self, name: str) -> str | None:
+        """The sealed access token of a skill imported from a private repository."""
+        ...
+
     async def create(self, files: dict[str, bytes], **fields: Any) -> Skill: ...
     async def update(self, name: str, /, files: dict[str, bytes] | None = None, **fields: Any) -> Skill:
         """`files` replace every file when given. Increments `version` when the files change."""

@@ -272,6 +272,7 @@ class SkillRecord(Record, Base):
     description: Mapped[str] = mapped_column(Text, default="")
     source: Mapped[str] = mapped_column(String(16))  # editor | upload | git | plugin
     source_ref: Mapped[dict[str, Any] | None] = mapped_column(default=None)  # repo, ref, path, sha
+    git_token: Mapped[str | None] = mapped_column(Text, default=None)  # sealed; for private repositories
     plugin_id: Mapped[str | None] = mapped_column(String(36), default=None, index=True)
     model_invocable: Mapped[bool] = mapped_column(default=True)
     user_invocable: Mapped[bool] = mapped_column(default=True)

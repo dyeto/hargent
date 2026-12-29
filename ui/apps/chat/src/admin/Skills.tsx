@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { Upload } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { go } from "../lib/router";
 import { admin, type Skill, type SkillDetail, type SkillSource } from "./api";
-import { AddButton, Badge, danger, ErrorText, Field, input, List, message, PageHeader, primary, Row, secondary, Section, Tabs, Toggle } from "./ui";
+import { AddButton, Badge, danger, ErrorText, Field, input, List, message, Modal, PageHeader, primary, Row, secondary, Section, Tabs, Toggle } from "./ui";
 
 const TEMPLATE = `---
 name: my-skill
@@ -34,14 +35,58 @@ function SkillBadges({ skill }: { skill: Skill }) {
 export function SkillList() {
   const [skills, setSkills] = useState<Skill[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const zip = useRef<HTMLInputElement>(null);
+  const reload = () => admin.skills().then(setSkills, (e) => setError(message(e)));
   useEffect(() => {
-    admin.skills().then(setSkills, (e) => setError(message(e)));
+    void reload();
   }, []);
+  const added = (list: SkillDetail[]) => {
+    setNotice(`Added ${list.map((s) => s.name).join(", ")}.`);
+    void reload();
+  };
+  const upload = async (file: File | undefined) => {
+    if (!file) return;
+    setError(null);
+    setNotice(null);
+    try {
+      added(await admin.uploadSkills(file));
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      if (zip.current) zip.current.value = "";
+    }
+  };
   return (
     <>
-      <PageHeader title="Skills" action={<AddButton label="New skill" to="/settings/skills/new" />}>
+      <PageHeader
+        title="Skills"
+        action={
+          <div className="flex items-center gap-2">
+            <input ref={zip} type="file" accept=".zip,application/zip" className="hidden" aria-label="Zip file" onChange={(e) => upload(e.target.files?.[0])} />
+            <button className={`${secondary} flex items-center gap-1`} onClick={() => zip.current?.click()}>
+              <Upload className="size-4" /> Upload zip
+            </button>
+            <button className={secondary} onClick={() => setImporting(true)}>
+              Import from Git
+            </button>
+            <AddButton label="New skill" to="/settings/skills/new" />
+          </div>
+        }
+      >
         <p className="mt-1 text-sm text-zinc-500">Instructions and files agents read when a task calls for them.</p>
       </PageHeader>
+      {importing && (
+        <GitImport
+          onClose={() => setImporting(false)}
+          onDone={(list) => {
+            setImporting(false);
+            added(list);
+          }}
+        />
+      )}
+      {notice && <p className="mb-3 text-sm text-emerald-700" role="status">{notice}</p>}
       <ErrorText error={error} />
       {skills && (
         <List empty="No skills yet.">
@@ -57,6 +102,51 @@ export function SkillList() {
         </List>
       )}
     </>
+  );
+}
+
+function GitImport({ onClose, onDone }: { onClose: () => void; onDone: (skills: SkillDetail[]) => void }) {
+  const [form, setForm] = useState({ repo: "", ref: "", path: "", token: "" });
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const set = (patch: Partial<typeof form>) => setForm({ ...form, ...patch });
+  const run = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      onDone(await admin.importSkills({ ...form, token: form.token || null }));
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal title="Import from Git" onClose={onClose} wide>
+      <div className="space-y-3">
+        <Field label="Repository" hint="https://… URL">
+          <input className={input} autoFocus value={form.repo} onChange={(e) => set({ repo: e.target.value })} placeholder="https://github.com/org/skills.git" />
+        </Field>
+        <Field label="Ref" hint="Branch, tag or commit. Empty: the default branch.">
+          <input className={input} value={form.ref} onChange={(e) => set({ ref: e.target.value })} placeholder="main" />
+        </Field>
+        <Field label="Path" hint="A skill folder, or a folder whose sub-folders are skills (each one is imported). Empty: the repository root.">
+          <input className={input} value={form.path} onChange={(e) => set({ path: e.target.value })} placeholder="skills" />
+        </Field>
+        <Field label="Access token" hint="For a private repository. Stored encrypted, used by Sync.">
+          <input className={input} type="password" autoComplete="off" value={form.token} onChange={(e) => set({ token: e.target.value })} />
+        </Field>
+        <ErrorText error={error} />
+        <div className="flex justify-end gap-2">
+          <button className={secondary} onClick={onClose}>
+            Cancel
+          </button>
+          <button className={primary} disabled={busy || !form.repo.trim()} onClick={run}>
+            {busy ? "Importing…" : "Import"}
+          </button>
+        </div>
+      </div>
+    </Modal>
   );
 }
 
@@ -164,7 +254,7 @@ function SkillDetails({ name }: { name: string }) {
       <Tabs tabs={TABS} value={tab} onChange={setTab} />
       {tab === "skill" && <FileEditor skill={skill} path="SKILL.md" onSaved={setSkill} />}
       {tab === "files" && <Files skill={skill} onSaved={setSkill} />}
-      {tab === "source" && <Source skill={skill} />}
+      {tab === "source" && <Source skill={skill} onSynced={setSkill} />}
       {tab === "used" && (
         <List empty="No agent uses this skill.">
           {skill.used_by.map((agent) => (
@@ -328,11 +418,29 @@ function Files({ skill, onSaved }: { skill: SkillDetail; onSaved: (s: SkillDetai
   );
 }
 
-function Source({ skill }: { skill: SkillDetail }) {
+function Source({ skill, onSynced }: { skill: SkillDetail; onSynced: (s: SkillDetail) => void }) {
   const ref = skill.source_ref;
+  const [status, setStatus] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const sync = async () => {
+    setBusy(true);
+    setError(null);
+    setStatus(null);
+    try {
+      const { skill: next, changed } = await admin.syncSkill(skill.name);
+      onSynced(next);
+      setStatus(changed ? `Updated: version ${next.version}.` : "Already up to date.");
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <Section title={SOURCE_LABEL[skill.source]}>
       {ref ? (
+        <>
         <dl className="grid grid-cols-[8rem_1fr] gap-y-1 text-sm">
           <dt className="text-zinc-500">Repository</dt>
           <dd className="break-all">{ref.repo}</dd>
@@ -343,6 +451,16 @@ function Source({ skill }: { skill: SkillDetail }) {
           <dt className="text-zinc-500">Commit</dt>
           <dd className="font-mono text-xs">{ref.sha.slice(0, 12)}</dd>
         </dl>
+        {skill.stored && (
+          <div className="flex items-center gap-3">
+            <button className={secondary} disabled={busy} onClick={sync}>
+              {busy ? "Syncing…" : "Sync"}
+            </button>
+            {status && <span className="text-sm text-zinc-600" role="status">{status}</span>}
+          </div>
+        )}
+        <ErrorText error={error} />
+        </>
       ) : (
         <p className="text-sm text-zinc-600">
           {skill.source === "editor" && "Written in the editor."}

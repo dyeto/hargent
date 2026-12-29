@@ -94,6 +94,15 @@ class SkillInput(_Input):
     remove: list[str] = Field(default_factory=list)
 
 
+class SkillGitImport(_Input):
+    """A skill folder in a Git repository, or a folder whose sub-folders are skills."""
+
+    repo: str
+    ref: str = ""
+    path: str = ""
+    token: str | None = None
+
+
 class SkillEnabled(_Input):
     enabled: bool
 

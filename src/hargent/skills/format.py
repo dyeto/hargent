@@ -125,13 +125,19 @@ def read_folder(root: Path) -> dict[str, bytes]:
 def find_skills(root: Path) -> list[SkillFolder]:
     """The skills in a folder: the folder itself when it has a `SKILL.md`, otherwise each sub-folder that has
     one (searched at any depth)."""
+    return [skill for _, skill in locate_skills(root, root.name)]
+
+
+def locate_skills(root: Path, name: str | None) -> list[tuple[str, SkillFolder]]:
+    """`find_skills` with each skill's folder relative to `root` (`""` for `root` itself). `name`: the name
+    `root` stands for, which a skill at the root must have (None: any name)."""
     if root.is_symlink():
         raise InvalidSkill(f"'{root.name}' is a link; skills cannot contain links")
     if not root.is_dir():
-        raise InvalidSkill(f"'{root}' is not a folder")
+        raise InvalidSkill(f"'{name or root.name}' is not a folder")
     if (root / "SKILL.md").is_file():
-        return [check(read_folder(root), root.name)]
-    found: list[SkillFolder] = []
+        return [("", check(read_folder(root), name))]
+    found: list[tuple[str, SkillFolder]] = []
     for skill_md in sorted(root.rglob("SKILL.md")):
         rel = skill_md.parent.relative_to(root)
         if ".git" in rel.parts:
@@ -140,8 +146,8 @@ def find_skills(root: Path) -> list[SkillFolder]:
             continue  # a file of another skill
         if any(root.joinpath(*rel.parts[:i]).is_symlink() for i in range(1, len(rel.parts) + 1)):
             raise InvalidSkill(f"'{rel.as_posix()}' is inside a link; skills cannot contain links")
-        found.append(check(read_folder(skill_md.parent), skill_md.parent.name))
-    names = [s.name for s in found]
+        found.append((rel.as_posix(), check(read_folder(skill_md.parent), skill_md.parent.name)))
+    names = [s.name for _, s in found]
     if duplicates := sorted({n for n in names if names.count(n) > 1}):
         raise InvalidSkill(f"Two skills are named {duplicates}")
     return found

@@ -26,6 +26,7 @@ def upgrade() -> None:
     sa.Column('description', sa.Text(), nullable=False),
     sa.Column('source', sa.String(length=16), nullable=False),
     sa.Column('source_ref', sa.JSON(), nullable=True),
+    sa.Column('git_token', sa.Text(), nullable=True),
     sa.Column('plugin_id', sa.String(length=36), nullable=True),
     sa.Column('model_invocable', sa.Boolean(), nullable=False),
     sa.Column('user_invocable', sa.Boolean(), nullable=False),

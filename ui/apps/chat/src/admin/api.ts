@@ -1,3 +1,4 @@
+import { HargentApiError } from "@hargent/react";
 import { client } from "../client";
 
 export type Source = "code" | "file" | "admin";
@@ -209,6 +210,23 @@ export const admin = {
   setSkillEnabled: async (name: string, enabled: boolean) =>
     (await r<{ skill: SkillDetail }>("PUT", `/api/admin/skills/${enc(name)}/enabled`, { enabled })).skill,
   deleteSkill: (name: string) => r("DELETE", `/api/admin/skills/${enc(name)}`),
+  /** Every skill in the zip file (one skill, or several skill folders). */
+  uploadSkills: async (file: Blob) => {
+    const csrf = document.cookie.match(/(?:^|; )hargent_csrf=([^;]*)/)?.[1];
+    const res = await fetch("/api/admin/skills/import/zip", {
+      method: "POST",
+      credentials: "include",
+      headers: { "content-type": "application/zip", ...(csrf ? { "x-csrf-token": decodeURIComponent(csrf) } : {}) },
+      body: file,
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new HargentApiError(res.status, json?.error?.code ?? "http_error", json?.error?.message ?? res.statusText);
+    return (json as { skills: SkillDetail[] }).skills;
+  },
+  /** The skill at `path` in a Git repository, or each skill under it. */
+  importSkills: async (body: { repo: string; ref: string; path: string; token: string | null }) =>
+    (await r<{ skills: SkillDetail[] }>("POST", "/api/admin/skills/import/git", body)).skills,
+  syncSkill: (name: string) => r<{ skill: SkillDetail; changed: boolean }>("POST", `/api/admin/skills/${enc(name)}/sync`),
   skillFile: async (name: string, path: string) => {
     const res = await fetch(`/api/admin/skills/${enc(name)}/files/${path.split("/").map(enc).join("/")}`, { credentials: "same-origin" });
     if (!res.ok) throw new Error(`Cannot read ${path} (${res.status})`);

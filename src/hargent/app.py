@@ -259,7 +259,7 @@ class Hargent:
             sessions=sessions,
             auth=auth,
             admin=admin,
-            skill_admin=SkillAdmin(repos, skills, registry),
+            skill_admin=SkillAdmin(repos, skills, registry, box, allow_local_git=s.env != "production"),
         )
         self._app: FastAPI | None = None
 

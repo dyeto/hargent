@@ -11,6 +11,7 @@ from deepagents.backends.protocol import (
     DeleteResult,
     EditResult,
     FileUploadResponse,
+    LsResult,
     WriteResult,
 )
 from deepagents.backends.utils import create_file_data
@@ -25,10 +26,12 @@ READ_ONLY = "Skills are read-only: files under /skills/ cannot be changed"
 
 
 class SkillsBackend(StateBackend):
-    """The agent's skill files (by path, e.g. `/release-notes/SKILL.md`), read-only."""
+    """The agent's skill files (by path, e.g. `/release-notes/SKILL.md`), read-only. Listing the top folder
+    leaves out `hidden` skills (the ones only users choose), whose files stay readable."""
 
-    def __init__(self, files: dict[str, bytes]) -> None:
+    def __init__(self, files: dict[str, bytes], hidden: set[str] | None = None) -> None:
         super().__init__()
+        self._hidden = {f"/{name}/" for name in hidden or set()}
         self._files: dict[str, Any] = {}
         for path, content in files.items():
             try:
@@ -40,6 +43,15 @@ class SkillsBackend(StateBackend):
 
     def _read_files(self) -> dict[str, Any]:
         return self._files
+
+    def ls(self, path: str) -> LsResult:
+        result = super().ls(path)
+        if result.entries is not None and path.rstrip("/") == "":
+            result.entries = [e for e in result.entries if e["path"] not in self._hidden]
+        return result
+
+    async def als(self, path: str) -> LsResult:
+        return self.ls(path)
 
     def _send_files_update(self, update: dict[str, Any]) -> None:
         raise PermissionError(READ_ONLY)
@@ -77,7 +89,8 @@ class SkillsBackend(StateBackend):
 
 def skills_backend(skills: AgentSkills) -> BackendProtocol:
     """The agent's files: its state, and its skills under `/skills/`."""
-    return CompositeBackend(default=StateBackend(), routes={SKILLS_ROOT: SkillsBackend(skills.files)})
+    hidden = {s.name for s in skills.skills if not s.model_invocable}
+    return CompositeBackend(default=StateBackend(), routes={SKILLS_ROOT: SkillsBackend(skills.files, hidden)})
 
 
 class AgentSkillsMiddleware(SkillsMiddleware):

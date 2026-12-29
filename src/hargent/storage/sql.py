@@ -672,6 +672,10 @@ class SqlSkillRepo(_Repo):
             )
             return {path: content for path, content in rows}
 
+    async def git_token(self, name: str) -> str | None:
+        async with self.uow.session() as s:
+            return await s.scalar(select(t.SkillRecord.git_token).where(*self._where(name)))
+
     async def create(self, files: dict[str, bytes], **fields: Any) -> Skill:
         async with self.uow.session() as s:
             row = t.SkillRecord(tenant_id=self.tenant_id, version=1, **fields)

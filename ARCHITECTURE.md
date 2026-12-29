@@ -396,7 +396,7 @@ deepagents is used as a **graph factory**: `create_deep_agent(...)` returns a st
   - default → `ThreadSandboxBackend` (if sandbox enabled) or `StateBackend`
   - `/skills/` → `SkillsBackend`: read-only, the agent's skills from `SkillProvider.files_for`
   - `/memories/` → `StoreBackend` with a namespace factory `(tenant, user)`
-- `skills=["/skills/"]`: deepagents' `SkillsMiddleware` lists the skills the model may choose and the model reads them with `read_file`
+- `AgentSkillsMiddleware` (deepagents' `SkillsMiddleware` on the agent's skills) lists the skills the model may choose and puts the *Always apply* ones in the system prompt; the model reads skills with `read_file`. Subagents get no skills.
 - `subagents` from the spec
 - `interrupt_on` computed from approval rules (`PolicyProvider.interrupt_on(catalog)`), see 10
 - `checkpointer`, `store` from `CheckpointStore`
