@@ -86,8 +86,12 @@ same JSON files as Claude Code plugins, so existing plugins and catalogs work as
   `skills/<name>/SKILL.md`, and `.mcp.json` (`mcpServers`: `url` and `headers` for HTTP and SSE servers,
   `command`, `args` and `env` for stdio ones; `${VAR}` stands for a value to fill in).
 - `.claude-plugin/plugin.json` is accepted too; when a plugin has both, `.hargent-plugin/` is used.
-- `.hargent-plugin/settings.json` (optional) adds what only Hargent uses: `approval_rules` and per-server
-  settings (`auth_type`, `oauth`, `tool_filter`).
+- `.hargent-plugin/settings.json` (optional) adds what only Hargent uses: `approval_rules` (by server) and
+  per-server settings in `servers` (`auth_type`, `oauth`, `api_key`, `obo`).
+- HTTP and SSE servers are installed; stdio servers (they would run a command on the server) and
+  `tool_filter` are listed as not used.
+- The values of `${VAR}`s are filled in on the plugin's page, stored encrypted with the plugin, and kept
+  across updates.
 - Other parts of a plugin (commands, agents, hooks, …) are not used; the plugin's page lists them.
 - A plugin without a `version` is versioned by its Git commit.
 

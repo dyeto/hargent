@@ -646,6 +646,11 @@ class SqlMcpServerRepo(_NamedRepo):
     domain = d.StoredMcpServer
 
 
+class SqlPluginRepo(_NamedRepo):
+    table = t.PluginRecord
+    domain = d.StoredPlugin
+
+
 class SqlSkillRepo(_Repo):
     def _where(self, name: str) -> Any:
         return (t.SkillRecord.tenant_id == self.tenant_id, t.SkillRecord.name == name)
@@ -1114,6 +1119,7 @@ class SqlRepositories:
         self.feedback = SqlFeedbackRepo(self._uow, tenant_id)
         self.agents = SqlAgentRepo(self._uow, tenant_id)
         self.mcp_servers = SqlMcpServerRepo(self._uow, tenant_id)
+        self.plugins = SqlPluginRepo(self._uow, tenant_id)
         self.skills = SqlSkillRepo(self._uow, tenant_id)
         self.model_providers = SqlModelProviderRepo(self._uow, tenant_id)
         self.usage = SqlUsageRepo(self._uow, tenant_id)

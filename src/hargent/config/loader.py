@@ -93,6 +93,10 @@ class AgentEntry(AgentSpec):
         )
 
 
+class PluginsConfig(_Strict):
+    catalogs: list[str] = Field(default_factory=list)  # folders (relative to this file) or Git URLs
+
+
 class HargentConfig(_Strict):
     default_model: str | None = None
     models: list[ModelProviderConfig] = Field(default_factory=list)
@@ -102,6 +106,7 @@ class HargentConfig(_Strict):
     default_approval: list[str] | None = None  # rules for tools whose source has no `approval` list
     chat: ChatSettings | None = None
     skill_folders: list[str] = Field(default_factory=list)  # folders of skills, relative to this file
+    plugins: PluginsConfig = Field(default_factory=PluginsConfig)
 
     def build_agents(self) -> list[Agent]:
         return [a.to_agent() for a in self.agents]
@@ -138,6 +143,7 @@ def load_config(path: str | Path, env_file: str | Path | None = ".env") -> Harge
                 raise ConfigError(f"{path}: login[{i}].options: {_describe(exc)}") from None
     base = path.resolve().parent
     config.skill_folders = [str(base / folder) for folder in config.skill_folders]
+    config.plugins.catalogs = [c if "://" in c else str(base / c) for c in config.plugins.catalogs]
     return config
 
 

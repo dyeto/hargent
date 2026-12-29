@@ -259,8 +259,25 @@ class McpServerRecord(Record, Base):
     approval: Mapped[list[Any] | None] = mapped_column(default=None)
     timeout_s: Mapped[float] = mapped_column(Float, default=30.0)
     version: Mapped[int] = mapped_column(default=1)
+    plugin_id: Mapped[str | None] = mapped_column(String(36), default=None, index=True)
+    enabled: Mapped[bool] = mapped_column(default=True)
 
     __table_args__ = (Index("uq_mcp_servers_tenant_name", "tenant_id", "name", unique=True),)
+
+
+class PluginRecord(Record, Base):
+    """An installed plugin; its MCP servers and skills point to it with `plugin_id`."""
+
+    __tablename__ = "plugins"
+    __table_args__ = (Index("uq_plugins_tenant_name", "tenant_id", "name", unique=True),)
+    name: Mapped[str] = mapped_column(String(64))
+    description: Mapped[str] = mapped_column(Text, default="")
+    release: Mapped[str] = mapped_column(String(100), default="")  # the plugin's version
+    catalog: Mapped[str] = mapped_column(String(200), default="")
+    manifest: Mapped[dict[str, Any]] = mapped_column(default=dict)  # servers, skills, unused parts
+    values: Mapped[str | None] = mapped_column(Text, default=None)  # sealed JSON: values filled in
+    enabled: Mapped[bool] = mapped_column(default=True)
+    version: Mapped[int] = mapped_column(default=1)
 
 
 class SkillRecord(Record, Base):

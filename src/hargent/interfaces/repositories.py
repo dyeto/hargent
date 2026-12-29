@@ -24,6 +24,7 @@ from hargent.domain.models import (
     StoredMcpServer,
     StoredModelProvider,
     StoredOAuthFlow,
+    StoredPlugin,
     Thread,
     User,
 )
@@ -172,6 +173,16 @@ class McpServerRepo(Protocol):
         """Also increments `version` (connections and tool catalogs are keyed by it)."""
         ...
 
+    async def delete(self, name: str) -> None: ...
+
+
+class PluginRepo(Protocol):
+    """Installed plugins."""
+
+    async def list(self) -> list[StoredPlugin]: ...
+    async def get(self, name: str) -> StoredPlugin | None: ...
+    async def create(self, **fields: Any) -> StoredPlugin: ...
+    async def update(self, name: str, /, **fields: Any) -> StoredPlugin: ...
     async def delete(self, name: str) -> None: ...
 
 
@@ -324,6 +335,7 @@ class Repositories(Protocol):
     feedback: FeedbackRepo
     agents: AgentRepo
     mcp_servers: McpServerRepo
+    plugins: PluginRepo
     skills: SkillRepo
     model_providers: ModelProviderRepo
     usage: UsageRepo

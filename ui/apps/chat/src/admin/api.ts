@@ -1,7 +1,7 @@
 import { HargentApiError } from "@hargent/react";
 import { client } from "../client";
 
-export type Source = "code" | "file" | "admin";
+export type Source = "code" | "file" | "admin" | "plugin";
 export type ModelPrice = { input: number; output: number; cache_read: number | null; cache_write: number | null };
 export type ModelEntry = { key: string; title: string; price?: ModelPrice | null };
 
@@ -35,6 +35,8 @@ export type McpServer = {
   timeout_s: number;
   source: Source;
   editable: boolean;
+  /** False: agents get no tools from it (a plugin's server that is disabled or needs a value). */
+  enabled: boolean;
   version: number;
 };
 
@@ -130,6 +132,33 @@ export type AgentInput = {
   human_in_the_loop: { ask_user: boolean };
   subagents: SubagentSpec[];
   skills: SkillRef[];
+};
+
+/** A plugin a catalog offers. */
+export type PluginOffer = {
+  name: string;
+  description: string;
+  version: string;
+  author: string;
+  servers: string[];
+  skills: string[];
+  /** Parts of the plugin Hargent does not use. */
+  unused: string[];
+  catalog: string;
+  installed: string | null;
+};
+export type PluginChanges = { added: string[]; changed: string[]; removed: string[] };
+export type Plugin = {
+  name: string;
+  description: string;
+  version: string;
+  author: string;
+  catalog: string;
+  enabled: boolean;
+  servers: { name: string; enabled: boolean; values: { name: string; filled: boolean }[] }[];
+  skills: { name: string; enabled: boolean }[];
+  unused: string[];
+  update: { version: string; changes: { servers: PluginChanges; skills: PluginChanges } } | null;
 };
 
 export type AdminUser = {
@@ -232,6 +261,18 @@ export const admin = {
     if (!res.ok) throw new Error(`Cannot read ${path} (${res.status})`);
     return res.text();
   },
+
+  plugins: async () => (await r<{ plugins: Plugin[] }>("GET", "/api/admin/plugins")).plugins,
+  pluginCatalog: () =>
+    r<{ plugins: PluginOffer[]; errors: { catalog: string; plugin: string; message: string }[] }>("GET", "/api/admin/plugins/catalog"),
+  installPlugin: async (name: string) => (await r<{ plugin: Plugin }>("POST", "/api/admin/plugins/install", { name })).plugin,
+  updatePlugin: async (name: string) => (await r<{ plugin: Plugin }>("POST", `/api/admin/plugins/${enc(name)}/update`)).plugin,
+  setPluginEnabled: async (name: string, enabled: boolean) =>
+    (await r<{ plugin: Plugin }>("PUT", `/api/admin/plugins/${enc(name)}/enabled`, { enabled })).plugin,
+  /** Values for the plugin's ${VAR}s; an empty value keeps the stored one. */
+  setPluginValues: async (name: string, values: Record<string, string>) =>
+    (await r<{ plugin: Plugin }>("PUT", `/api/admin/plugins/${enc(name)}/values`, { values })).plugin,
+  uninstallPlugin: (name: string) => r("DELETE", `/api/admin/plugins/${enc(name)}`),
 
   groups: async () => (await r<{ groups: Group[] }>("GET", "/api/admin/groups")).groups,
   searchGroups: async (q: string, limit = 20) =>

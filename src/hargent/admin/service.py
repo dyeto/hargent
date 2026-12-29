@@ -50,7 +50,7 @@ from hargent.skills.library import SkillLibrary
 
 log = logging.getLogger(__name__)
 
-Source = Literal["code", "file", "admin"]
+Source = Literal["code", "file", "admin", "plugin"]
 Kind = Literal["agent", "mcp_server", "model_provider"]
 LOOPBACK = {"localhost", "127.0.0.1", "::1"}
 TEST_TIMEOUT_S = 20
@@ -77,6 +77,7 @@ class AdminService:
         self.agents = agents
         self.declared = declared  # kind → name → "code" | "file"
         self.skills = skills
+        self.plugin_servers: set[str] = set()  # MCP servers installed by plugins (read-only)
         agents.load_spec = repos.agents.spec
 
     # --- startup ---------------------------------------------------------------------------------
@@ -91,6 +92,10 @@ class AdminService:
         for s in await self.repos.mcp_servers.list():
             if not self._shadowed("mcp_server", s.name):
                 await self.mcp.put(self._server(s))
+                if s.plugin_id:
+                    self.plugin_servers.add(s.name)
+                if not s.enabled:
+                    self.mcp.disabled.add(s.name)
         self.agents.access = await self.repos.acl.list("agent", "use")
         for a in await self.repos.agents.list():
             if self._shadowed("agent", a.name):
@@ -241,10 +246,45 @@ class AdminService:
     # --- MCP servers -----------------------------------------------------------------------------
 
     async def list_servers(self) -> list[dict[str, Any]]:
-        return [
-            self._server_view(s, self.declared["mcp_server"].get(name, "admin"))
-            for name, s in self.mcp.servers.items()
-        ]
+        return [self._server_view(s, self._server_source(name)) for name, s in self.mcp.servers.items()]
+
+    def _server_source(self, name: str) -> Source:
+        if name in self.plugin_servers:
+            return "plugin"
+        return self.declared["mcp_server"].get(name, "admin")
+
+    async def put_plugin_server(self, server: McpServer, plugin_id: str, *, enabled: bool) -> None:
+        """Create or replace an MCP server of a plugin; a disabled one gives agents no tools."""
+        if server.url and "${" not in server.url:
+            self._check_url(server.url)
+        fields = {**self._server_fields(server), "plugin_id": plugin_id, "enabled": enabled}
+        current = await self.repos.mcp_servers.get(server.name)
+        if current is None:
+            stored = await self.repos.mcp_servers.create(**fields)
+        else:
+            stored = await self.repos.mcp_servers.update(server.name, **fields)
+            if _sign_in(self._server(current)) != _sign_in(server):
+                await self.repos.credentials.delete_server(server.name)
+                await self.repos.oauth_clients.delete(server.name)
+        await self.mcp.put(server.model_copy(update={"version": stored.version}))
+        self.plugin_servers.add(server.name)
+        if enabled:
+            self.mcp.disabled.discard(server.name)
+        else:
+            self.mcp.disabled.add(server.name)
+        self.agents.invalidate()
+
+    async def remove_plugin_server(self, name: str) -> None:
+        """Remove an MCP server of a plugin and the users' credentials for it."""
+        await self.repos.mcp_servers.delete(name)
+        await self.repos.credentials.delete_server(name)
+        await self.repos.oauth_clients.delete(name)
+        await self.mcp.remove(name)
+        self.plugin_servers.discard(name)
+        self.agents.invalidate()
+
+    def server_free(self, name: str) -> bool:
+        return name not in self.mcp.servers and name not in self.declared["mcp_server"]
 
     async def create_server(self, data: McpServerInput) -> dict[str, Any]:
         await self._check_free("mcp_server", data.name, self.repos.mcp_servers.get)
@@ -255,6 +295,7 @@ class AdminService:
         return self._server_view(self.mcp.server(data.name), "admin")
 
     async def update_server(self, name: str, data: McpServerInput) -> dict[str, Any]:
+        self._not_plugin(name)
         current = await self._stored(name, data.name, self.repos.mcp_servers.get, "mcp_server")
         before = self._server(current)
         server = self._server_from_input(data, before)
@@ -268,6 +309,7 @@ class AdminService:
         return self._server_view(self.mcp.server(name), "admin")
 
     async def delete_server(self, name: str) -> None:
+        self._not_plugin(name)
         await self._stored(name, name, self.repos.mcp_servers.get, "mcp_server")
         users = [
             a.name for a in self.agents.agents.values() if any(r.server == name for r in a.spec.tools.mcp)
@@ -279,6 +321,12 @@ class AdminService:
         await self.repos.oauth_clients.delete(name)
         await self.mcp.remove(name)
         self.agents.invalidate()
+
+    def _not_plugin(self, name: str) -> None:
+        if name in self.plugin_servers:
+            raise Conflict(
+                f"MCP server '{name}' comes from a plugin: change it on the plugin's page", code="read_only"
+            )
 
     async def test_server(self, data: McpServerInput) -> dict[str, Any]:
         """Connect with the given settings (nothing is saved) and list the server's tools."""
@@ -414,6 +462,7 @@ class AdminService:
             "timeout_s": s.timeout_s,
             "source": source,
             "editable": source == "admin",
+            "enabled": s.name not in self.mcp.disabled,
             "version": s.version,
         }
 
@@ -564,11 +613,16 @@ class AdminService:
 
     def _warnings(self, agent: AnyAgent) -> list[str]:
         """What the agent uses that is missing or disabled."""
-        if self.skills is None:
-            return []
-        return [
-            f"Skill '{name}' is missing or disabled" for name in self.skills.unavailable(agent.spec.skills)
+        warnings = [
+            f"MCP server '{r.server}' is missing or disabled"
+            for r in agent.spec.tools.mcp
+            if r.server not in self.mcp.servers or r.server in self.mcp.disabled
         ]
+        if self.skills is not None:
+            warnings += [
+                f"Skill '{n}' is missing or disabled" for n in self.skills.unavailable(agent.spec.skills)
+            ]
+        return warnings
 
     # --- usage -----------------------------------------------------------------------------------
 

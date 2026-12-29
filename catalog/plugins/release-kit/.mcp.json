@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "release-tickets": {
+      "type": "http",
+      "url": "http://localhost:9100/mcp",
+      "headers": {"Authorization": "Bearer ${TICKETS_TOKEN}"}
+    }
+  }
+}

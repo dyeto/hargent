@@ -23,6 +23,7 @@ from hargent.api.admin import router as admin_router
 from hargent.api.auth import build_auth_router
 from hargent.api.connections import router as connections_router
 from hargent.api.deps import DEV_USER
+from hargent.api.plugins import router as plugins_router
 from hargent.api.skills import router as skills_router
 from hargent.api.v1 import router as v1_router
 from hargent.auth.identity_tokens import IdentityTokens
@@ -55,6 +56,7 @@ from hargent.interfaces.repositories import Repositories
 from hargent.mcp.connections import Connections
 from hargent.mcp.pool import SessionPool
 from hargent.mcp.provider import McpToolProvider
+from hargent.plugins.service import PluginAdmin
 from hargent.runtime.models import DefaultModelProvider
 from hargent.runtime.registry import AgentRegistry
 from hargent.runtime.tools import DefaultToolProvider
@@ -92,6 +94,7 @@ class Services:
     auth: AuthService
     admin: AdminService
     skill_admin: SkillAdmin
+    plugins: PluginAdmin
 
 
 class Hargent:
@@ -227,6 +230,7 @@ class Hargent:
                 registry.invalidate()
 
         connections.identity.on_kept = obo_tools
+        skill_admin = SkillAdmin(repos, skills, registry, box, allow_local_git=s.env != "production")
         admin = AdminService(
             repos,
             box,
@@ -260,7 +264,15 @@ class Hargent:
             sessions=sessions,
             auth=auth,
             admin=admin,
-            skill_admin=SkillAdmin(repos, skills, registry, box, allow_local_git=s.env != "production"),
+            skill_admin=skill_admin,
+            plugins=PluginAdmin(
+                repos,
+                admin,
+                skill_admin,
+                box,
+                s.plugin_catalog_list + file.plugins.catalogs,
+                allow_local_git=s.env != "production",
+            ),
         )
         self._app: FastAPI | None = None
 
@@ -300,6 +312,7 @@ class Hargent:
         app.include_router(v1_router)
         app.include_router(admin_router)
         app.include_router(skills_router)
+        app.include_router(plugins_router)
         app.include_router(connections_router)
 
         @app.get("/healthz", include_in_schema=False)

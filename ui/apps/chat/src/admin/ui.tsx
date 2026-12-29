@@ -43,7 +43,7 @@ export function AddButton({ label, to }: { label: string; to: string }) {
 
 export function SourceBadge({ source }: { source: Source }) {
   if (source === "admin") return null;
-  return <Badge>{source === "code" ? "Code" : "hargent.yaml"}</Badge>;
+  return <Badge>{{ code: "Code", file: "hargent.yaml", plugin: "Plugin" }[source]}</Badge>;
 }
 
 export function Badge({ children, tone = "zinc" }: { children: ReactNode; tone?: "zinc" | "amber" | "red" | "green" }) {
@@ -60,7 +60,9 @@ export function ReadOnlyNotice({ source }: { source: Source }) {
   if (source === "admin") return null;
   return (
     <p className="mb-4 rounded-lg bg-zinc-100 px-3 py-2 text-sm text-zinc-600">
-      Declared in {source === "code" ? "code" : "hargent.yaml"}: read-only here.
+      {source === "plugin"
+        ? "Installed by a plugin: read-only here. Fill in its values and enable it on the plugin's page (Settings → Plugins)."
+        : `Declared in ${source === "code" ? "code" : "hargent.yaml"}: read-only here.`}
     </p>
   );
 }
