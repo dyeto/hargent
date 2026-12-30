@@ -63,15 +63,22 @@ function Catalog({ onInstalled }: { onInstalled: () => void }) {
               badges={
                 <>
                   <Badge>{p.version}</Badge>
-                  {p.installed && <Badge tone="green">Installed</Badge>}
+                  {p.installed && <Badge tone="green">{p.installed === p.version ? "Installed" : `Installed ${p.installed}`}</Badge>}
+                  {p.installed && p.installed !== p.version && <Badge tone="amber">Update available: {p.version}</Badge>}
                 </>
               }
               meta={[p.description, contents(p.servers, p.skills), p.unused.length ? `not used: ${p.unused.join(", ")}` : ""].filter(Boolean).join(" · ")}
               actions={
-                !p.installed && (
+                !p.installed ? (
                   <button className={primary} disabled={busy !== null} onClick={() => install(p.name)}>
                     {busy === p.name ? "Installing…" : "Install"}
                   </button>
+                ) : (
+                  p.installed !== p.version && (
+                    <button className={secondary} onClick={() => go(`/settings/plugins/${encodeURIComponent(p.name)}`)}>
+                      Open
+                    </button>
+                  )
                 )
               }
             />

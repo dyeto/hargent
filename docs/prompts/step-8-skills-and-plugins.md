@@ -16,6 +16,10 @@ and reads the rest when it needs it.
   path (a skill folder, or a folder whose sub-folders are skills: each one is imported), optional access
   token for private repositories (stored encrypted). Each skill keeps `repo`, `ref`, `path` and the commit
   `sha`. **Sync** fetches the ref again and updates the skills whose files changed.
+- **Choosing what to import** (zip and Git): *Find skills* lists every skill found (name, description,
+  folder); a name already used shows **Exists** and an invalid skill **Invalid** with the reason, and
+  neither can be checked. *Import N skills* imports the checked ones; a Git import reads the commit that was
+  listed, even if the branch has moved since. Without a choice, the API imports every valid new skill.
 - **Code and `hargent.yaml`**: `skill_folders: [./skills]` (in code `Hargent(skill_folders=[...])`) lists
   folders whose skills are loaded at start. These are read-only in the admin console.
 - **Plugins** (below).
@@ -54,6 +58,9 @@ and reads the rest when it needs it.
 - `always_apply`: the skill's instructions are put in the agent's instructions instead of being read on
   demand.
 - Subagents do not get skills.
+- An agent declared in code or `hargent.yaml` keeps the skills and MCP servers its code sets, locked in the
+  admin console; admins add others (stored by agent name, kept across restarts) and remove those they
+  added. The next message uses them. When the code later declares the same one, the code's entry is used.
 
 **Runtime**
 - `SkillProvider.files_for(spec.skills)` returns the agent's enabled skills as files.
@@ -74,7 +81,9 @@ and reads the rest when it needs it.
   `create_agent(..., middleware=deps.middleware)` uses the skills with no extra code.
 - A hand-written graph (its own nodes and model calls) uses the skills only where it adds `deps.skills`;
   otherwise the declared skills have no effect.
-- In the admin console, a LangGraph agent's skills are read-only, like its tools.
+- In the admin console, skills and MCP servers are added to a LangGraph agent as to other agents declared
+  in code; its graph gets them in `deps.skills` and `deps.tools`. The agent page warns when its graph uses
+  neither.
 
 ## Plugins
 
@@ -101,7 +110,9 @@ same JSON files as Claude Code plugins, so existing plugins and catalogs work as
   is accepted too.
 - One or more catalogs: `HARGENT_PLUGIN_CATALOGS` (comma-separated), also `plugins.catalogs` in
   `hargent.yaml`.
-- The repository's `catalog/` folder is a catalog with an example plugin, used by the tests.
+- `examples/skills-and-plugins/catalog/` is a catalog with two example plugins (`release-kit`, with the demo
+  MCP server; `jira`, with Atlassian's MCP server and three Jira skills), used by the example and the
+  tests. In code, catalogs are also set with `Hargent(plugin_catalogs=[...])`.
 
 **Lifecycle**
 - **Install**: creates the plugin's MCP servers and skills with `source = plugin`, under their names in the
@@ -142,28 +153,37 @@ same JSON files as Claude Code plugins, so existing plugins and catalogs work as
 - The message carries `skills: [name]`. Hargent checks the agent has the skill and adds its `SKILL.md`
   (with the skill's folder, so the model can read its other files) to the run input as a message marked as
   a skill, before the user's message. This works for every kind of agent.
-- From there the skill is part of the chat: the model sees it for the following questions too. The chat
-  shows a marker where it was added (**Skill release-notes added**), and the `/` list shows it as *in use*.
-- After a long chat is summarized, the model may no longer see it; choosing it again adds it again.
+- From there the skill is part of the chat: the model sees it for the following questions too, and the `/`
+  list shows it as *in use*. Choosing it again adds it only when the conversation the model sees no longer
+  holds it (after a summary).
+- The chat shows the chosen skills as small chips above the message they were sent with; the skill message
+  itself is not shown. Editing the message keeps its skills.
 
 ## API
 
 `/api/v1`
 - `GET agents/{name}/skills`: the skills of the agent the user can choose (name, description), for the
   `/` list.
-- Sending a message accepts `skills: [name]`; the thread history includes the skill markers.
+- Sending a message accepts `skills: [name]`; in the thread history the user message lists them
+  (`skills`), and the skill messages carry `skill`.
 
 `/api/admin`
 
-- `skills` CRUD, `POST skills/import/zip`, `POST skills/import/git`, `POST skills/{id}/sync`,
-  `GET skills/{id}/files/{path}`.
+- `skills` CRUD, `POST skills/import/zip` (`?skill=` to choose), `POST skills/import/zip/preview`,
+  `POST skills/import/git` (`skills`, `sha`), `POST skills/import/git/preview` (the commit and the skills
+  found), `POST skills/{id}/sync`, `GET skills/{id}/files/{path}`.
+- `PUT agents/{name}/additions` (`mcp`, `skills`): the MCP servers and skills added to an agent declared in
+  code.
 - `GET plugins`, `GET plugins/catalog`, `POST plugins/install`, `POST plugins/{name}/update`,
   `PUT plugins/{name}/enabled`, `DELETE plugins/{name}`.
 
 ## Examples
 
-- `examples/skills/`: a sample skill (release notes), also usable as a Git import from the Hargent
-  repository (path `examples/skills`).
+- `examples/skills-and-plugins/`: a runnable app (`main.py`, `.env.example` loaded with python-dotenv): an
+  agent with the skills in `skills/` (release notes, read on demand; a house style, always applied; an
+  announcement, chosen with `/` only),
+  and the plugin catalog in `catalog/`. `skills/` is also usable as a Git import from the Hargent
+  repository (path `examples/skills-and-plugins/skills`).
 
 ## Tests
 
@@ -185,7 +205,13 @@ same JSON files as Claude Code plugins, so existing plugins and catalogs work as
 - Frontmatter: a `disable-model-invocation` skill is not offered to the model but can be chosen with `/`; a
   `user-invocable: false` skill is not in the `/` list.
 - A skill chosen with a message: the run input has its `SKILL.md` before the message, the next question
-  still sees it, the history shows the marker; a skill the agent does not have is refused.
+  still sees it, the history lists it on the message; chosen again it is not added twice, and after a
+  summary it is; editing the message keeps it; a skill the agent does not have is refused.
+- Choosing what to import: a zip and a repository with a valid, an invalid and an existing skill list all
+  three and import only the chosen one; a Git import reads the listed commit.
+- Additions to agents declared in code: a skill and an MCP server added after start are used on the next
+  message, kept across a restart, and dropped when the code declares them; the code's own cannot be
+  changed; a hand-written graph that uses neither `deps.skills` nor `deps.tools` gets a warning.
 - Browser check: Skills and Plugins pages, the agent Skills tab, a chat where the agent reads a skill, and
   choosing a skill with `/`.
 
@@ -200,7 +226,7 @@ same JSON files as Claude Code plugins, so existing plugins and catalogs work as
   `disable-model-invocation` and `user-invocable` frontmatter fields; plugins as `.hargent-plugin/plugin.json`
   (or `.claude-plugin/plugin.json`) with `.hargent-plugin/settings.json`, catalogs as `marketplace.json` in
   the same folders; plugin resources are read-only except enabling and secrets.
-- 14.1: `GET agents/{name}/skills`, `skills` on a sent message, skill markers in the history.
+- 14.1: `GET agents/{name}/skills`, `skills` on a sent message and on user messages in the history.
 - 14.2: the admin endpoints above.
 
 ## Changes to PLAN.md

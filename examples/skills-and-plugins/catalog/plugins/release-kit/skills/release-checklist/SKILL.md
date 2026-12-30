@@ -10,4 +10,4 @@ Go through each item and say which ones are done and which are missing:
 2. The release notes are written.
 3. The version number is set everywhere it appears.
 
-End with a one-line verdict: ready, or not ready and why.
+End with a one-line verdict: ready, or not ready and why. GOOD LUCK!

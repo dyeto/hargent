@@ -208,6 +208,15 @@ class StoredPlugin(DomainModel):
     updated_at: datetime
 
 
+class StoredAgentAdditions(DomainModel):
+    """MCP servers and skills an admin gave an agent declared in code or `hargent.yaml`."""
+
+    name: str
+    mcp: list[dict[str, Any]] = []
+    skills: list[dict[str, Any]] = []
+    version: int
+
+
 class IdentityToken(DomainModel):
     """The tokens a user's identity provider gave at sign-in (`secret`: sealed JSON), kept for MCP
     servers used on behalf of the user."""

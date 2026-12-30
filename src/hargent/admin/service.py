@@ -32,12 +32,21 @@ from hargent.auth.secret_box import is_masked
 from hargent.auth.service import MIN_PASSWORD_LENGTH
 from hargent.config.loader import AgentEntry
 from hargent.config.settings import Settings
-from hargent.domain.agent import Agent, AgentSpec, AnyAgent, ToolsSpec
+from hargent.domain.agent import Agent, AgentSpec, AnyAgent, LangGraphAgent, McpToolsRef, ToolsSpec
 from hargent.domain.errors import Conflict, HargentError, NotFound
 from hargent.domain.ids import utcnow
 from hargent.domain.mcp import ApiKeySettings, McpServer, OAuthSettings, OboSettings
 from hargent.domain.model_provider import ModelProviderConfig
-from hargent.domain.models import Group, Principal, StoredAgent, StoredMcpServer, StoredModelProvider, User
+from hargent.domain.models import (
+    Group,
+    Principal,
+    StoredAgent,
+    StoredAgentAdditions,
+    StoredMcpServer,
+    StoredModelProvider,
+    User,
+)
+from hargent.domain.skills import SkillRef
 from hargent.interfaces.repositories import Repositories
 from hargent.interfaces.secret_box import SecretBox
 from hargent.mcp.catalog import McpToolCatalog
@@ -105,6 +114,19 @@ class AdminService:
                 self.agents.put(self._agent(a, spec or {}), enabled=a.enabled)
             except (ValidationError, ValueError) as exc:
                 log.warning("Admin agent '%s' cannot be loaded: %s", a.name, exc)
+        for added in await self.repos.agent_additions.list():
+            if added.name in self.agents.code:
+                await self._add_to(added)
+
+    async def _add_to(self, added: StoredAgentAdditions) -> None:
+        """Gives a code agent its additions; those its code now declares are dropped."""
+        mcp = [McpToolsRef.model_validate(r) for r in added.mcp]
+        skills = [SkillRef.model_validate(s) for s in added.skills]
+        self.agents.add_to(added.name, mcp, skills)
+        kept_mcp, kept_skills = self.agents.additions[added.name]
+        if len(kept_mcp) < len(mcp) or len(kept_skills) < len(skills):
+            log.info("Agent '%s' now declares some of its additions in code; they are dropped", added.name)
+            await self._store_additions(added.name, kept_mcp, kept_skills)
 
     def _shadowed(self, kind: Kind, name: str) -> bool:
         if name in self.declared[kind]:
@@ -516,6 +538,46 @@ class AdminService:
         self.agents.remove(name)
         self.agents.access.pop(name, None)
 
+    async def set_additions(
+        self, name: str, mcp: list[McpToolsRef], skills: list[SkillRef]
+    ) -> dict[str, Any]:
+        """MCP servers and skills given to an agent declared in code or `hargent.yaml`, besides its own (which
+        cannot be removed). Used from the next message."""
+        agent = self.agents.get(name)
+        if name not in self.agents.code:
+            raise Conflict(f"Agent '{name}' is not declared in code: edit it instead", code="not_declared")
+        own = self.agents.code[name]
+        for ref in mcp:
+            if ref.server in {r.server for r in own.mcp_refs}:
+                raise Conflict(f"MCP server '{ref.server}' is set in code", code="read_only")
+            if ref.server not in self.mcp.servers:
+                raise HargentError(f"Unknown MCP server '{ref.server}'", code="unknown_mcp_server")
+        for ref in skills:
+            if ref.name in {s.name for s in own.skills}:
+                raise Conflict(f"Skill '{ref.name}' is set in code", code="read_only")
+            if self.skills is None or ref.name not in self.skills.skills:
+                raise HargentError(f"Unknown skill '{ref.name}'", code="unknown_skill")
+        for kind, names in (("MCP server", [r.server for r in mcp]), ("skill", [s.name for s in skills])):
+            if duplicates := sorted({n for n in names if names.count(n) > 1}):
+                raise HargentError(f"Each {kind} once: {duplicates}", code="duplicate")
+        await self._store_additions(name, mcp, skills)
+        self.agents.add_to(name, mcp, skills)
+        if isinstance(agent, LangGraphAgent):  # built now, to tell whether its graph uses the additions
+            try:
+                await self.agents.graph(name, agent.version)
+            except Exception:
+                log.exception("Agent '%s' cannot be built", name)
+        return await self.get_agent(name)
+
+    async def _store_additions(self, name: str, mcp: list[McpToolsRef], skills: list[SkillRef]) -> None:
+        fields = {"mcp": [r.model_dump(mode="json") for r in mcp], "skills": [s.model_dump() for s in skills]}
+        if not mcp and not skills:
+            await self.repos.agent_additions.delete(name)
+        elif await self.repos.agent_additions.get(name):
+            await self.repos.agent_additions.update(name, **fields)
+        else:
+            await self.repos.agent_additions.create(name=name, **fields)
+
     async def get_agent_access(self, name: str) -> dict[str, Any]:
         """Who may use the agent, with names: everyone, or the chosen groups and users."""
         self.agents.get(name)
@@ -607,12 +669,26 @@ class AdminService:
             "code_tools": [t.name for c in agent.code_tools for t in c.tools],
             "spec": spec,
             "skills": [s.model_dump() for s in agent.spec.skills],
+            "code": self._code_view(agent.name),
             "warnings": self._warnings(agent),
             "access": _access_view(self.agents.access.get(agent.name, [])),
         }
 
+    def _code_view(self, name: str) -> dict[str, Any] | None:
+        """For an agent declared in code: what its code sets (locked) and what an admin added."""
+        if name not in self.agents.code:
+            return None
+        own = self.agents.code[name]
+        mcp, skills = self.agents.additions.get(name, ([], []))
+        return {
+            "mcp": [r.model_dump(mode="json") for r in own.mcp_refs],
+            "skills": [s.model_dump() for s in own.skills],
+            "added_mcp": [r.model_dump(mode="json") for r in mcp],
+            "added_skills": [s.model_dump() for s in skills],
+        }
+
     def _warnings(self, agent: AnyAgent) -> list[str]:
-        """What the agent uses that is missing or disabled."""
+        """What the agent uses that is missing or disabled, and additions its graph does not use."""
         warnings = [
             f"MCP server '{r.server}' is missing or disabled"
             for r in agent.spec.tools.mcp
@@ -622,6 +698,13 @@ class AdminService:
             warnings += [
                 f"Skill '{n}' is missing or disabled" for n in self.skills.unavailable(agent.spec.skills)
             ]
+        used = self.agents.langgraph.used.get(agent.name)
+        mcp, skills = self.agents.additions.get(agent.name, ([], []))
+        if isinstance(agent, LangGraphAgent) and used is not None:
+            if skills and not used & {"skills", "middleware"}:
+                warnings.append("The graph does not use deps.skills: the added skills are not used")
+            if mcp and "tools" not in used:
+                warnings.append("The graph does not use deps.tools: the added MCP servers are not used")
         return warnings
 
     # --- usage -----------------------------------------------------------------------------------

@@ -11,9 +11,9 @@ from hargent.interfaces.repositories import Repositories
 from hargent.interfaces.secret_box import SecretBox
 from hargent.runtime.registry import AgentRegistry
 from hargent.skills import git
-from hargent.skills.archive import read_zip
+from hargent.skills.archive import scan_zip
 from hargent.skills.files import describe
-from hargent.skills.format import InvalidSkill, check, locate_skills, normalize_path
+from hargent.skills.format import FoundSkill, InvalidSkill, check, locate_skills, normalize_path, scan_skills
 from hargent.skills.library import SkillLibrary
 
 EDITABLE: set[str] = {"editor", "upload"}  # the others follow their source (Git, plugin, files)
@@ -77,35 +77,86 @@ class SkillAdmin:
         await self.save(folder, current.source)
         return await self.get(name)
 
-    async def import_zip(self, data: bytes) -> list[dict[str, Any]]:
-        """Every skill in the zip file; none is added when one cannot be."""
-        folders = read_zip(data)
-        for folder in folders:
-            self._check_free(folder.name)
-        for folder in folders:
-            await self.save(folder, "upload")
-        return [await self.get(f.name) for f in folders]
+    async def preview_zip(self, data: bytes) -> dict[str, Any]:
+        """The skills in the zip file, to choose which to import."""
+        return {"skills": [self._found(f) for f in scan_zip(data)]}
 
-    async def import_git(
+    async def import_zip(self, data: bytes, names: list[str] | None = None) -> list[dict[str, Any]]:
+        """The skills `names` in the zip file (None: every valid one not here yet)."""
+        chosen = self._choose(scan_zip(data), names)
+        for found in chosen:
+            assert found.folder is not None
+            await self.save(found.folder, "upload")
+        return [await self.get(f.name) for f in chosen]
+
+    async def preview_git(
         self, repo: str, ref: str = "", path: str = "", token: str | None = None
-    ) -> list[dict[str, Any]]:
-        """The skill at `path` in the repository, or each skill under it; none is added when one cannot be."""
+    ) -> dict[str, Any]:
+        """The skills at `path` in the repository and the commit read, to choose which to import."""
         path = normalize_path(path) if path.strip("/ ") else ""
         async with git.checkout(repo, ref, token or None, allow_local=self.allow_local_git) as co:
-            found = locate_skills(
-                co.root.joinpath(path) if path else co.root, PurePosixPath(path).name or None
-            )
+            found = self._scan(co.root, path)
+            return {"sha": co.sha, "skills": [self._found(f, path) for f in found]}
+
+    async def import_git(
+        self,
+        repo: str,
+        ref: str = "",
+        path: str = "",
+        token: str | None = None,
+        names: list[str] | None = None,
+        sha: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """The skills `names` at `path` in the repository (None: every valid one not here yet). `sha`: the
+        commit a preview read, imported even when `ref` has moved since."""
+        path = normalize_path(path) if path.strip("/ ") else ""
+        async with git.checkout(repo, sha or ref, token or None, allow_local=self.allow_local_git) as co:
+            chosen = self._choose(self._scan(co.root, path), names)
             sha = co.sha
+        sealed = self.box.seal(token) if token else None
+        for found in chosen:
+            assert found.folder is not None
+            where = "/".join(p for p in (path, found.path) if p)
+            origin = SkillOrigin(repo=repo.strip(), ref=ref, path=where, sha=sha)
+            await self.save(found.folder, "git", origin, git_token=sealed)
+        return [await self.get(f.name) for f in chosen]
+
+    @staticmethod
+    def _scan(root: Any, path: str) -> list[FoundSkill]:
+        found = scan_skills(root.joinpath(path) if path else root, PurePosixPath(path).name or None)
         if not found:
             raise InvalidSkill(f"No SKILL.md in '{path or '/'}'")
-        for _, folder in found:
-            self._check_free(folder.name)
-        sealed = self.box.seal(token) if token else None
-        for rel, folder in found:
-            where = "/".join(p for p in (path, rel) if p)
-            origin = SkillOrigin(repo=repo.strip(), ref=ref, path=where, sha=sha)
-            await self.save(folder, "git", origin, git_token=sealed)
-        return [await self.get(f.name) for _, f in found]
+        return found
+
+    def _found(self, found: FoundSkill, path: str = "") -> dict[str, Any]:
+        return {
+            "name": found.name,
+            "description": found.description,
+            "path": "/".join(p for p in (path, found.path) if p),
+            "exists": found.name in self.library.skills,
+            "error": found.error,
+        }
+
+    def _choose(self, found: list[FoundSkill], names: list[str] | None) -> list[FoundSkill]:
+        """The skills to import among those found; refused when one chosen cannot be imported."""
+        if names is None:
+            chosen = [f for f in found if f.folder and f.name not in self.library.skills]
+            if not chosen:  # say why
+                for f in found:
+                    if f.error:
+                        raise InvalidSkill(f.error)
+                    self._check_free(f.name)
+            return chosen
+        if not names:
+            raise InvalidSkill("Choose at least one skill to import")
+        by_name = {f.name: f for f in found}
+        for name in dict.fromkeys(names):
+            if name not in by_name:
+                raise InvalidSkill(f"No skill '{name}' was found")
+            if by_name[name].error:
+                raise InvalidSkill(f"'{name}': {by_name[name].error}")
+            self._check_free(name)
+        return [by_name[n] for n in dict.fromkeys(names)]
 
     async def sync(self, name: str) -> dict[str, Any]:
         """Fetches the skill's ref again; its files are replaced when they changed (a new version)."""

@@ -105,6 +105,8 @@ class Hargent:
     variables > `hargent.yaml` > defaults. Named resources (agents, MCP servers, model providers)
     from code and `hargent.yaml` are merged; a name defined in both fails at startup. `skill_folders`
     (code and `hargent.yaml`) are folders of skills, loaded at start and read-only in the admin console.
+    `plugin_catalogs` (code, `HARGENT_PLUGIN_CATALOGS` and `hargent.yaml`) are folders or Git URLs of plugin
+    catalogs.
     """
 
     def __init__(
@@ -123,6 +125,7 @@ class Hargent:
         settings: Settings | None = None,
         chat: ChatSettings | None = None,
         skill_folders: list[str | Path] | None = None,
+        plugin_catalogs: list[str | Path] | None = None,
     ) -> None:
         self.settings = settings or Settings()
         s = self.settings
@@ -270,7 +273,7 @@ class Hargent:
                 admin,
                 skill_admin,
                 box,
-                s.plugin_catalog_list + file.plugins.catalogs,
+                [str(c) for c in plugin_catalogs or []] + s.plugin_catalog_list + file.plugins.catalogs,
                 allow_local_git=s.env != "production",
             ),
         )

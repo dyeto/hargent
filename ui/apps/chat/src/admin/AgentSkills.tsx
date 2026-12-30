@@ -5,7 +5,18 @@ import { type Choice, SearchPicker } from "./Pickers";
 import { Badge, Toggle } from "./ui";
 
 /** The skills of an agent: each one read when needed, or always applied. */
-export function AgentSkills({ value, onChange, disabled }: { value: SkillRef[]; onChange: (v: SkillRef[]) => void; disabled?: boolean }) {
+export function AgentSkills({
+  value,
+  onChange,
+  disabled,
+  exclude = [],
+}: {
+  value: SkillRef[];
+  onChange: (v: SkillRef[]) => void;
+  disabled?: boolean;
+  /** Skills not offered (the agent has them already). */
+  exclude?: string[];
+}) {
   const [skills, setSkills] = useState<Record<string, Skill>>({});
   useEffect(() => {
     admin.skills().then((list) => setSkills(Object.fromEntries(list.map((s) => [s.name, s]))), () => {});
@@ -13,9 +24,10 @@ export function AgentSkills({ value, onChange, disabled }: { value: SkillRef[]; 
   const search = useCallback(
     async (q: string): Promise<Choice[]> =>
       Object.values(skills)
+        .filter((s) => !exclude.includes(s.name))
         .filter((s) => s.name.includes(q.toLowerCase()) || s.description.toLowerCase().includes(q.toLowerCase()))
         .map((s) => ({ id: s.name, label: s.name, detail: s.description })),
-    [skills],
+    [skills, exclude.join()],
   );
   const set = (name: string, patch: Partial<SkillRef>) => onChange(value.map((r) => (r.name === name ? { ...r, ...patch } : r)));
 
@@ -51,6 +63,7 @@ export function AgentSkills({ value, onChange, disabled }: { value: SkillRef[]; 
         </div>
       )}
       {value.length === 0 && disabled && <p className="text-sm text-zinc-500">No skills.</p>}
+      {!disabled && (
       <SearchPicker
         label=""
         placeholder="Add a skill"
@@ -61,6 +74,7 @@ export function AgentSkills({ value, onChange, disabled }: { value: SkillRef[]; 
         onAdd={(c) => onChange([...value, { name: c.id, always_apply: false }])}
         onRemove={(name) => onChange(value.filter((r) => r.name !== name))}
       />
+      )}
     </div>
   );
 }

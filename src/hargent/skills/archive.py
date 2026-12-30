@@ -9,8 +9,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-from hargent.domain.skills import SkillFolder
-from hargent.skills.format import MAX_FILE_BYTES, InvalidSkill, locate_skills, normalize_path
+from hargent.skills.format import MAX_FILE_BYTES, FoundSkill, InvalidSkill, normalize_path, scan_skills
 
 MAX_ZIP_BYTES = 50_000_000  # the archive, and its files once extracted
 MAX_ZIP_ENTRIES = 2_000
@@ -18,7 +17,8 @@ SKIPPED = ("__MACOSX/",)  # folders some archivers add
 SKIPPED_FILES = (".DS_Store",)
 
 
-def read_zip(data: bytes) -> list[SkillFolder]:
+def scan_zip(data: bytes) -> list[FoundSkill]:
+    """Every skill in the zip file; one that cannot be read is listed with the reason."""
     if len(data) > MAX_ZIP_BYTES:
         raise InvalidSkill(f"The zip file is larger than {MAX_ZIP_BYTES // 1_000_000} MB")
     try:
@@ -52,7 +52,7 @@ def read_zip(data: bytes) -> list[SkillFolder]:
                 target.write_bytes(content)
             except OSError:
                 raise InvalidSkill(f"'{path}' is both a file and a folder in the zip file") from None
-        found = [skill for _, skill in locate_skills(root, None)]
+        found = scan_skills(root, None)
     if not found:
         raise InvalidSkill("The zip file has no SKILL.md")
     return found

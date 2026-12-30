@@ -14,14 +14,15 @@ from typing import Any, ClassVar
 
 import pytest
 from langchain.agents import create_agent
-from langchain_core.messages import BaseMessage
+from langchain_core.messages import BaseMessage, HumanMessage
 from langgraph.graph import END, START, MessagesState, StateGraph
 
-from hargent import Agent, LangGraphAgent
+from hargent import Agent, LangGraphAgent, McpServer
 from hargent.agents import LangGraphDeps
 from hargent.skills import format as skill_format
 from hargent.skills import git as skill_git
 from hargent.testing.models import EchoChatModel
+from hargent.tools import mcp_tools
 from tests.conftest import running
 from tests.helpers import Api, run_ended
 
@@ -236,9 +237,9 @@ def make_zip(files: dict[str, str | bytes], links: tuple[str, ...] = ()) -> byte
     return buf.getvalue()
 
 
-async def upload(api: Api, data: bytes) -> Any:
+async def upload(api: Api, data: bytes, path: str = "/api/admin/skills/import/zip") -> Any:
     return await api.client.post(
-        "/api/admin/skills/import/zip",
+        path,
         content=data,
         headers={**api._headers(), "content-type": "application/zip"},
     )
@@ -327,9 +328,36 @@ async def test_zip_upload(make_app):
             make_zip(
                 {"a/SKILL.md": HOUSE_STYLE.replace("house-style", "a"), "house-style/SKILL.md": HOUSE_STYLE}
             ),
+            "/api/admin/skills/import/zip?skill=a&skill=house-style",
         )
-        assert r.json()["error"]["code"] == "name_taken"
+        assert r.json()["error"]["code"] == "name_taken"  # one chosen is taken: none is added
         assert "a" not in {s["name"] for s in (await api.get("/api/admin/skills")).json()["skills"]}
+
+        # Preview, then import the chosen ones; without a choice, every valid new one.
+        archive = make_zip(
+            {
+                "a/SKILL.md": HOUSE_STYLE.replace("house-style", "a"),
+                "house-style/SKILL.md": HOUSE_STYLE,
+                "long/SKILL.md": "---\nname: long\ndescription: " + "x" * 1025 + "\n---\n",
+                "c/SKILL.md": HOUSE_STYLE.replace("house-style", "c"),
+            }
+        )
+        r = await upload(api, archive, "/api/admin/skills/import/zip/preview")
+        found = {s["name"]: s for s in r.json()["skills"]}
+        assert found["a"] == {
+            "name": "a",
+            "description": "How we write.",
+            "path": "a",
+            "exists": False,
+            "error": None,
+        }
+        assert found["house-style"]["exists"] and "1024" in found["long"]["error"]
+        r = await upload(api, archive, "/api/admin/skills/import/zip?skill=c")
+        assert [s["name"] for s in r.json()["skills"]] == ["c"]
+        r = await upload(api, archive, "/api/admin/skills/import/zip?skill=long")
+        assert "1024" in r.json()["error"]["message"]
+        r = await upload(api, archive)
+        assert [s["name"] for s in r.json()["skills"]] == ["a"]  # house-style exists, long is invalid
 
 
 async def test_git_import_and_sync(make_app, tmp_path: Path):
@@ -393,6 +421,39 @@ async def test_git_import_and_sync(make_app, tmp_path: Path):
         r = await api.post("/api/admin/skills/import/git", {"repo": str(repo), "path": "skills/house-style"})
         assert r.json()["error"]["code"] == "name_taken"
         assert temp_clones() == before  # also deleted after failures
+
+        # Preview, then import the chosen ones from the commit the preview read.
+        commit(
+            repo,
+            {
+                "more/x/SKILL.md": HOUSE_STYLE.replace("house-style", "x"),
+                "more/y/SKILL.md": HOUSE_STYLE.replace("house-style", "y"),
+                "more/house-style/SKILL.md": HOUSE_STYLE,
+                "more/bad/SKILL.md": "---\nname: bad\n---\n",
+            },
+        )
+        r = await api.post("/api/admin/skills/import/git/preview", {"repo": str(repo), "path": "more"})
+        preview = r.json()
+        assert preview["sha"] == git(repo, "rev-parse", "HEAD").strip()
+        found = {s["name"]: s for s in preview["skills"]}
+        assert found["x"] == {
+            "name": "x",
+            "description": "How we write.",
+            "path": "more/x",
+            "exists": False,
+            "error": None,
+        }
+        assert found["house-style"]["exists"] and "description" in found["bad"]["error"]
+        commit(repo, {"more/x/SKILL.md": HOUSE_STYLE.replace("house-style", "x").replace("short", "long")})
+        body = {"repo": str(repo), "path": "more", "skills": ["x"], "sha": preview["sha"]}
+        r = await api.post("/api/admin/skills/import/git", body)
+        [x] = r.json()["skills"]
+        assert x["name"] == "x" and x["source_ref"]["sha"] == preview["sha"] and x["source_ref"]["ref"] == ""
+        assert (await api.get("/api/admin/skills/x/files/SKILL.md")).text.endswith("Write short sentences.\n")
+        r = await api.post("/api/admin/skills/import/git", {**body, "skills": ["bad"]})
+        assert "description" in r.json()["error"]["message"]
+        assert "y" not in {s["name"] for s in (await api.get("/api/admin/skills")).json()["skills"]}
+        assert temp_clones() == before
 
 
 async def test_git_limits(make_app, tmp_path: Path, monkeypatch):
@@ -468,7 +529,7 @@ async def test_choosing_a_skill(make_app):
         ],
         models={"rec": Recorder()},
     )
-    async with running(h) as (api, _):
+    async with running(h) as (api, hh):
         for text in folder_skills.values():
             assert (await api.post("/api/admin/skills", {"files": {"SKILL.md": text}})).status_code == 201
 
@@ -477,7 +538,14 @@ async def test_choosing_a_skill(make_app):
         assert [s["name"] for s in listed] == ["release-notes", "manual-only"]
         assert listed[0]["description"] == "Write release notes from a list of changes."
 
-        for agent in ("writer", "lg"):
+        async def send(thread: str, message: str, skills: list[str]) -> list[Any]:
+            since = (await api.get(f"/api/v1/threads/{thread}/messages")).json()["last_seq"]
+            body = {"message": message, "skills": skills}
+            assert (await api.post(f"/api/v1/threads/{thread}/runs", body)).status_code == 202
+            await api.events(thread, run_ended, since=str(since))
+            return [m for m in Recorder.seen[-1] if m.type == "human" and "Do it by hand." in str(m.content)]
+
+        for agent in ("lg", "writer"):
             r = await api.post(
                 "/api/v1/threads", {"agent": agent, "message": "Notes for 1.2", "skills": ["manual-only"]}
             )
@@ -492,19 +560,51 @@ async def test_choosing_a_skill(make_app):
             )
             assert human[-1].content == "Notes for 1.2"
 
-            # The history marks it; it stays in the chat for the next question.
+            # The history holds the skill message (hidden by the chat) and the user message listing it;
+            # the skill stays in the chat for the next question.
+            chip = {"name": "manual-only", "description": "Only when the user asks."}
             history = (await api.get(f"/api/v1/threads/{thread}/messages")).json()["messages"]
-            marker = history[0]
-            assert marker["role"] == "user"
-            assert marker["skill"] == {"name": "manual-only", "description": "Only when the user asks."}
-            assert history[1]["content"] == "Notes for 1.2" and "skill" not in history[1]
+            assert history[0]["role"] == "user" and history[0]["skill"] == chip
+            assert history[1]["content"] == "Notes for 1.2" and history[1]["skills"] == [chip]
+            assert "skill" not in history[1]
+
+            assert len(await send(thread, "And for 1.3?", [])) == 1
+            # Chosen again while the model still sees it: listed on the message, not added again.
+            assert len(await send(thread, "And for 1.4?", ["manual-only"])) == 1
+            history = (await api.get(f"/api/v1/threads/{thread}/messages")).json()["messages"]
+            assert [m["skills"] for m in history if m.get("skills")] == [[chip], [chip]]
+            assert len([m for m in history if m.get("skill")]) == 1
+
+            # Editing a message keeps its skills.
+            first = history[1]["id"]
             since = (await api.get(f"/api/v1/threads/{thread}/messages")).json()["last_seq"]
-            await api.post(f"/api/v1/threads/{thread}/runs", {"message": "And for 1.3?"})
+            r = await api.post(
+                f"/api/v1/threads/{thread}/messages/{first}/edit", {"content": "Notes for 2.0"}
+            )
+            assert r.status_code == 202, r.text
             await api.events(thread, run_ended, since=str(since))
-            assert any("Do it by hand." in str(m.content) for m in Recorder.seen[-1] if m.type == "human")
+            history = (await api.get(f"/api/v1/threads/{thread}/messages")).json()["messages"]
+            assert [m.get("skill", m.get("content")) for m in history if m["role"] == "user"] == [
+                chip,
+                "Notes for 2.0",
+            ]
+            assert history[1]["skills"] == [chip]
+
             shared = (await api.put(f"/api/v1/threads/{thread}/share")).json()["share"]
             copy = (await api.get(f"/api/v1/shares/{shared['token']}")).json()["share"]
-            assert copy["messages"][0]["skill"]["name"] == "manual-only"  # the marker, in a shared chat too
+            assert copy["messages"][1]["skills"] == [chip]  # in a shared chat too
+
+        # After a summary dropped it, choosing the skill adds it again (writer: a deep agent).
+        graph = await hh.services.agents.graph(
+            "writer", (await hh.services.repos.threads.get(thread)).agent_version
+        )
+        config = {"configurable": {"thread_id": thread}}
+        kept = len((await graph.aget_state(config)).values["messages"])
+        summary = {"cutoff_index": kept, "summary_message": HumanMessage("Summary.", id="sum")}
+        await graph.aupdate_state(config, {"_summarization_event": summary})
+        assert len(await send(thread, "And for 1.5?", ["manual-only"])) == 1
+        history = (await api.get(f"/api/v1/threads/{thread}/messages")).json()["messages"]
+        assert len([m for m in history if m.get("skill")]) == 2
 
         # Only the agent's own skills users can choose.
         for agent, skill in [
@@ -518,3 +618,91 @@ async def test_choosing_a_skill(make_app):
         assert (await api.get("/api/v1/agents/plain/skills")).json()["skills"] == []
         threads = (await api.get("/api/v1/threads")).json()["threads"]
         assert len(threads) == 2  # no thread left by a refused message
+
+
+async def test_additions_to_code_agents(make_app, mcp_url):
+    def plain(deps: LangGraphDeps) -> Any:  # a hand-written graph using neither deps.tools nor deps.skills
+        graph = StateGraph(MessagesState)
+        graph.add_node("echo", lambda state: {"messages": [("ai", "hi")]})
+        graph.add_edge(START, "echo")
+        graph.add_edge("echo", END)
+        return graph
+
+    def apps(writer_skills: list[dict[str, Any]]) -> Any:
+        return make_app(
+            [
+                Agent(name="writer", tools=[mcp_tools("demo")], skills=writer_skills),
+                LangGraphAgent(
+                    name="lg", graph=lambda d: create_agent(d.model, d.tools, middleware=d.middleware)
+                ),
+                LangGraphAgent(name="plain", graph=plain),
+            ],
+            mcp_servers=[McpServer(name="demo", url=mcp_url)],
+        )
+
+    async with running(apps([{"name": "house-style"}])) as (api, _):
+        # A skill and an MCP server added after start.
+        for text in (RELEASE_NOTES, HOUSE_STYLE):
+            assert (await api.post("/api/admin/skills", {"files": {"SKILL.md": text}})).status_code == 201
+        assert (
+            await api.post("/api/admin/mcp-servers", {"name": "tickets", "url": mcp_url})
+        ).status_code == 201
+
+        body = {"mcp": [{"server": "tickets"}], "skills": [{"name": "release-notes"}]}
+        r = await api.put("/api/admin/agents/writer/additions", body)
+        assert r.status_code == 200, r.text
+        agent = r.json()["agent"]
+        assert (
+            agent["code"]["mcp"][0]["server"] == "demo"
+            and agent["code"]["skills"][0]["name"] == "house-style"
+        )
+        assert agent["code"]["added_mcp"][0]["server"] == "tickets"
+        assert [s["name"] for s in agent["skills"]] == ["house-style", "release-notes"]
+        assert {r["server"] for r in agent["spec"]["tools"]["mcp"]} == {"demo", "tickets"}
+
+        # Used from the next message.
+        messages = await ask(api, "writer", '/tool read_file {"file_path": "/skills/release-notes/SKILL.md"}')
+        assert "Group the changes by kind." in tool_results(messages)[0]
+        messages = await ask(api, "writer", "/tool tickets__get_time")
+        assert tool_results(messages) and "Unknown tool" not in tool_results(messages)[0]
+
+        # The code's own servers and skills cannot be changed here; only known ones can be added.
+        for wrong, code in [
+            ({"mcp": [{"server": "demo"}]}, "read_only"),
+            ({"skills": [{"name": "house-style"}]}, "read_only"),
+            ({"skills": [{"name": "nope"}]}, "unknown_skill"),
+            ({"mcp": [{"server": "nope"}]}, "unknown_mcp_server"),
+        ]:
+            assert (await api.put("/api/admin/agents/writer/additions", wrong)).json()["error"][
+                "code"
+            ] == code
+        await api.post("/api/admin/agents", {"name": "mine"})
+        r = await api.put("/api/admin/agents/mine/additions", body)
+        assert r.json()["error"]["code"] == "not_declared"
+
+        # Hand-written graphs: warned when the graph does not use deps.skills or deps.tools.
+        r = await api.put("/api/admin/agents/plain/additions", body)
+        assert len(r.json()["agent"]["warnings"]) == 2
+        r = await api.put("/api/admin/agents/lg/additions", body)
+        assert r.json()["agent"]["warnings"] == []
+        messages = await ask(api, "lg", '/tool read_file {"file_path": "/skills/release-notes/SKILL.md"}')
+        assert "Group the changes by kind." in tool_results(messages)[0]
+
+    # Kept across a restart.
+    async with running(apps([{"name": "house-style"}]), setup=False) as (api, _):
+        await api.post(
+            "/auth/local/login", {"email": "admin@example.com", "password": "correct-horse-battery"}
+        )
+        agent = (await api.get("/api/admin/agents/writer")).json()["agent"]
+        assert [s["name"] for s in agent["code"]["added_skills"]] == ["release-notes"]
+
+    # Once the code declares the skill too, the code's entry is used and the addition dropped.
+    async with running(apps([{"name": "release-notes", "always_apply": True}]), setup=False) as (api, _):
+        await api.post(
+            "/auth/local/login", {"email": "admin@example.com", "password": "correct-horse-battery"}
+        )
+        agent = (await api.get("/api/admin/agents/writer")).json()["agent"]
+        assert agent["code"]["added_skills"] == [] and agent["skills"] == [
+            {"name": "release-notes", "always_apply": True}
+        ]
+        assert agent["code"]["added_mcp"][0]["server"] == "tickets"

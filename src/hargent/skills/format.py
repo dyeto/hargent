@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -130,14 +131,34 @@ def find_skills(root: Path) -> list[SkillFolder]:
 
 def locate_skills(root: Path, name: str | None) -> list[tuple[str, SkillFolder]]:
     """`find_skills` with each skill's folder relative to `root` (`""` for `root` itself). `name`: the name
-    `root` stands for, which a skill at the root must have (None: any name)."""
+    `root` stands for, which a skill at the root must have (None: any name). Fails when one skill does."""
+    found = scan_skills(root, name)
+    if failed := next((f for f in found if f.error), None):
+        raise InvalidSkill(failed.error or "")
+    return [(f.path, f.folder) for f in found if f.folder]
+
+
+@dataclass
+class FoundSkill:
+    """A skill found in a folder: read (`folder`), or not, with the reason (`error`)."""
+
+    path: str  # its folder, relative to the folder searched
+    name: str
+    description: str
+    folder: SkillFolder | None = None
+    error: str | None = None
+
+
+def scan_skills(root: Path, name: str | None) -> list[FoundSkill]:
+    """Every skill in `root`, as `locate_skills` finds them; one that cannot be read is listed with the
+    reason instead of failing the others."""
     if root.is_symlink():
         raise InvalidSkill(f"'{root.name}' is a link; skills cannot contain links")
     if not root.is_dir():
         raise InvalidSkill(f"'{name or root.name}' is not a folder")
     if (root / "SKILL.md").is_file():
-        return [("", check(read_folder(root), name))]
-    found: list[tuple[str, SkillFolder]] = []
+        return [_read_found(root, "", name)]
+    found: list[FoundSkill] = []
     for skill_md in sorted(root.rglob("SKILL.md")):
         rel = skill_md.parent.relative_to(root)
         if ".git" in rel.parts:
@@ -145,9 +166,27 @@ def locate_skills(root: Path, name: str | None) -> list[tuple[str, SkillFolder]]
         if any((root.joinpath(*rel.parts[:i]) / "SKILL.md").is_file() for i in range(1, len(rel.parts))):
             continue  # a file of another skill
         if any(root.joinpath(*rel.parts[:i]).is_symlink() for i in range(1, len(rel.parts) + 1)):
-            raise InvalidSkill(f"'{rel.as_posix()}' is inside a link; skills cannot contain links")
-        found.append((rel.as_posix(), check(read_folder(skill_md.parent), skill_md.parent.name)))
-    names = [s.name for _, s in found]
-    if duplicates := sorted({n for n in names if names.count(n) > 1}):
-        raise InvalidSkill(f"Two skills are named {duplicates}")
+            error = f"'{rel.as_posix()}' is inside a link; skills cannot contain links"
+            found.append(FoundSkill(rel.as_posix(), skill_md.parent.name, "", error=error))
+            continue
+        found.append(_read_found(skill_md.parent, rel.as_posix(), skill_md.parent.name))
+    names = [f.name for f in found]
+    for f in found:
+        if names.count(f.name) > 1:
+            f.folder, f.error = None, f"Two skills are named '{f.name}'"
     return found
+
+
+def _read_found(folder: Path, path: str, name: str | None) -> FoundSkill:
+    try:
+        skill = check(read_folder(folder), name)
+        return FoundSkill(path, skill.name, skill.description, folder=skill)
+    except InvalidSkill as exc:
+        meta: dict[str, Any] = {}
+        try:
+            meta = frontmatter((folder / "SKILL.md").read_bytes())
+        except (InvalidSkill, OSError):
+            pass
+        found_name = meta.get("name") if isinstance(meta.get("name"), str) else (name or folder.name)
+        description = meta.get("description") if isinstance(meta.get("description"), str) else ""
+        return FoundSkill(path, str(found_name), str(description), error=exc.message)

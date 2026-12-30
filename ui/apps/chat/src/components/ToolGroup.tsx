@@ -1,7 +1,7 @@
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
 import { useAuiState } from "@assistant-ui/react";
 import { HargentApiError, pendingFor, type ThreadState } from "@hargent/react";
-import { Bot, Check, ChevronRight, Loader2, Pencil, Sparkles, Wrench, X } from "lucide-react";
+import { Bot, Check, ChevronRight, Loader2, Pencil, BookOpenText, Wrench, X } from "lucide-react";
 import { createContext, type PropsWithChildren, useContext, useState } from "react";
 import { skillRead, toolLabel, ToolsContext, useToolLabel } from "../lib/tools";
 import { CodeView } from "./CodeView";
@@ -53,7 +53,7 @@ export function ToolGroup({ startIndex, endIndex, children }: PropsWithChildren<
         onClick={() => setOpen(!open)}
         aria-expanded={open}
       >
-        {runningIndex >= 0 ? <Loader2 className="size-3.5 animate-spin" /> : single?.skill ? <Sparkles className="size-3.5" /> : <Wrench className="size-3.5" />}
+        {runningIndex >= 0 ? <Loader2 className="size-3.5 animate-spin" /> : single?.skill ? <BookOpenText className="size-3.5" /> : <Wrench className="size-3.5" />}
         <span className={runningIndex >= 0 ? "shimmer" : ""}>{header}</span>
         {errors > 0 && <span className="text-red-600">· {errors} failed</span>}
         <ChevronRight className={`size-3.5 transition ${open ? "rotate-90" : ""}`} />
@@ -147,7 +147,7 @@ function ToolRow({ toolCallId, toolName, args, result, isError, visible }: RowPr
         onClick={() => setOpen(!open)}
         aria-expanded={open}
       >
-        {skill ? <Sparkles className="size-3.5 shrink-0 text-zinc-400" /> : <Wrench className="size-3.5 shrink-0 text-zinc-400" />}
+        {skill ? <BookOpenText className="size-3.5 shrink-0 text-zinc-400" /> : <Wrench className="size-3.5 shrink-0 text-zinc-400" />}
         <span className="truncate text-zinc-800">{label.title}</span>
         {label.server && <span className="shrink-0 rounded bg-zinc-100 px-1.5 text-xs text-zinc-500">{label.server}</span>}
         <span className="ml-auto shrink-0">

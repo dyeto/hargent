@@ -1,7 +1,7 @@
 import { Upload } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { go } from "../lib/router";
-import { admin, type Skill, type SkillDetail, type SkillSource } from "./api";
+import { admin, type FoundSkill, type Skill, type SkillDetail, type SkillSource } from "./api";
 import { AddButton, Badge, danger, ErrorText, Field, input, List, message, Modal, PageHeader, primary, Row, secondary, Section, Tabs, Toggle } from "./ui";
 
 const TEMPLATE = `---
@@ -36,6 +36,7 @@ export function SkillList() {
   const [skills, setSkills] = useState<Skill[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
+  const [zipFile, setZipFile] = useState<{ file: File; found: FoundSkill[] } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const zip = useRef<HTMLInputElement>(null);
   const reload = () => admin.skills().then(setSkills, (e) => setError(message(e)));
@@ -51,7 +52,7 @@ export function SkillList() {
     setError(null);
     setNotice(null);
     try {
-      added(await admin.uploadSkills(file));
+      setZipFile({ file, found: await admin.previewZip(file) });
     } catch (e) {
       setError(message(e));
     } finally {
@@ -77,6 +78,18 @@ export function SkillList() {
       >
         <p className="mt-1 text-sm text-zinc-500">Instructions and files agents read when a task calls for them.</p>
       </PageHeader>
+      {zipFile && (
+        <Modal title={`Import from ${zipFile.file.name}`} onClose={() => setZipFile(null)} wide>
+          <ChooseSkills
+            found={zipFile.found}
+            onCancel={() => setZipFile(null)}
+            onImport={async (names) => {
+              added(await admin.uploadSkills(zipFile.file, names));
+              setZipFile(null);
+            }}
+          />
+        </Modal>
+      )}
       {importing && (
         <GitImport
           onClose={() => setImporting(false)}
@@ -107,14 +120,19 @@ export function SkillList() {
 
 function GitImport({ onClose, onDone }: { onClose: () => void; onDone: (skills: SkillDetail[]) => void }) {
   const [form, setForm] = useState({ repo: "", ref: "", path: "", token: "" });
+  const [preview, setPreview] = useState<{ sha: string; skills: FoundSkill[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const set = (patch: Partial<typeof form>) => setForm({ ...form, ...patch });
-  const run = async () => {
+  const set = (patch: Partial<typeof form>) => {
+    setForm({ ...form, ...patch });
+    setPreview(null); // another source: find its skills again
+  };
+  const source = { ...form, token: form.token || null };
+  const find = async () => {
     setBusy(true);
     setError(null);
     try {
-      onDone(await admin.importSkills({ ...form, token: form.token || null }));
+      setPreview(await admin.previewGit(source));
     } catch (e) {
       setError(message(e));
     } finally {
@@ -130,27 +148,113 @@ function GitImport({ onClose, onDone }: { onClose: () => void; onDone: (skills: 
         <Field label="Ref" hint="Branch, tag or commit. Empty: the default branch.">
           <input className={input} value={form.ref} onChange={(e) => set({ ref: e.target.value })} placeholder="main" />
         </Field>
-        <Field label="Path" hint="A skill folder, or a folder whose sub-folders are skills (each one is imported). Empty: the repository root.">
+        <Field label="Path" hint="A skill folder, or a folder whose sub-folders are skills. Empty: the repository root.">
           <input className={input} value={form.path} onChange={(e) => set({ path: e.target.value })} placeholder="skills" />
         </Field>
         <Field label="Access token" hint="For a private repository. Stored encrypted, used by Sync.">
           <input className={input} type="password" autoComplete="off" value={form.token} onChange={(e) => set({ token: e.target.value })} />
         </Field>
         <ErrorText error={error} />
-        <div className="flex justify-end gap-2">
-          <button className={secondary} onClick={onClose}>
-            Cancel
-          </button>
-          <button className={primary} disabled={busy || !form.repo.trim()} onClick={run}>
-            {busy ? "Importing…" : "Import"}
-          </button>
-        </div>
+        {preview ? (
+          <ChooseSkills
+            found={preview.skills}
+            note={`Commit ${preview.sha.slice(0, 7)}`}
+            onCancel={onClose}
+            onImport={async (names) => onDone(await admin.importSkills({ ...source, skills: names, sha: preview.sha }))}
+          />
+        ) : (
+          <div className="flex justify-end gap-2">
+            <button className={secondary} onClick={onClose}>
+              Cancel
+            </button>
+            <button className={primary} disabled={busy || !form.repo.trim()} onClick={find}>
+              {busy ? "Looking…" : "Find skills"}
+            </button>
+          </div>
+        )}
       </div>
     </Modal>
   );
 }
 
-/** A new skill (`name` absent) or an existing one. */
+/** The skills found in a zip file or a repository, to check those to import. A skill whose name is taken,
+ * or that is invalid, cannot be checked. */
+function ChooseSkills(props: { found: FoundSkill[]; note?: string; onCancel: () => void; onImport: (names: string[]) => Promise<void> }) {
+  const importable = props.found.filter((f) => !f.exists && !f.error).map((f) => f.name);
+  const [chosen, setChosen] = useState<string[]>(importable);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const run = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await props.onImport(chosen);
+    } catch (e) {
+      setError(message(e));
+      setBusy(false);
+    }
+  };
+  const count = chosen.length;
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between text-sm">
+        <span className="text-zinc-500">
+          {props.found.length} skill{props.found.length === 1 ? "" : "s"} found{props.note ? ` · ${props.note}` : ""}
+        </span>
+        {importable.length > 1 && (
+          <span className="flex gap-3">
+            <button className="text-zinc-600 hover:underline" onClick={() => setChosen(importable)}>
+              Select all
+            </button>
+            <button className="text-zinc-600 hover:underline" onClick={() => setChosen([])}>
+              None
+            </button>
+          </span>
+        )}
+      </div>
+      <ul className="max-h-80 divide-y divide-zinc-100 overflow-y-auto rounded-xl border border-zinc-200" aria-label="Skills found">
+        {props.found.map((f) => {
+          const blocked = f.exists || !!f.error;
+          return (
+            <li key={`${f.path}:${f.name}`}>
+              <label className={`flex items-start gap-3 px-3 py-2 ${blocked ? "opacity-70" : "cursor-pointer hover:bg-zinc-50"}`}>
+                <input
+                  type="checkbox"
+                  className="mt-1"
+                  disabled={blocked}
+                  checked={chosen.includes(f.name) && !blocked}
+                  onChange={(e) => setChosen(e.target.checked ? [...chosen, f.name] : chosen.filter((n) => n !== f.name))}
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-2 text-sm font-medium">
+                    {f.name}
+                    {f.exists && <Badge>Exists</Badge>}
+                    {f.error && <Badge tone="amber">Invalid</Badge>}
+                  </span>
+                  <span className="block truncate text-xs text-zinc-500" title={f.description}>
+                    {f.description || "No description"}
+                  </span>
+                  {f.error && <span className="block text-xs text-amber-700">{f.error}</span>}
+                  {f.path && <span className="block font-mono text-xs text-zinc-400">{f.path}</span>}
+                </span>
+              </label>
+            </li>
+          );
+        })}
+      </ul>
+      <ErrorText error={error} />
+      <div className="flex justify-end gap-2">
+        <button className={secondary} onClick={props.onCancel}>
+          Cancel
+        </button>
+        <button className={primary} disabled={busy || count === 0} onClick={run}>
+          {busy ? "Importing…" : `Import ${count} skill${count === 1 ? "" : "s"}`}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function SkillPage({ name }: { name?: string }) {
   return name ? <SkillDetails name={name} /> : <NewSkill />;
 }

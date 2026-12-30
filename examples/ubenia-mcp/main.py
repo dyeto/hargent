@@ -9,8 +9,12 @@ uv run hargent serve --app main:app --port 8000  # from this folder
 import os
 from datetime import datetime
 
+from dotenv import load_dotenv
+
 from hargent import Agent, Hargent, McpServer, ModelProviderConfig
 from hargent.tools import code_tools, mcp_tools
+
+load_dotenv(override=True)  # Load environment variables from .env file
 
 # The OpenRouter models that can be used; model selectors show the titles.
 MODELS = [

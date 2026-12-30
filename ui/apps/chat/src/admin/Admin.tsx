@@ -1,4 +1,4 @@
-import { ArrowLeft, Bot, CircleUser, Cpu, Gauge, KeyRound, Link2, Package, Plug, Share2, Sparkles, UsersRound, Users as UsersIcon } from "lucide-react";
+import { ArrowLeft, Bot, CircleUser, Cpu, Gauge, KeyRound, Link2, Package, Plug, Share2, BookOpenText, UsersRound, Users as UsersIcon } from "lucide-react";
 import { useEffect } from "react";
 import { go } from "../lib/router";
 import { Account } from "./Account";
@@ -19,7 +19,7 @@ const SECTIONS = [
   { path: "/settings/connections", label: "Connections", icon: Link2, everyone: true },
   { path: "/settings/shared-links", label: "Shared links", icon: Share2, everyone: true },
   { path: "/settings/agents", label: "Agents", icon: Bot },
-  { path: "/settings/skills", label: "Skills", icon: Sparkles },
+  { path: "/settings/skills", label: "Skills", icon: BookOpenText },
   { path: "/settings/mcp-servers", label: "MCP servers", icon: Plug },
   { path: "/settings/plugins", label: "Plugins", icon: Package },
   { path: "/settings/models", label: "Models", icon: Cpu },

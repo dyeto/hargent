@@ -56,13 +56,14 @@ export function Badge({ children, tone = "zinc" }: { children: ReactNode; tone?:
   return <span className={`shrink-0 rounded px-1.5 py-0.5 text-xs ${tones[tone]}`}>{children}</span>;
 }
 
-export function ReadOnlyNotice({ source }: { source: Source }) {
+/** `agent`: an agent declared in code, where MCP servers, skills and access can still be added. */
+export function ReadOnlyNotice({ source, agent }: { source: Source; agent?: boolean }) {
   if (source === "admin") return null;
   return (
     <p className="mb-4 rounded-lg bg-zinc-100 px-3 py-2 text-sm text-zinc-600">
       {source === "plugin"
         ? "Installed by a plugin: read-only here. Fill in its values and enable it on the plugin's page (Settings → Plugins)."
-        : `Declared in ${source === "code" ? "code" : "hargent.yaml"}: read-only here.`}
+        : `Declared in ${source === "code" ? "code" : "hargent.yaml"}: read-only here${agent ? ", except the MCP servers and skills you add and who may use it" : ""}.`}
     </p>
   );
 }

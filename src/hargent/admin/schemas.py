@@ -94,7 +94,7 @@ class SkillInput(_Input):
     remove: list[str] = Field(default_factory=list)
 
 
-class SkillGitImport(_Input):
+class SkillGitSource(_Input):
     """A skill folder in a Git repository, or a folder whose sub-folders are skills."""
 
     repo: str
@@ -103,8 +103,23 @@ class SkillGitImport(_Input):
     token: str | None = None
 
 
+class SkillGitImport(SkillGitSource):
+    """`skills`: the names to import (default: every valid one not here yet); `sha`: the commit a preview
+    read."""
+
+    skills: list[str] | None = None
+    sha: str | None = None
+
+
 class SkillEnabled(_Input):
     enabled: bool
+
+
+class AgentAdditionsInput(_Input):
+    """MCP servers and skills given to an agent declared in code or `hargent.yaml`, besides its own."""
+
+    mcp: list[McpToolsRef] = Field(default_factory=list)
+    skills: list[SkillRef] = Field(default_factory=list)
 
 
 class AgentAccessInput(_Input):

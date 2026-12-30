@@ -280,6 +280,17 @@ class PluginRecord(Record, Base):
     version: Mapped[int] = mapped_column(default=1)
 
 
+class AgentAdditionRecord(Record, Base):
+    """MCP servers and skills an admin gave an agent declared in code or `hargent.yaml`."""
+
+    __tablename__ = "agent_additions"
+    __table_args__ = (Index("uq_agent_additions_tenant_name", "tenant_id", "name", unique=True),)
+    name: Mapped[str] = mapped_column(String(64))  # the agent's name
+    mcp: Mapped[list[Any]] = mapped_column(default=list)  # McpToolsRef
+    skills: Mapped[list[Any]] = mapped_column(default=list)  # SkillRef
+    version: Mapped[int] = mapped_column(default=1)
+
+
 class SkillRecord(Record, Base):
     """A skill added in the admin console (editor, zip upload, Git import) or by a plugin."""
 

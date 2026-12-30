@@ -10,6 +10,7 @@ import {
   type McpServer,
   type McpToolInfo,
   type ModelChoice,
+  type SkillRef,
   type SubagentSpec,
 } from "./api";
 import {
@@ -189,16 +190,20 @@ export function AgentForm({ name }: { name?: string }) {
     return (
       <>
         <PageHeader title={current.title || current.name} back="/settings/agents" />
-        <ReadOnlyNotice source={current.source} />
-        <p className="mb-4 text-sm text-zinc-600">A LangGraph graph written in code. Its tools, models and skills are set in code.</p>
+        <ReadOnlyNotice source={current.source} agent />
+        <p className="mb-4 text-sm text-zinc-600">
+          A LangGraph graph written in code. Its models and code are set in code; MCP servers and skills can be added here (the graph gets them in
+          deps.tools and deps.skills).
+        </p>
         <Warnings warnings={current.warnings} />
-        {current.skills.length > 0 && (
-          <div className="mb-4">
-            <Section title="Skills">
-              <AgentSkills value={current.skills} disabled onChange={() => {}} />
-            </Section>
-          </div>
-        )}
+        <div className="mb-4 space-y-4">
+          <Section title="MCP servers">
+            <AddedServers agent={current} servers={servers} onSaved={setCurrent} />
+          </Section>
+          <Section title="Skills">
+            <AddedSkills agent={current} onSaved={setCurrent} />
+          </Section>
+        </div>
         <AgentAccess agent={current} onSaved={setCurrent} />
       </>
     );
@@ -208,7 +213,7 @@ export function AgentForm({ name }: { name?: string }) {
       <PageHeader title={name ? current?.title || name : "New agent"} back="/settings/agents">
         {current && <p className="mt-1 text-sm text-zinc-500">Version {current.version}. Saving a changed configuration publishes a new version; conversations move to it with "Use latest version".</p>}
       </PageHeader>
-      {current && <ReadOnlyNotice source={current.source} />}
+      {current && <ReadOnlyNotice source={current.source} agent />}
       {current && <Warnings warnings={current.warnings} />}
       <datalist id="model-choices">
         {choices.map((c) => (
@@ -255,9 +260,11 @@ export function AgentForm({ name }: { name?: string }) {
         {tab === "tools" && (
         <Section title="Tools">
           {servers.length === 0 && <p className="text-xs text-zinc-500">No MCP servers yet.</p>}
-          {servers.map((s) => (
-            <ServerTools key={s.name} server={s} value={refOf(s.name)} disabled={readOnly} onChange={(ref) => setRef(s.name, ref)} />
-          ))}
+          {current?.code ? (
+            <AddedServers agent={current} servers={servers} onSaved={setCurrent} />
+          ) : (
+            servers.map((s) => <ServerTools key={s.name} server={s} value={refOf(s.name)} disabled={readOnly} onChange={(ref) => setRef(s.name, ref)} />)
+          )}
           {current && current.code_tools.length > 0 && <p className="text-xs text-zinc-500">Python tools from code: {current.code_tools.join(", ")}</p>}
           <div className="space-y-2 border-t border-zinc-100 pt-3">
             <Toggle
@@ -298,7 +305,11 @@ export function AgentForm({ name }: { name?: string }) {
           <p className="text-xs text-zinc-500">
             The agent reads a skill when a task calls for it. <i>Always apply</i>: the skill is part of its instructions on every run.
           </p>
-          <AgentSkills value={form.skills} disabled={readOnly} onChange={(skills) => update({ skills })} />
+          {current?.code ? (
+            <AddedSkills agent={current} onSaved={setCurrent} />
+          ) : (
+            <AgentSkills value={form.skills} disabled={readOnly} onChange={(skills) => update({ skills })} />
+          )}
         </Section>
         )}
 
@@ -437,7 +448,7 @@ function SubagentFields(props: {
 }
 
 /** One MCP server in the agent form: used or not, all tools or the checked ones. */
-function ServerTools(props: { server: McpServer; value: McpRef | undefined; disabled: boolean; onChange: (ref: McpRef | null) => void }) {
+function ServerTools(props: { server: McpServer; value: McpRef | undefined; disabled: boolean; note?: string; onChange: (ref: McpRef | null) => void }) {
   const { server, value } = props;
   const [tools, setTools] = useState<McpToolInfo[] | null>(null);
   const all = !value || value.include.includes("*");
@@ -451,7 +462,7 @@ function ServerTools(props: { server: McpServer; value: McpRef | undefined; disa
     <div className="rounded-lg border border-zinc-200 p-3">
       <Toggle
         label={server.title || server.name}
-        hint={server.name}
+        hint={props.note ? `${server.name} · ${props.note}` : server.name}
         checked={!!value}
         disabled={props.disabled}
         onChange={(on) => props.onChange(on ? ref(["*"]) : null)}
@@ -490,6 +501,75 @@ function ServerTools(props: { server: McpServer; value: McpRef | undefined; disa
             ))}
         </div>
       )}
+    </div>
+  );
+}
+
+/** The MCP servers of an agent declared in code: its code's stay as they are; others can be added. */
+function AddedServers({ agent, servers, onSaved }: { agent: AdminAgent; servers: McpServer[]; onSaved: (a: AdminAgent) => void }) {
+  const code = agent.code!;
+  const [added, setAdded] = useState<McpRef[]>(code.added_mcp);
+  const own = (name: string) => code.mcp.find((r) => r.server === name);
+  const set = (server: string, ref: McpRef | null) =>
+    setAdded(ref ? [...added.filter((r) => r.server !== server), ref] : added.filter((r) => r.server !== server));
+  return (
+    <div className="space-y-3">
+      {servers.map((s) =>
+        own(s.name) ? (
+          <ServerTools key={s.name} server={s} value={own(s.name)} disabled note="set in code" onChange={() => {}} />
+        ) : (
+          <ServerTools key={s.name} server={s} value={added.find((r) => r.server === s.name)} disabled={false} onChange={(ref) => set(s.name, ref)} />
+        ),
+      )}
+      <SaveAdditions changed={JSON.stringify(added) !== JSON.stringify(code.added_mcp)} save={() => admin.setAdditions(agent.name, { mcp: added, skills: code.added_skills })} onSaved={onSaved} />
+    </div>
+  );
+}
+
+/** The skills of an agent declared in code: its code's stay as they are; others can be added. */
+function AddedSkills({ agent, onSaved }: { agent: AdminAgent; onSaved: (a: AdminAgent) => void }) {
+  const code = agent.code!;
+  const [added, setAdded] = useState<SkillRef[]>(code.added_skills);
+  return (
+    <div className="space-y-3">
+      {code.skills.length > 0 && (
+        <div className="space-y-1">
+          <p className="text-xs font-medium text-zinc-500">Set in code</p>
+          <AgentSkills value={code.skills} disabled onChange={() => {}} />
+        </div>
+      )}
+      <div className="space-y-1">
+        <p className="text-xs font-medium text-zinc-500">Added here</p>
+        <AgentSkills value={added} exclude={code.skills.map((s) => s.name)} onChange={setAdded} />
+      </div>
+      <SaveAdditions changed={JSON.stringify(added) !== JSON.stringify(code.added_skills)} save={() => admin.setAdditions(agent.name, { mcp: code.added_mcp, skills: added })} onSaved={onSaved} />
+    </div>
+  );
+}
+
+function SaveAdditions(props: { changed: boolean; save: () => Promise<AdminAgent>; onSaved: (a: AdminAgent) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  const run = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      props.onSaved(await props.save());
+      setSaved(true);
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="flex items-center justify-end gap-3">
+      <ErrorText error={error} />
+      {saved && !props.changed && <span className="text-sm text-emerald-700">Saved: used from the next message.</span>}
+      <button className={primary} disabled={busy || !props.changed} onClick={run}>
+        {busy ? "Saving…" : "Save"}
+      </button>
     </div>
   );
 }

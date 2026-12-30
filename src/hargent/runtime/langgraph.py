@@ -4,7 +4,7 @@ approvals and checkpointer."""
 from __future__ import annotations
 
 import inspect
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from deepagents.middleware.filesystem import FilesystemMiddleware
@@ -47,12 +47,25 @@ class LangGraphDeps:
     models: ModelProvider
     default_model: str
     skills: list[AgentMiddleware]
+    _used: set[str] = field(default_factory=set, repr=False, compare=False)  # what graph(deps) read
+
+    def __getattribute__(self, name: str) -> Any:
+        if name in _TRACKED:
+            object.__getattribute__(self, "_used").add(name)
+        return object.__getattribute__(self, name)
 
     async def chat_model(self, ctx: RunContext) -> BaseChatModel:
         return await self.models.chat_model(ctx.model or self.default_model, ctx)
 
 
+_TRACKED = frozenset({"tools", "middleware", "skills"})
+
+
 class LangGraphRuntime:
+    def __init__(self) -> None:
+        # Per agent, which of deps.tools, deps.middleware and deps.skills its graph used when last built.
+        self.used: dict[str, set[str]] = {}
+
     async def build(self, agent: AgentVersion, deps: RuntimeDeps) -> Pregel:
         assert agent.graph is not None
         spec = agent.spec
@@ -86,6 +99,7 @@ class LangGraphRuntime:
         built = agent.graph(graph_deps)
         if inspect.isawaitable(built):
             built = await built
+        self.used[agent.agent] = set(graph_deps._used)
         checkpointer, store = deps.checkpoints.checkpointer(), deps.checkpoints.store()
         if isinstance(built, StateGraph):
             return built.compile(checkpointer=checkpointer, store=store, name=agent.agent)

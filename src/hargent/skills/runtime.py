@@ -18,6 +18,7 @@ from deepagents.backends.utils import create_file_data
 from deepagents.middleware.skills import SkillMetadata, SkillsMiddleware
 from langchain.agents.middleware.types import ModelRequest
 from langchain_core.messages import SystemMessage
+from langchain_core.runnables import RunnableConfig
 
 from hargent.domain.skills import AgentSkills
 
@@ -115,10 +116,10 @@ class AgentSkillsMiddleware(SkillsMiddleware):
         ]
         self._always = [(name, skills.instructions(name)) for name in skills.always]
 
-    def before_agent(self, state: Any, runtime: Any, config: Any = None) -> Any:  # noqa: ARG002
+    def before_agent(self, state: Any, runtime: Any, config: RunnableConfig = None) -> Any:  # type: ignore[assignment]  # noqa: ARG002
         return {"skills_metadata": self._listed, "skills_load_errors": []}
 
-    async def abefore_agent(self, state: Any, runtime: Any, config: Any = None) -> Any:  # noqa: ARG002
+    async def abefore_agent(self, state: Any, runtime: Any, config: RunnableConfig = None) -> Any:  # type: ignore[assignment]  # noqa: ARG002
         return self.before_agent(state, runtime, config)
 
     def modify_request(self, request: ModelRequest[Any]) -> ModelRequest[Any]:

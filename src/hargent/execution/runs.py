@@ -6,7 +6,7 @@ import asyncio
 import logging
 from typing import Any
 
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage
 from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 
@@ -148,19 +148,20 @@ class RunService:
         client_capabilities: list[str] | None = None,
         skills: list[str] | None = None,
     ) -> Run:
-        """`skills`: skills the user chose with `/`; each is added to the chat before the message."""
+        """`skills`: skills the user chose with `/`. Each one not yet in the conversation the model sees
+        is added before the message; the message lists them all."""
         thread = await self.thread_for(principal, thread_id, "update")
         if thread.status == "interrupted":
             raise Conflict("Answer or cancel the pending inbox items first", code="thread_interrupted")
         await self.check_use(principal, thread.agent_id)
-        chosen = await self._chosen_skills(thread, skills or [])
-        message = {"id": f"msg_{new_id()}", "role": "user", "content": text}
+        chosen, added = await self._chosen_skills(thread, skills or [])
+        message = user_message(text, chosen)
         run = await self._create_run(
             thread,
-            input={"message": message, "skills": chosen, "client_capabilities": client_capabilities or []},
+            input={"message": message, "skills": added, "client_capabilities": client_capabilities or []},
         )
-        for added in chosen:
-            await self.events.append(thread.id, "message.completed", {"message": added}, run_id=run.id)
+        for skill in added:
+            await self.events.append(thread.id, "message.completed", {"message": skill}, run_id=run.id)
         await self.events.append(thread.id, "message.completed", {"message": message}, run_id=run.id)
         await self._submit(run)
         if thread.title == DEFAULT_TITLE and self.models is not None:
@@ -180,13 +181,32 @@ class RunService:
             raise HargentError(f"This agent has no skill {unknown} to choose", code="unknown_skill")
         return [offered[n] for n in dict.fromkeys(names)]
 
-    async def _chosen_skills(self, thread: Thread, names: list[str]) -> list[dict[str, Any]]:
-        if not names:
-            return []
+    async def _chosen_skills(
+        self,
+        thread: Thread,
+        names: list[str],
+        seen: list[AnyMessage] | None = None,
+        *,
+        known_only: bool = False,
+    ) -> tuple[list[Skill], list[dict[str, Any]]]:
+        """The skills chosen, and the messages adding those not in `seen` (default: the conversation the
+        model sees now). `known_only`: skip names the agent no longer offers instead of refusing."""
+        if not names or self.skills is None:
+            return [], []
         version = await self.agents.version(thread.agent_id, thread.agent_version)
+        if known_only:
+            offered = {s.name for s in self.skills.choosable(version.spec.skills)}
+            names = [n for n in names if n in offered]
         chosen = self.check_skills(version.spec.skills, names)
-        assert self.skills is not None
-        return [await self.skills.chosen_message(skill) for skill in chosen]
+        if seen is None:
+            graph = await self.agents.graph(thread.agent_id, thread.agent_version)
+            state = await graph.aget_state({"configurable": {"thread_id": thread.id}})
+            seen = model_view(state.values or {})
+        present = {
+            m.additional_kwargs.get("skill", {}).get("name") for m in seen if isinstance(m, HumanMessage)
+        }
+        added = [await self.skills.chosen_message(s) for s in chosen if s.name not in present]
+        return chosen, added
 
     async def regenerate(self, principal: Principal, thread_id: str) -> Run:
         """Replace the last answer: a new run from the checkpoint holding the last user message."""
@@ -228,19 +248,29 @@ class RunService:
         index = next((i for i, m in enumerate(messages) if m.id == message_id and m.type == "human"), None)
         if index is None:
             raise NotFound("User message not found", code="message_not_found")
-        before = [m.id for m in messages[:index]]
+        start = index  # the skills chosen with the message came just before it
+        while start and messages[start - 1].additional_kwargs.get("skill"):
+            start -= 1
+        before = [m.id for m in messages[:start]]
         checkpoint_id: str | None = None
+        values: dict[str, Any] = {}
         async for snapshot in graph.aget_state_history(config):  # newest first
             if [m.id for m in snapshot.values.get("messages", [])] == before:
-                checkpoint_id = snapshot.config["configurable"]["checkpoint_id"]
+                checkpoint_id, values = snapshot.config["configurable"]["checkpoint_id"], snapshot.values
                 if not snapshot.next:  # a finished turn (or the empty thread): start here
                     break
         if checkpoint_id is None:
             raise Conflict("This message cannot be edited", code="message_not_editable")
-        message = {"id": f"msg_{new_id()}", "role": "user", "content": text}
+        names = [s["name"] for s in messages[index].additional_kwargs.get("skills", [])]
+        chosen, added = await self._chosen_skills(thread, names, model_view(values), known_only=True)
+        message = user_message(text, chosen)
         run = await self._create_run(
-            thread, input={"message": message, "edit_from": checkpoint_id}, edit_of=message_id
+            thread,
+            input={"message": message, "skills": added, "edit_from": checkpoint_id},
+            edit_of=message_id,
         )
+        for skill in added:
+            await self.events.append(thread.id, "message.completed", {"message": skill}, run_id=run.id)
         await self.events.append(thread.id, "message.completed", {"message": message}, run_id=run.id)
         await self._submit(run)
         return run
@@ -497,13 +527,11 @@ class RunRunner:
         elif "regenerate_from" in run_input:
             graph_input = None  # replay from the checkpoint holding the last user message
             config["configurable"]["checkpoint_id"] = run_input["regenerate_from"]
-        elif "edit_from" in run_input:
-            graph_input = {"messages": [run_input["message"]]}  # fork before the edited message
-            config["configurable"]["checkpoint_id"] = run_input["edit_from"]
         else:
-            graph_input = {
-                "messages": [*map(skill_message, run_input.get("skills", [])), run_input["message"]]
-            }
+            added = [*map(skill_message, run_input.get("skills", [])), human_message(run_input["message"])]
+            graph_input = {"messages": added}
+            if "edit_from" in run_input:  # fork before the edited message
+                config["configurable"]["checkpoint_id"] = run_input["edit_from"]
         while True:
             try:
                 async for chunk in graph.astream(
@@ -608,5 +636,28 @@ def _clean_title(text: str) -> str:
 
 
 def skill_message(added: dict[str, Any]) -> HumanMessage:
-    """A skill the user chose, as the message the model reads (marked for the chat by `skill`)."""
+    """A skill the user chose, as the message the model reads (marked by `skill`; the chat hides it)."""
     return HumanMessage(content=added["content"], id=added["id"], additional_kwargs={"skill": added["skill"]})
+
+
+def user_message(text: str, skills: list[Skill]) -> dict[str, Any]:
+    """A user message; `skills`: those chosen with it, shown above it in the chat."""
+    message: dict[str, Any] = {"id": f"msg_{new_id()}", "role": "user", "content": text}
+    if skills:
+        message["skills"] = [{"name": s.name, "description": s.description} for s in skills]
+    return message
+
+
+def human_message(message: dict[str, Any]) -> HumanMessage:
+    extra = {"skills": message["skills"]} if message.get("skills") else {}
+    return HumanMessage(content=message["content"], id=message["id"], additional_kwargs=extra)
+
+
+def model_view(values: dict[str, Any]) -> list[AnyMessage]:
+    """The messages the model sees in a thread state: after a summary, those it kept."""
+    messages = values.get("messages", [])
+    if event := values.get("_summarization_event"):
+        from deepagents.middleware.summarization import SummarizationMiddleware
+
+        return SummarizationMiddleware._apply_event_to_messages(messages, event)
+    return messages

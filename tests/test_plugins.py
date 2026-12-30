@@ -14,7 +14,8 @@ from hargent.skills.format import find_skills
 from tests.conftest import running
 from tests.helpers import Api, run_ended
 
-CATALOG = Path(__file__).parent.parent / "catalog"
+EXAMPLE = Path(__file__).parent.parent / "examples" / "skills-and-plugins"
+CATALOG = EXAMPLE / "catalog"
 PLUGIN = "plugins/release-kit"
 
 
@@ -48,11 +49,16 @@ async def test_plugin_lifecycle(make_app, tmp_path: Path, mcp_url: str):
         # The catalog lists the plugin and the parts Hargent does not use.
         catalog = (await api.get("/api/admin/plugins/catalog")).json()
         assert catalog["errors"] == []
-        [offer] = catalog["plugins"]
+        offers = {p["name"]: p for p in catalog["plugins"]}
+        assert (offers["jira"]["servers"], offers["jira"]["skills"]) == (
+            ["jira"],
+            ["jira-issue", "jira-status", "jira-triage"],
+        )
+        offer = offers["release-kit"]
         assert offer | {"unused": None} == {
             "name": "release-kit",
             "description": "A release checklist skill and the demo tickets MCP server.",
-            "version": "1.0.0",
+            "version": "1.0.1",
             "author": "Hargent",
             "servers": ["release-tickets"],
             "skills": ["release-checklist"],
@@ -126,7 +132,7 @@ async def test_plugin_lifecycle(make_app, tmp_path: Path, mcp_url: str):
         )
         (plugin_root / ".mcp.json").unlink()
         [installed] = (await api.get("/api/admin/plugins")).json()["plugins"]
-        assert installed["version"] == "1.0.0"
+        assert installed["version"] == "1.0.1"
         assert installed["update"] == {
             "version": "1.1.0",
             "changes": {
@@ -194,7 +200,7 @@ async def test_plugin_credentials_and_formats(make_app, tmp_path: Path, mcp_url:
     async with running(make_app(settings=settings)) as (api, h):
         catalog = (await api.get("/api/admin/plugins/catalog")).json()
         offers = {p["name"]: p for p in catalog["plugins"]}
-        assert set(offers) == {"release-kit", "claude-only", "both", "stdio", "taken"}
+        assert set(offers) == {"release-kit", "jira", "claude-only", "both", "stdio", "taken"}
         assert offers["claude-only"]["description"] == "C"
         assert len(offers["both"]["version"]) == 12  # no version: versioned by its files
         assert offers["stdio"]["servers"] == [] and "stdio" in offers["stdio"]["unused"][0]
@@ -222,8 +228,10 @@ async def test_plugin_credentials_and_formats(make_app, tmp_path: Path, mcp_url:
 
 
 def test_example_skill_and_yaml_catalogs(tmp_path: Path):
-    [skill] = find_skills(Path(__file__).parent.parent / "examples" / "skills")
-    assert skill.name == "release-notes" and "templates/notes.md" in skill.files
+    skills = {s.name: s for s in find_skills(EXAMPLE / "skills")}
+    assert set(skills) == {"release-notes", "house-style", "announcement"}
+    assert not skills["announcement"].model_invocable
+    assert "templates/notes.md" in skills["release-notes"].files
     (tmp_path / "hargent.yaml").write_text("plugins: {catalogs: [./catalog, 'https://example.com/c.git']}\n")
     config = load_config(tmp_path / "hargent.yaml", env_file=None)
     assert config.plugins.catalogs == [str(tmp_path.resolve() / "catalog"), "https://example.com/c.git"]

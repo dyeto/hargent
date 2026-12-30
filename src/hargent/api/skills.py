@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Query, Request, Response
 
-from hargent.admin.schemas import SkillEnabled, SkillGitImport, SkillInput
+from hargent.admin.schemas import SkillEnabled, SkillGitImport, SkillGitSource, SkillInput
 from hargent.api.admin import Admin
 from hargent.api.deps import services
 from hargent.skills.archive import MAX_ZIP_BYTES
@@ -31,20 +31,40 @@ async def create_skill(data: SkillInput, request: Request, _: Admin) -> dict[str
     return {"skill": await skills(request).create(data.files)}
 
 
-@router.post("/import/zip", status_code=201)
-async def import_zip(request: Request, _: Admin) -> dict[str, Any]:
+async def _zip(request: Request) -> bytes:
     """The zip file is the request body."""
     data = bytearray()
     async for chunk in request.stream():
         data += chunk
         if len(data) > MAX_ZIP_BYTES:
             raise InvalidSkill(f"The zip file is larger than {MAX_ZIP_BYTES // 1_000_000} MB")
-    return {"skills": await skills(request).import_zip(bytes(data))}
+    return bytes(data)
+
+
+@router.post("/import/zip/preview")
+async def preview_zip(request: Request, _: Admin) -> dict[str, Any]:
+    """The skills in the zip file (the request body), to choose which to import."""
+    return await skills(request).preview_zip(await _zip(request))
+
+
+@router.post("/import/zip", status_code=201)
+async def import_zip(
+    request: Request, _: Admin, skill: Annotated[list[str] | None, Query()] = None
+) -> dict[str, Any]:
+    """The zip file is the request body; `skill` (repeated): the skills to import, default every valid one."""
+    return {"skills": await skills(request).import_zip(await _zip(request), skill)}
+
+
+@router.post("/import/git/preview")
+async def preview_git(data: SkillGitSource, request: Request, _: Admin) -> dict[str, Any]:
+    """The skills found in the repository and the commit read, to choose which to import."""
+    return await skills(request).preview_git(data.repo, data.ref, data.path, data.token)
 
 
 @router.post("/import/git", status_code=201)
 async def import_git(data: SkillGitImport, request: Request, _: Admin) -> dict[str, Any]:
-    return {"skills": await skills(request).import_git(data.repo, data.ref, data.path, data.token)}
+    svc = skills(request)
+    return {"skills": await svc.import_git(data.repo, data.ref, data.path, data.token, data.skills, data.sha)}
 
 
 @router.post("/{name}/sync")

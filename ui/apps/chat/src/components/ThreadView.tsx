@@ -27,7 +27,7 @@ import {
   MessageCircleQuestion,
   Pencil,
   RefreshCw,
-  Sparkles,
+  BookOpenText,
   Square,
   ThumbsDown,
   ThumbsUp,
@@ -418,19 +418,17 @@ function Composer({
               type="button"
               role="option"
               aria-selected={i === menu.active}
-              className={`flex w-full items-start gap-2 rounded-xl px-3 py-2 text-left ${i === menu.active ? "bg-zinc-100" : ""}`}
+              className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-1.5 text-left text-sm ${i === menu.active ? "bg-zinc-100" : ""}`}
               onMouseEnter={() => menu.setActive(i)}
               onMouseDown={(e) => e.preventDefault()} // keep the focus in the message box
               onClick={() => menu.choose(s)}
             >
-              <Sparkles className="mt-0.5 size-4 shrink-0 text-zinc-400" />
-              <span className="min-w-0 flex-1">
-                <span className="flex items-center gap-2 text-sm font-medium">
-                  {s.name}
-                  {skillMenu?.inUse.has(s.name) && <span className="rounded bg-zinc-100 px-1.5 text-xs font-normal text-zinc-500">in use</span>}
-                </span>
-                <span className="block truncate text-xs text-zinc-500">{s.description}</span>
+              <BookOpenText className="size-4 shrink-0 text-zinc-400" />
+              <span className="shrink-0 font-medium">{s.name}</span>
+              <span className="min-w-0 flex-1 truncate text-zinc-500" title={s.description}>
+                {s.description}
               </span>
+              {skillMenu?.inUse.has(s.name) && <span className="shrink-0 rounded bg-zinc-100 px-1.5 text-xs text-zinc-500">in use</span>}
             </button>
           ))}
         </div>
@@ -439,7 +437,7 @@ function Composer({
         <div className="flex flex-wrap gap-1.5 px-2 pt-1">
           {skillMenu.chosen.map((name) => (
             <span key={name} className="flex items-center gap-1 rounded-full bg-zinc-100 py-0.5 pr-1 pl-2 text-xs text-zinc-700">
-              <Sparkles className="size-3" /> {name}
+              <BookOpenText className="size-3" /> {name}
               <button className="rounded-full p-0.5 hover:bg-zinc-200" aria-label={`Remove skill ${name}`} onClick={() => skillMenu.onRemove(name)}>
                 <X className="size-3" />
               </button>
@@ -493,7 +491,7 @@ export function UserMessage() {
   const [draft, setDraft] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const skill = useAuiState((s) => (s.message.metadata?.custom as { skill?: SkillInfo } | undefined)?.skill);
+  const skills = useAuiState((s) => (s.message.metadata?.custom as { skills?: SkillInfo[] } | undefined)?.skills);
   const locked = state.running || Object.keys(state.inbox).length > 0;
   const btn = "rounded-md p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-40 disabled:hover:bg-transparent";
 
@@ -512,13 +510,6 @@ export function UserMessage() {
       setBusy(false);
     }
   };
-
-  if (skill)
-    return (
-      <MessagePrimitive.Root className="my-3 flex items-center justify-center gap-1.5 text-xs text-zinc-500" title={skill.description}>
-        <Sparkles className="size-3.5" /> Skill <span className="font-medium text-zinc-700">{skill.name}</span> added
-      </MessagePrimitive.Root>
-    );
 
   if (draft !== null)
     return (
@@ -557,6 +548,15 @@ export function UserMessage() {
     );
   return (
     <MessagePrimitive.Root className="group my-4 flex flex-col items-end">
+      {skills && skills.length > 0 && (
+        <div className="mb-1.5 flex max-w-[80%] flex-wrap justify-end gap-1.5">
+          {skills.map((s) => (
+            <span key={s.name} title={s.description} className="flex items-center gap-1 rounded-full border border-zinc-200 px-2 py-0.5 text-xs text-zinc-500">
+              <BookOpenText className="size-3" /> {s.name}
+            </span>
+          ))}
+        </div>
+      )}
       <div className="max-w-[80%] rounded-3xl bg-zinc-100 px-4 py-2 text-sm whitespace-pre-wrap">
         <MessagePrimitive.Parts />
       </div>

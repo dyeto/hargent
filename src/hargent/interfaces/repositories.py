@@ -20,6 +20,7 @@ from hargent.domain.models import (
     Run,
     ShareLink,
     StoredAgent,
+    StoredAgentAdditions,
     StoredCredential,
     StoredMcpServer,
     StoredModelProvider,
@@ -186,6 +187,16 @@ class PluginRepo(Protocol):
     async def delete(self, name: str) -> None: ...
 
 
+class AgentAdditionRepo(Protocol):
+    """MCP servers and skills added to agents declared in code or `hargent.yaml`, by agent name."""
+
+    async def list(self) -> list[StoredAgentAdditions]: ...
+    async def get(self, name: str) -> StoredAgentAdditions | None: ...
+    async def create(self, **fields: Any) -> StoredAgentAdditions: ...
+    async def update(self, name: str, /, **fields: Any) -> StoredAgentAdditions: ...
+    async def delete(self, name: str) -> None: ...
+
+
 class SkillRepo(Protocol):
     """Skills added in the admin console or by plugins, with their files (`SKILL.md` included)."""
 
@@ -336,6 +347,7 @@ class Repositories(Protocol):
     agents: AgentRepo
     mcp_servers: McpServerRepo
     plugins: PluginRepo
+    agent_additions: AgentAdditionRepo
     skills: SkillRepo
     model_providers: ModelProviderRepo
     usage: UsageRepo

@@ -25,15 +25,16 @@ describe("thread store", () => {
     expect(s.order).toEqual(["m1"]);
   });
 
-  it("marks a skill the user chose, before their message", () => {
+  it("shows a chosen skill on the user message, not the skill message", () => {
     const skill = { name: "release-notes", description: "Write release notes." };
     let s = fromHistory(thread, [], []);
     s = reduce(s, ev("message.completed", { message: { id: "k1", role: "user", content: "<skill>", skill } }));
-    s = reduce(s, ev("message.completed", { message: { id: "u1", role: "user", content: "Notes for 1.2" } }));
-    const [marker, message] = toThreadMessages(s);
-    expect(marker?.metadata).toEqual({ custom: { skill } });
-    expect(message).toMatchObject({ id: "u1", role: "user" });
-    expect(message?.metadata).toBeUndefined();
+    s = reduce(s, ev("message.completed", { message: { id: "u1", role: "user", content: "Notes for 1.2", skills: [skill] } }));
+    s = reduce(s, ev("message.completed", { message: { id: "u2", role: "user", content: "Again", skills: [skill] } }));
+    const [message, again] = toThreadMessages(s);
+    expect(message).toMatchObject({ id: "u1", role: "user", metadata: { custom: { skills: [skill] } } });
+    expect(again).toMatchObject({ id: "u2", metadata: { custom: { skills: [skill] } } });
+    expect(toThreadMessages(s)).toHaveLength(2);
   });
 
   it("stops a message still streaming when the run is stopped", () => {
