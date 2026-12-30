@@ -1,4 +1,4 @@
-import { ArrowLeft, Bot, CircleUser, Cpu, Gauge, KeyRound, Link2, Plug, Share2, UsersRound, Users as UsersIcon } from "lucide-react";
+import { ArrowLeft, Bot, CircleUser, Cpu, Gauge, KeyRound, Link2, Package, Plug, Share2, BookOpenText, UsersRound, Users as UsersIcon } from "lucide-react";
 import { useEffect } from "react";
 import { go } from "../lib/router";
 import { Account } from "./Account";
@@ -8,7 +8,9 @@ import { McpServerForm, McpServerList } from "./McpServers";
 import { Groups } from "./Groups";
 import { ProviderForm, ProviderList } from "./Models";
 import { SharedLinks } from "./SharedLinks";
+import { Plugins } from "./Plugins";
 import { SignIn } from "./SignIn";
+import { SkillList, SkillPage } from "./Skills";
 import { Usage } from "./Usage";
 import { Users } from "./Users";
 
@@ -17,7 +19,9 @@ const SECTIONS = [
   { path: "/settings/connections", label: "Connections", icon: Link2, everyone: true },
   { path: "/settings/shared-links", label: "Shared links", icon: Share2, everyone: true },
   { path: "/settings/agents", label: "Agents", icon: Bot },
+  { path: "/settings/skills", label: "Skills", icon: BookOpenText },
   { path: "/settings/mcp-servers", label: "MCP servers", icon: Plug },
+  { path: "/settings/plugins", label: "Plugins", icon: Package },
   { path: "/settings/models", label: "Models", icon: Cpu },
   { path: "/settings/users", label: "Users", icon: UsersIcon },
   { path: "/settings/groups", label: "Groups", icon: UsersRound },
@@ -26,7 +30,7 @@ const SECTIONS = [
 ];
 
 /** Settings: `/settings/<section>`, `/settings/<section>/new`, `/settings/<section>/<name>`. Everyone has
- * Account, Connections and Shared links; admins also manage agents, MCP servers, models, users, groups, sign-in and
+ * Account, Connections and Shared links; admins also manage agents, skills, MCP servers, plugins, models, users, groups, sign-in and
  * usage. */
 export function Settings({ path, isAdmin }: { path: string; isAdmin: boolean }) {
   const [, , section, item] = path.split("/").map(decodeURIComponent);
@@ -45,6 +49,10 @@ export function Settings({ path, isAdmin }: { path: string; isAdmin: boolean }) 
     switch (section) {
       case "agents":
         return item ? <AgentForm key={item} name={name} /> : <AgentList />;
+      case "skills":
+        return item ? <SkillPage key={item} name={name} /> : <SkillList />;
+      case "plugins":
+        return <Plugins key={item ?? ""} name={name} />;
       case "mcp-servers":
         return item ? <McpServerForm key={item} name={name} /> : <McpServerList />;
       case "models":

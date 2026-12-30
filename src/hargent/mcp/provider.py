@@ -45,6 +45,7 @@ class McpToolProvider:
 
     def __init__(self, servers: list[McpServer], pool: McpConnectionPool) -> None:
         self.servers = {s.name: s for s in servers}
+        self.disabled: set[str] = set()  # servers agents get no tools from (a plugin's, until filled in)
         self.pool = pool
         self.catalog = McpToolCatalog(pool)
 
@@ -61,6 +62,7 @@ class McpToolProvider:
         self.servers[server.name] = server
 
     async def remove(self, name: str) -> None:
+        self.disabled.discard(name)
         if (old := self.servers.pop(name, None)) is not None:
             self.catalog.invalidate(old.id)
             await self.pool.invalidate(old.id)
@@ -68,6 +70,9 @@ class McpToolProvider:
     async def schemas(self, refs: list[McpToolsRef]) -> list[tuple[McpToolsRef, McpToolSchema]]:
         out: list[tuple[McpToolsRef, McpToolSchema]] = []
         for ref in refs:
+            if ref.server in self.disabled:
+                log.info("MCP server %s is disabled: its tools are left out", ref.server)
+                continue
             try:
                 tools = await self.catalog.tools(self.server(ref.server))
             except McpAuthRequired:

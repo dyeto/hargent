@@ -4,7 +4,7 @@ approvals and checkpointer."""
 from __future__ import annotations
 
 import inspect
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from deepagents.middleware.filesystem import FilesystemMiddleware
@@ -21,8 +21,9 @@ from hargent.domain.agent import AgentSpec, AgentVersion
 from hargent.domain.context import RunContext
 from hargent.interfaces.agent_runtime import RuntimeDeps
 from hargent.interfaces.model_provider import ModelProvider
-from hargent.runtime.builtin import large_result_limit
+from hargent.runtime.builtin import agent_skills, large_result_limit
 from hargent.runtime.middleware import ModelSelectMiddleware
+from hargent.skills.runtime import AgentSkillsMiddleware, skills_backend
 
 
 @dataclass(frozen=True)
@@ -31,8 +32,12 @@ class LangGraphDeps:
 
     - `tools`: the agent's tools (from `tools=[...]`); the ones that need approval ask before running.
     - `model`: the agent's default chat model.
-    - `middleware`: for graphs made with LangChain `create_agent`; uses the run's model and stores large
-      tool results as files the model reads with `read_file`.
+    - `middleware`: for graphs made with LangChain `create_agent`; uses the run's model, stores large
+      tool results as files the model reads with `read_file`, and gives the model the agent's skills.
+    - `skills`: the middleware giving the model the agent's skills (`LangGraphAgent(skills=[...])`): listed
+      in the system prompt, read under `/skills/` with `read_file`; included in `middleware`. A hand-written
+      graph adds it where it calls `create_agent` (`middleware=deps.skills`). Empty when the agent has no
+      skills.
     - `chat_model(ctx)`: the run's chat model (the user's pick or the default), for hand-written nodes.
     """
 
@@ -41,28 +46,60 @@ class LangGraphDeps:
     middleware: list[AgentMiddleware]
     models: ModelProvider
     default_model: str
+    skills: list[AgentMiddleware]
+    _used: set[str] = field(default_factory=set, repr=False, compare=False)  # what graph(deps) read
+
+    def __getattribute__(self, name: str) -> Any:
+        if name in _TRACKED:
+            object.__getattribute__(self, "_used").add(name)
+        return object.__getattribute__(self, name)
 
     async def chat_model(self, ctx: RunContext) -> BaseChatModel:
         return await self.models.chat_model(ctx.model or self.default_model, ctx)
 
 
+_TRACKED = frozenset({"tools", "middleware", "skills"})
+
+
 class LangGraphRuntime:
+    def __init__(self) -> None:
+        # Per agent, which of deps.tools, deps.middleware and deps.skills its graph used when last built.
+        self.used: dict[str, set[str]] = {}
+
     async def build(self, agent: AgentVersion, deps: RuntimeDeps) -> Pregel:
         assert agent.graph is not None
         spec = agent.spec
         model_ref = spec.model or deps.default_model
         tools = await deps.tools.tools_for(spec, agent.code)
         catalog = await deps.tools.catalog_for(spec, agent.code)
+        skills = await agent_skills(spec, deps)
+        skills_middleware: list[AgentMiddleware] = []
+        if skills:
+            backend = skills_backend(skills)
+            limit = large_result_limit(spec, deps)
+            skills_middleware = [
+                FilesystemMiddleware(
+                    backend=backend, tools=["read_file"], tool_token_limit_before_evict=limit
+                ),
+                AgentSkillsMiddleware(backend, skills),
+            ]
+        middleware = (
+            [ModelSelectMiddleware(deps.models, model_ref), *skills_middleware]
+            if skills_middleware
+            else langgraph_middleware(spec, deps, model_ref)
+        )
         graph_deps = LangGraphDeps(
             tools=with_approvals(tools, deps.policy.interrupt_on(catalog)),
             model=await deps.models.chat_model(model_ref),
-            middleware=langgraph_middleware(spec, deps, model_ref),
+            middleware=middleware,
             models=deps.models,
             default_model=model_ref,
+            skills=skills_middleware,
         )
         built = agent.graph(graph_deps)
         if inspect.isawaitable(built):
             built = await built
+        self.used[agent.agent] = set(graph_deps._used)
         checkpointer, store = deps.checkpoints.checkpointer(), deps.checkpoints.store()
         if isinstance(built, StateGraph):
             return built.compile(checkpointer=checkpointer, store=store, name=agent.agent)
@@ -76,6 +113,7 @@ class LangGraphRuntime:
 
 
 def langgraph_middleware(spec: AgentSpec, deps: RuntimeDeps, model_ref: str) -> list[AgentMiddleware]:
+    """The run's model; `read_file` when large results are stored as files."""
     middleware: list[AgentMiddleware] = [ModelSelectMiddleware(deps.models, model_ref)]
     if limit := large_result_limit(spec, deps):
         middleware.append(FilesystemMiddleware(tools=["read_file"], tool_token_limit_before_evict=limit))

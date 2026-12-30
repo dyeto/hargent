@@ -19,3 +19,11 @@ export function toolLabel(name: string, info?: ToolInfo): ToolLabel {
   const words = bare.replace(/[_-]+/g, " ").trim();
   return { title: words.charAt(0).toUpperCase() + words.slice(1), server };
 }
+
+/** The skill whose instructions a `read_file` call reads (`/skills/<name>/SKILL.md`), else null. */
+export function skillRead(name: string, args: unknown): string | null {
+  if (name !== "read_file" || !args || typeof args !== "object") return null;
+  const path = (args as { file_path?: unknown }).file_path;
+  const match = typeof path === "string" ? /^\/skills\/([a-z0-9][a-z0-9-]*)\/SKILL\.md$/.exec(path) : null;
+  return match ? match[1]! : null;
+}

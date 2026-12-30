@@ -1,0 +1,18 @@
+{
+  "approval_rules": {"jira": ["@write", "@destructive"]},
+  "servers": {
+    "jira": {
+      "auth_type": "oauth",
+      "oauth": {
+        "scopes": [
+          "read:me",
+          "read:account",
+          "offline_access",
+          "read:jira:agent-interface",
+          "write:jira:agent-interface",
+          "search:jira:agent-interface"
+        ]
+      }
+    }
+  }
+}

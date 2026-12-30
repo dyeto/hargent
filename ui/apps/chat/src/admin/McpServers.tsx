@@ -4,6 +4,7 @@ import { go } from "../lib/router";
 import { admin, type McpServer, type McpToolInfo } from "./api";
 import {
   AddButton,
+  Badge,
   danger,
   ErrorText,
   Field,
@@ -41,7 +42,12 @@ export function McpServerList() {
               key={s.name}
               onClick={() => go(`/settings/mcp-servers/${encodeURIComponent(s.name)}`)}
               title={s.title || s.name}
-              badges={<SourceBadge source={s.source} />}
+              badges={
+                <>
+                  <SourceBadge source={s.source} />
+                  {!s.enabled && <Badge tone="amber">Disabled</Badge>}
+                </>
+              }
               meta={`${s.name} · ${s.transport} · ${s.url ?? s.command}`}
             />
           ))}

@@ -31,6 +31,7 @@ class CreateThread(BaseModel):
     title: str | None = None
     message: str | None = None
     model: str | None = None  # one of the agent's `allowed_models`; None → its default model
+    skills: list[str] = Field(default_factory=list)  # chosen with `/`, added before the message
 
 
 class UpdateThread(BaseModel):
@@ -43,6 +44,7 @@ class CreateRun(BaseModel):
     message: str = Field(min_length=1, max_length=100_000)
     multitask: Literal["reject"] = "reject"
     client_capabilities: list[str] = Field(default_factory=list)
+    skills: list[str] = Field(default_factory=list)  # chosen with `/`, added before the message
 
 
 class SetFeedback(BaseModel):
@@ -150,16 +152,28 @@ async def agent_tools(name: str, request: Request, p: CurrentPrincipal) -> dict[
     return {"tools": [i.model_dump(include={"name", "title", "source", "server"}) for i in catalog]}
 
 
+@router.get("/agents/{name}/skills")
+async def agent_skills(name: str, request: Request, p: CurrentPrincipal) -> dict[str, Any]:
+    """The skills of the agent the user can choose with `/`."""
+    svc = services(request)
+    agent = svc.agents.get(name)
+    await svc.runs.check_use(p, agent.name)
+    skills = await svc.runs.choosable_skills(agent)
+    return {"skills": [{"name": s.name, "description": s.description} for s in skills]}
+
+
 # --- threads -----------------------------------------------------------------------------------
 
 
 @router.post("/threads", status_code=201)
 async def create_thread(body: CreateThread, request: Request, p: CurrentPrincipal) -> dict[str, Any]:
     svc = services(request)
+    if body.skills:  # refused before the thread exists
+        svc.runs.check_skills(svc.agents.get(body.agent).spec.skills, body.skills)
     thread = await svc.runs.create_thread(p, body.agent, body.title, body.model)
     out: dict[str, Any] = {"thread": _thread(thread)}
     if body.message:
-        out["run"] = _run(await svc.runs.start_run(p, thread.id, body.message))
+        out["run"] = _run(await svc.runs.start_run(p, thread.id, body.message, skills=body.skills))
     return out
 
 
@@ -239,9 +253,10 @@ async def messages(thread_id: str, request: Request, p: CurrentPrincipal) -> dic
     # The user message of a run that has not reached its first checkpoint yet: its event is
     # older than `last_seq`, so the stream will not replay it.
     active = await svc.repos.runs.get_active(thread.id)
-    pending = (active.input or {}).get("message") if active else None
-    if pending and all(m["id"] != pending["id"] for m in items):
-        items.append(pending)
+    pending = (active.input or {}) if active else {}
+    for message in [*pending.get("skills", []), pending.get("message")]:
+        if message and all(m["id"] != message["id"] for m in items):
+            items.append(message)
     return {
         "messages": items,
         "todos": values.get("todos", []),
@@ -369,7 +384,9 @@ async def regenerate(thread_id: str, request: Request, p: CurrentPrincipal) -> d
 async def create_run(
     thread_id: str, body: CreateRun, request: Request, p: CurrentPrincipal
 ) -> dict[str, Any]:
-    run = await services(request).runs.start_run(p, thread_id, body.message, body.client_capabilities)
+    run = await services(request).runs.start_run(
+        p, thread_id, body.message, body.client_capabilities, body.skills
+    )
     return {"run": _run(run)}
 
 

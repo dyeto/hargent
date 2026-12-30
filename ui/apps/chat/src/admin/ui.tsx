@@ -43,7 +43,7 @@ export function AddButton({ label, to }: { label: string; to: string }) {
 
 export function SourceBadge({ source }: { source: Source }) {
   if (source === "admin") return null;
-  return <Badge>{source === "code" ? "Code" : "hargent.yaml"}</Badge>;
+  return <Badge>{{ code: "Code", file: "hargent.yaml", plugin: "Plugin" }[source]}</Badge>;
 }
 
 export function Badge({ children, tone = "zinc" }: { children: ReactNode; tone?: "zinc" | "amber" | "red" | "green" }) {
@@ -56,11 +56,14 @@ export function Badge({ children, tone = "zinc" }: { children: ReactNode; tone?:
   return <span className={`shrink-0 rounded px-1.5 py-0.5 text-xs ${tones[tone]}`}>{children}</span>;
 }
 
-export function ReadOnlyNotice({ source }: { source: Source }) {
+/** `agent`: an agent declared in code, where MCP servers, skills and access can still be added. */
+export function ReadOnlyNotice({ source, agent }: { source: Source; agent?: boolean }) {
   if (source === "admin") return null;
   return (
     <p className="mb-4 rounded-lg bg-zinc-100 px-3 py-2 text-sm text-zinc-600">
-      Declared in {source === "code" ? "code" : "hargent.yaml"}: read-only here.
+      {source === "plugin"
+        ? "Installed by a plugin: read-only here. Fill in its values and enable it on the plugin's page (Settings → Plugins)."
+        : `Declared in ${source === "code" ? "code" : "hargent.yaml"}: read-only here${agent ? ", except the MCP servers and skills you add and who may use it" : ""}.`}
     </p>
   );
 }

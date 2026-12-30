@@ -17,6 +17,10 @@ export type UiMessage = {
   /** Reasoning duration measured while streaming (absent for history). */
   reasoningMs?: number;
   reasoningStartedAt?: number;
+  /** A skill the user chose, as the message the model reads before the user's (not shown). */
+  skill?: ApiMessage["skill"];
+  /** On a user message: the skills chosen with it. */
+  skills?: ApiMessage["skills"];
 };
 
 /** A subagent at work, keyed by the `task` tool call that runs it; `steps`: its own tool calls. */
@@ -82,6 +86,8 @@ function applyApiMessage(state: ThreadState, m: ApiMessage): ThreadState {
     toolCalls: m.tool_calls ?? [],
     status: "complete",
     usage: m.usage,
+    skill: m.skill,
+    skills: m.skills,
   });
   for (const call of m.tool_calls ?? []) {
     if (!(call.id in next.tools)) next = { ...next, tools: { ...next.tools, [call.id]: { status: "pending" } } };

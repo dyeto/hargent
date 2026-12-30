@@ -171,6 +171,45 @@ hover.
 The chat displays Markdown, math and Mermaid diagrams. With `chat.mermaid` (default `true`), agents are told
 in their system prompt that the chat draws Mermaid diagrams; LangGraph agents keep their own prompts.
 
+### Skills
+
+A skill is a folder with a `SKILL.md` (frontmatter `name` and `description`, then instructions) and the
+files it refers to, in the [Agent Skills](https://agentskills.io) format. An agent lists its skills' names
+and descriptions in its system prompt and reads a skill under `/skills/<name>/` with `read_file` when a task
+calls for it; *Always apply* puts the skill's instructions in the system prompt on every run.
+
+```python
+Hargent(
+    agents=[Agent(name="writer", skills=[{"name": "release-notes"},
+                                         {"name": "house-style", "always_apply": True}])],
+    skill_folders=["./skills"],            # each sub-folder with a SKILL.md is a skill
+)
+```
+
+Admins also write skills in **Settings → Skills**, upload them as a zip file, or import them from a Git
+repository (URL, ref, path, and an access token for a private one) and *Sync* them later; *Find skills* lists
+what the zip or the repository holds, to check the ones to import. Skills and MCP servers can be added to an
+agent declared in code from its page; the code's own stay as they are. Agents cannot change their skills. Frontmatter `disable-model-invocation: true` keeps a skill out of the
+model's list. Git imports need the `git` command on the server and use `https` only in production.
+
+### Plugins
+
+A plugin bundles MCP servers and skills under a name and a version, in the files Claude Code plugins use:
+`.hargent-plugin/plugin.json` (or `.claude-plugin/plugin.json`), `skills/<name>/SKILL.md` and `.mcp.json`;
+an optional `.hargent-plugin/settings.json` adds approval rules and sign-in settings per server. Plugins
+come from catalogs, folders or Git repositories with a `marketplace.json`:
+
+```bash
+HARGENT_PLUGIN_CATALOGS=./catalog,https://github.com/example/plugins.git
+# or plugins.catalogs in hargent.yaml, or Hargent(plugin_catalogs=[...]) in code
+```
+
+In **Settings → Plugins**, *Install* adds the plugin's MCP servers and skills; give them to agents like any
+other. A server whose headers use `${VAR}` stays disabled until its value is filled in on the plugin's
+page. *Update* shows what an update adds, changes and removes; *Uninstall* removes the plugin's servers,
+skills and the users' connections to them. The [skills-and-plugins](examples/skills-and-plugins) example
+has a catalog with an example plugin.
+
 ### Agent options
 
 ```python
@@ -264,6 +303,8 @@ LangGraphAgent(name="tickets", graph=build, tools=[mcp_tools("tickets")])
 ```
 
 With `create_agent`: `graph=lambda deps: create_agent(deps.model, deps.tools, middleware=deps.middleware)`.
+`LangGraphAgent(skills=[{"name": "release-notes"}])` gives the graph skills: `deps.middleware` includes
+them, and a hand-written graph adds `deps.skills` where it calls `create_agent` (`middleware=deps.skills`).
 A node can ask the user a question with LangGraph's `interrupt("...")`: it shows in the chat, and the
 answer typed in the message box resumes the graph.
 
@@ -288,6 +329,9 @@ agents:
     allowed_models: [openrouter:anthropic/claude-sonnet-5-6]
     instructions: Help the team.
     tools: {mcp: [{server: tickets, approval: ["@write"]}]}
+    skills: [{name: release-notes}]
+skill_folders: [./skills]                                      # relative to this file
+plugins: {catalogs: [./catalog]}
 ```
 
 `hargent serve` loads `./hargent.yaml`, or the file named by `--config` or `HARGENT_CONFIG`. In code,
@@ -339,16 +383,19 @@ accounts on per-user MCP servers), **Shared links** and **Account** (change thei
 - **Models**: providers (OpenAI-compatible, Anthropic, Google), API key, *Test*, and the models agents can use;
 - **Agents**: who can use it (everyone, or only chosen groups and users; admins use every agent),
   instructions, default and other models, MCP servers (all or chosen tools), built-in tools,
-  questions to the user, subagents, limits, suggested prompts, enabled. Saving a changed configuration
-  publishes a new version: conversations keep their version and move with *Use latest version*;
+  questions to the user, skills, subagents, limits, suggested prompts, enabled. Saving a changed
+  configuration publishes a new version: conversations keep their version and move with *Use latest
+  version*;
+- **Skills**: write, upload (zip) or import from Git, *Sync*, enable or disable, and the agents using each;
+- **Plugins**: catalog, install, values to fill in, update, disable, uninstall;
 - **Users**: add (with a generated password to send; the user chooses their own at first sign-in), admin
   role, disable, and each user's groups;
 - **Groups**: groups of users, made by hand, to choose who can use an agent;
 - **Sign-in**: the enabled login methods, read-only;
 - **Usage**: runs, tokens and cost per user, agent or model.
 
-Models, MCP servers and agents declared in code or `hargent.yaml` show read-only; a new entry cannot reuse
-their names. API keys and headers are stored encrypted with `HARGENT_SECRET_KEY` (or the key generated in
+Models, MCP servers and agents declared in code or `hargent.yaml` show read-only (agents still get added
+MCP servers and skills, and their access); a new entry cannot reuse their names. API keys and headers are stored encrypted with `HARGENT_SECRET_KEY` (or the key generated in
 the data directory). MCP server URLs need `https`, or `http` on localhost (any host in development);
 `HARGENT_MCP_ALLOWED_HOSTS` limits the hosts (comma-separated, globs such as `*.example.com`). The same
 operations are available under `/api/admin`.
@@ -371,6 +418,9 @@ operations are available under `/api/admin`.
 - [ubenia-mcp](examples/ubenia-mcp): an agent with a Python tool, an MCP server and a model selector.
 - [langgraph-agent](examples/langgraph-agent): a hand-written LangGraph graph with a question and an approval.
 - [create-agent](examples/create-agent): a LangChain `create_agent` graph with approvals and a model selector.
+- [skills-and-plugins](examples/skills-and-plugins): an agent with skills (one always applied), and a plugin
+  catalog with two plugins: a skill with the demo MCP server, and Jira (Atlassian's MCP server and three
+  skills).
 
 ## Commands
 

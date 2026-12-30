@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     # MCP servers added in the admin console may only use these hosts (comma-separated, globs
     # allowed, e.g. `mcp.example.com,*.internal.example.com`); empty: any host.
     mcp_allowed_hosts: str = ""
+    # Plugin catalogs: folders or Git repositories with a marketplace.json (comma-separated).
+    plugin_catalogs: str = ""
     # Tool results over this many tokens are stored as files (agents may set their own limit; 0: never).
     large_result_tokens: int = 20000
     # Caps on one run, for agents whose `limits` set none.
@@ -81,6 +83,10 @@ class Settings(BaseSettings):
     @property
     def mcp_allowed_host_list(self) -> list[str]:
         return [h.strip().lower() for h in self.mcp_allowed_hosts.split(",") if h.strip()]
+
+    @property
+    def plugin_catalog_list(self) -> list[str]:
+        return [c.strip() for c in self.plugin_catalogs.split(",") if c.strip()]
 
     @property
     def secure_cookies(self) -> bool:

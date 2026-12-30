@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 
 from hargent.admin.schemas import (
     AgentAccessInput,
+    AgentAdditionsInput,
     AgentInput,
     GroupInput,
     McpServerInput,
@@ -153,6 +154,14 @@ async def update_agent(name: str, body: AgentInput, request: Request, p: Admin) 
 async def delete_agent(name: str, request: Request, _: Admin) -> Response:
     await admin(request).delete_agent(name)
     return Response(status_code=204)
+
+
+@router.put("/agents/{name}/additions")
+async def set_agent_additions(
+    name: str, body: AgentAdditionsInput, request: Request, _: Admin
+) -> dict[str, Any]:
+    """MCP servers and skills given to an agent declared in code or `hargent.yaml`, besides its own."""
+    return {"agent": await admin(request).set_additions(name, body.mcp, body.skills)}
 
 
 @router.get("/agents/{name}/access")

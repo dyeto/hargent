@@ -127,13 +127,22 @@ Built so far: local login + setup (CSRF, setup token), threads and runs (one act
   MCP server runs as the signed-in user
 
 ## 8. Skills and plugins (12)
-- Skill storage (inline, zip, Git), `SkillProvider` → deepagents `/skills/`; plugin catalog install/update/uninstall
-- Done when: an admin installs a skill from Git and an agent uses it in a chat
+- Skills (Agent Skills format) from the admin editor, zip upload, Git import with *Sync*, `skill_folders`, plugins;
+  stored in the database; Settings → Skills
+- Agents list skills (`skills: [{name, always_apply}]`, agent form *Skills* tab); `SkillProvider` → read-only
+  `/skills/` → deepagents `SkillsMiddleware`; LangGraph agents get `deps.skills`, included in `deps.middleware`
+- `/` in the message box chooses a skill: its `SKILL.md` joins the conversation before the message
+- Plugins in the `.hargent-plugin` (or `.claude-plugin`) format from catalogs (`marketplace.json`): install, update,
+  disable, uninstall; Settings → Plugins
+- Plan: docs/prompts/step-8-skills-and-plugins.md
+- Done when: an admin imports a skill from Git, adds it to an agent, and the agent uses it in a chat; an admin
+  installs a plugin from the catalog and its MCP servers and skills are ready to add to agents
 
 ## 9. Production backends (8.3, 9.3, 18)
 - Postgres repositories + checkpoints, Redis EventBus (Streams), `WorkerExecutor` (leases, heartbeat, reaper)
 - Compose profile `standard`; contract suites in `hargent.testing` shared by memory and Redis/Postgres
 - Scheduler + schedules (8.4), event retention (9.3), Helm chart (18)
+- Scheduled Git sync of skills (with the scheduler)
 - Multitask `enqueue`: a message sent during a run is queued and starts when the active run ends
 - Per-user push stream for list-level events (new thread, title, status, new inbox item) so background and
   scheduled runs update the sidebar and inbox; add it to ARCHITECTURE.md 14.1 first
@@ -159,6 +168,8 @@ Built so far: local login + setup (CSRF, setup token), threads and runs (one act
 - The MCP server form says that users signed in before the first OBO server sign in again with SSO
 - The send button stays off until the agent list is loaded
 - MCP OAuth Scopes hint: empty asks for every scope the server advertises
+- Users' own skills: create, upload, switch off a skill an admin gave them
+- Skill revisions: history and restore
 
 ## Each step
 - Follow the layout and signatures in ARCHITECTURE.md; flag any deviation first and update the doc

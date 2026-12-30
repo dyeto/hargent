@@ -11,9 +11,11 @@ from langgraph.graph.state import CompiledStateGraph
 
 from hargent.domain.agent import AgentSpec, AgentVersion, CodeTools, SubagentSpec
 from hargent.domain.context import RunContext
+from hargent.domain.skills import AgentSkills
 from hargent.domain.tools import BUILTIN_TOOLS, UNSUPPORTED_BUILTIN
 from hargent.interfaces.agent_runtime import RuntimeDeps
 from hargent.runtime.middleware import ModelSelectMiddleware, ToolFilterMiddleware
+from hargent.skills.runtime import AgentSkillsMiddleware, skills_backend
 
 
 class BuiltinRuntime:
@@ -27,15 +29,19 @@ class BuiltinRuntime:
             await self._subagent(sub, agent.subagent_code.get(sub.name, []), model_ref, large_results, deps)
             for sub in spec.subagents
         ]
+        skills = await agent_skills(spec, deps)
+        backend = skills_backend(skills) if skills else None
         return create_deep_agent(
             model=await deps.models.chat_model(model_ref),
             tools=tools,
             system_prompt="\n\n".join(p for p in (spec.instructions, deps.chat_prompt) if p),
             interrupt_on=deps.policy.interrupt_on(catalog),
             subagents=subagents,
+            backend=backend,
             middleware=[
-                *builtin_middleware(spec, large_results, task=bool(subagents)),
+                *builtin_middleware(spec, large_results, task=bool(subagents), backend=backend),
                 ModelSelectMiddleware(deps.models, model_ref),
+                *([AgentSkillsMiddleware(backend, skills)] if skills and backend else []),
             ],
             context_schema=RunContext,
             checkpointer=deps.checkpoints.checkpointer(),
@@ -68,6 +74,14 @@ class BuiltinRuntime:
         }
 
 
+async def agent_skills(spec: AgentSpec, deps: RuntimeDeps) -> AgentSkills | None:
+    """The agent's enabled skills; None when it has none."""
+    if not spec.skills or deps.skills is None:
+        return None
+    skills = await deps.skills.files_for(spec.skills)
+    return skills if skills.skills else None
+
+
 def large_result_limit(spec: AgentSpec, deps: RuntimeDeps) -> int | None:
     """Token count above which a tool result is stored as a file; None: never."""
     limit = spec.context.large_result_tokens
@@ -76,7 +90,7 @@ def large_result_limit(spec: AgentSpec, deps: RuntimeDeps) -> int | None:
 
 
 def builtin_middleware(
-    spec: AgentSpec | SubagentSpec, large_results: int | None, task: bool = False
+    spec: AgentSpec | SubagentSpec, large_results: int | None, task: bool = False, backend: Any = None
 ) -> list[Any]:
     """Built-in tools per `spec.builtin_tools`: the todo list, the file tools (the agent framework's
     own file middleware, narrowed to the enabled tools; it also stores large tool results as files)
@@ -88,7 +102,9 @@ def builtin_middleware(
     if builtin.enabled_in("todos"):
         middleware.append(TodoListMiddleware())
     middleware.append(
-        FilesystemMiddleware(tools=builtin.enabled_in("files"), tool_token_limit_before_evict=large_results)
+        FilesystemMiddleware(
+            backend=backend, tools=builtin.enabled_in("files"), tool_token_limit_before_evict=large_results
+        )
     )
     known = {name for names in BUILTIN_TOOLS.values() for name in names} | set(UNSUPPORTED_BUILTIN)
     middleware.append(ToolFilterMiddleware(known - enabled))

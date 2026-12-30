@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, DateTime, Float, ForeignKey, Index, String, Text, false, text
+from sqlalchemy import JSON, DateTime, Float, ForeignKey, Index, LargeBinary, String, Text, false, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from hargent.domain.ids import DEFAULT_TENANT, new_id, utcnow
@@ -259,8 +259,65 @@ class McpServerRecord(Record, Base):
     approval: Mapped[list[Any] | None] = mapped_column(default=None)
     timeout_s: Mapped[float] = mapped_column(Float, default=30.0)
     version: Mapped[int] = mapped_column(default=1)
+    plugin_id: Mapped[str | None] = mapped_column(String(36), default=None, index=True)
+    enabled: Mapped[bool] = mapped_column(default=True)
 
     __table_args__ = (Index("uq_mcp_servers_tenant_name", "tenant_id", "name", unique=True),)
+
+
+class PluginRecord(Record, Base):
+    """An installed plugin; its MCP servers and skills point to it with `plugin_id`."""
+
+    __tablename__ = "plugins"
+    __table_args__ = (Index("uq_plugins_tenant_name", "tenant_id", "name", unique=True),)
+    name: Mapped[str] = mapped_column(String(64))
+    description: Mapped[str] = mapped_column(Text, default="")
+    release: Mapped[str] = mapped_column(String(100), default="")  # the plugin's version
+    catalog: Mapped[str] = mapped_column(String(200), default="")
+    manifest: Mapped[dict[str, Any]] = mapped_column(default=dict)  # servers, skills, unused parts
+    values: Mapped[str | None] = mapped_column(Text, default=None)  # sealed JSON: values filled in
+    enabled: Mapped[bool] = mapped_column(default=True)
+    version: Mapped[int] = mapped_column(default=1)
+
+
+class AgentAdditionRecord(Record, Base):
+    """MCP servers and skills an admin gave an agent declared in code or `hargent.yaml`."""
+
+    __tablename__ = "agent_additions"
+    __table_args__ = (Index("uq_agent_additions_tenant_name", "tenant_id", "name", unique=True),)
+    name: Mapped[str] = mapped_column(String(64))  # the agent's name
+    mcp: Mapped[list[Any]] = mapped_column(default=list)  # McpToolsRef
+    skills: Mapped[list[Any]] = mapped_column(default=list)  # SkillRef
+    version: Mapped[int] = mapped_column(default=1)
+
+
+class SkillRecord(Record, Base):
+    """A skill added in the admin console (editor, zip upload, Git import) or by a plugin."""
+
+    __tablename__ = "skills"
+    __table_args__ = (Index("uq_skills_tenant_name", "tenant_id", "name", unique=True),)
+    name: Mapped[str] = mapped_column(String(64))
+    description: Mapped[str] = mapped_column(Text, default="")
+    source: Mapped[str] = mapped_column(String(16))  # editor | upload | git | plugin
+    source_ref: Mapped[dict[str, Any] | None] = mapped_column(default=None)  # repo, ref, path, sha
+    git_token: Mapped[str | None] = mapped_column(Text, default=None)  # sealed; for private repositories
+    plugin_id: Mapped[str | None] = mapped_column(String(36), default=None, index=True)
+    model_invocable: Mapped[bool] = mapped_column(default=True)
+    user_invocable: Mapped[bool] = mapped_column(default=True)
+    enabled: Mapped[bool] = mapped_column(default=True)
+    version: Mapped[int] = mapped_column(default=1)
+
+
+class SkillFileRecord(Record, Base):
+    """A file of a skill (`SKILL.md` included)."""
+
+    __tablename__ = "skill_files"
+    __table_args__ = (Index("uq_skill_files_skill_path", "skill_id", "path", unique=True),)
+    skill_id: Mapped[str] = mapped_column(ForeignKey("skills.id", ondelete="CASCADE"), index=True)
+    path: Mapped[str] = mapped_column(String(500))
+    content: Mapped[bytes] = mapped_column(LargeBinary)
+    mime_type: Mapped[str] = mapped_column(String(100), default="application/octet-stream")
+    is_binary: Mapped[bool] = mapped_column(default=False)
 
 
 class McpCredential(Record, Base):

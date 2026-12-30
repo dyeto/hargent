@@ -75,6 +75,10 @@ def serialize_message(
             out["reasoning"] = reasoning
         if usage := Usage.of(message, default_model=model):
             out["usage"] = usage.model_dump()
+    if isinstance(message, HumanMessage) and (skill := message.additional_kwargs.get("skill")):
+        out["skill"] = skill  # a skill the user chose, as the model reads it: hidden in the chat
+    if isinstance(message, HumanMessage) and (skills := message.additional_kwargs.get("skills")):
+        out["skills"] = skills  # the skills chosen with this message: shown above it
     if isinstance(message, ToolMessage):
         out["tool_call_id"] = message.tool_call_id
         out["name"] = message.name

@@ -1,0 +1,6 @@
+{
+  "name": "jira",
+  "version": "1.0.0",
+  "description": "Atlassian's MCP server for Jira, with skills to write issues, triage them and report status.",
+  "author": {"name": "Hargent"}
+}

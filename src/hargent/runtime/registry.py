@@ -8,9 +8,10 @@ from typing import Any
 
 from langgraph.graph.state import CompiledStateGraph
 
-from hargent.domain.agent import AgentSpec, AgentVersion, AnyAgent
+from hargent.domain.agent import AgentSpec, AgentVersion, AnyAgent, McpTools, McpToolsRef
 from hargent.domain.errors import NotFound
 from hargent.domain.policy import QueryFilter
+from hargent.domain.skills import SkillRef
 from hargent.interfaces.agent_runtime import AgentRuntime, RuntimeDeps
 from hargent.runtime.builtin import BuiltinRuntime
 from hargent.runtime.langgraph import LangGraphRuntime
@@ -28,6 +29,8 @@ class AgentRegistry:
             raise ValueError(f"Duplicate agent names: {names}")
         self.agents = {a.name: a for a in agents}
         self.declared = set(names)  # from code or hargent.yaml
+        self.code = dict(self.agents)  # declared agents as declared, without the admin's additions
+        self.additions: dict[str, tuple[list[McpToolsRef], list[SkillRef]]] = {}
         self.disabled: set[str] = set()  # admin agents hidden from new conversations
         self.access: dict[str, list[str]] = {}  # name → users and groups who may use it (none: everyone)
         self.load_spec: SpecLoader | None = None
@@ -59,9 +62,24 @@ class AgentRegistry:
         else:
             self.disabled.add(agent.name)
 
+    def add_to(self, name: str, mcp: list[McpToolsRef], skills: list[SkillRef]) -> None:
+        """MCP servers and skills an admin gave an agent declared in code, on top of its own (which win
+        when both name the same server or skill). The agent is rebuilt on next use."""
+        agent = self.code[name]
+        own_servers, own_skills = {r.server for r in agent.mcp_refs}, {s.name for s in agent.skills}
+        mcp = [r for r in mcp if r.server not in own_servers]
+        skills = [s for s in skills if s.name not in own_skills]
+        self.additions[name] = (mcp, skills)
+        tools = [*agent.tools, *(McpTools(r) for r in mcp)]
+        self.agents[name] = agent.model_copy(update={"tools": tools, "skills": [*agent.skills, *skills]})
+        self._drop_graphs(name)
+
     def remove(self, name: str) -> None:
         self.agents.pop(name, None)
         self.disabled.discard(name)
+        self._drop_graphs(name)
+
+    def _drop_graphs(self, name: str) -> None:
         for key in [k for k in self._graphs if k[0] == name]:
             del self._graphs[key]
 

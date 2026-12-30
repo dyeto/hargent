@@ -69,9 +69,8 @@ hargent/
 │   ├── packages/react/        # @hargent/react: runtime hook, SSE client, store, components
 │   ├── packages/embed/        # @hargent/embed: script-tag widget (shadow DOM)
 │   └── apps/chat/             # ChatGPT-like app, with settings at /settings
-├── catalog/                   # plugin catalog (YAML): MCP servers, skills, plugins
 ├── deploy/                    # Dockerfile, docker-compose.yml, Helm chart
-├── examples/                  # custom LangGraph agent, custom auth, custom sandbox
+├── examples/                  # custom LangGraph agent, skills and plugins (with an example catalog), …
 └── docs/
 ```
 
@@ -128,7 +127,7 @@ All records carry `id` (UUIDv7), `tenant_id`, `created_at`, `updated_at`. Secret
 
 | Entity | Fields |
 |---|---|
-| **Agent** | `name` (slug, unique per tenant), `title`, `description`, `icon`, `starters` (suggested first messages on the new-conversation screen), `kind` (`builtin` \| `langgraph`), `spec` (AgentSpec, versioned, `builtin` kind), `owner_id`, `enabled`. `langgraph` agents are registered from code at startup (`LangGraphAgent(name=..., graph=...)`); their row stores name, title and permissions, and is read-only in the admin UI |
+| **Agent** | `name` (slug, unique per tenant), `title`, `description`, `icon`, `starters` (suggested first messages on the new-conversation screen), `kind` (`builtin` \| `langgraph`), `spec` (AgentSpec, versioned, `builtin` kind), `owner_id`, `enabled`. `langgraph` agents are registered from code at startup (`LangGraphAgent(name=..., graph=...)`); their row stores name, title and permissions, and is read-only in the admin UI except for the MCP servers and skills admins add |
 | **AgentVersion** | `agent_id`, `version` (int), `spec` (frozen), `created_by` |
 | **Thread** | `agent_id`, `agent_version` (pinned), `owner_id`, `title` (generated from the first user message by the thread's model when the run starts; first line of the message as fallback; editable), `model_override` (optional, one of the agent's `allowed_models`), `status` (`idle` \| `busy` \| `interrupted` \| `error`), `metadata`, `last_seq`, `archived`, `allowed_tools` ("allow for this thread": tool → version of its source) |
 | **Run** | `thread_id`, `agent_version`, `model` (resolved model ref), `status` (`pending` \| `running` \| `interrupted` \| `completed` \| `failed` \| `cancelled`), `input`, `resume` (map interrupt_id → value), `parent_run_id`, `claimed_by`, `lease_expires_at`, `attempt`, `error`, `source` (`user` \| `schedule` \| `api`), `started_at`, `ended_at` |
@@ -198,10 +197,9 @@ Agent(
 | **McpCredential** | `user_id`, `server_id`, `kind` (`oauth` \| `api_key`), `secret` (encrypted: the OAuth access and refresh tokens, or the key), `expires_at`, `last_used_at`; unique `(user, server)`, so a refresh rewrites one row |
 | **McpOAuthClient** | `server`, `secret` (the client registration Hargent made with the server's authorization server, shared by all users); unique per server |
 | **OAuthFlow** | `state`, `user_id`, `server_id`, `code_verifier` (secret), `return_to`, `inbox_item_id`, `expires_at` (TTL 15 min) |
-| **Skill** | `name`, `title`, `description`, `body` (SKILL.md), `frontmatter`, `allowed_tools`, `category`, `source` (`inline` \| `upload` \| `git`), `source_ref` (`repo`, `ref`, `path`, `sha`), `always_apply`, `model_invocable`, `user_invocable`, `version`, `owner_id` |
-| **SkillFile** | `skill_id`, `path`, `content` or `blob_key`, `mime_type`, `is_binary`, `is_executable` |
-| **SkillRevision** | `skill_id`, `version`, `body`, `files_digest`, `author_id` |
-| **Plugin** | `name`, `version`, `title`, `description`, `icon`, `mcp_servers[]`, `skills[]`, `approval_rules`, `source` (`catalog` \| `upload`), `installed_by`, `status` (`installed` \| `update_available` \| `disabled`) |
+| **Skill** | `name` (unique per tenant), `description` (both from the `SKILL.md` frontmatter), `source` (`editor` \| `upload` \| `git` \| `yaml` \| `code` \| `plugin`), `source_ref` (`repo`, `ref`, `path`, `sha`), `plugin_id`, `model_invocable` (frontmatter `disable-model-invocation`), `user_invocable` (frontmatter `user-invocable`), `enabled`, `version` |
+| **SkillFile** | `skill_id`, `path`, `content` (bytes, in the database), `mime_type`, `is_binary`; every file of the skill, `SKILL.md` included |
+| **Plugin** | `name`, `version`, `title`, `description`, `catalog`, `source` (folder or Git reference in the catalog), `mcp_servers[]`, `skills[]`, `approval_rules`, `unused` (parts of the plugin Hargent does not use), `installed_by`, `enabled`, `available_version` (newer version in the catalog) |
 | **ModelProviderConfig** | `name`, `type` (`openai_compatible` by default, covering OpenRouter, LiteLLM, vLLM, Ollama, ...; `anthropic` \| `google` \| `bedrock` for native APIs), `base_url`, `api_key` (secret), `headers`, `models[]` (`key`, `title`, `context_window`, `max_output`, `capabilities`, `price`: USD per million tokens for `input`, `output`, `cache_read`, `cache_write`). Models are referenced as `<provider name>:<key>` (split at the first colon); when `models` is set, only its keys can be referenced, and model pickers show their `title` |
 
 ### 5.4 Identity and access
@@ -342,9 +340,7 @@ class McpConnectionPool(Protocol):
 # `Connections` (hargent.mcp.connections), which keeps them sealed through `Repositories.credentials`.
 
 class SkillProvider(Protocol):
-    async def catalog(self, ctx: RunContext, spec: AgentSpec) -> list[SkillMeta]: ...
-    async def materialize(self, ctx: RunContext, names: list[str],
-                          backend: BackendProtocol) -> list[str]: ...  # writes files, returns paths
+    async def files_for(self, skills: list[SkillRef]) -> SkillFiles: ...  # the enabled ones, by path under /skills/
 
 class SandboxProvider(Protocol):
     async def acquire(self, ctx: RunContext, env: str) -> SandboxBackendProtocol: ...
@@ -397,8 +393,9 @@ deepagents is used as a **graph factory**: `create_deep_agent(...)` returns a st
 - `tools` from `ToolProvider`: MCP wrappers (11.2), the agent's code tools, native and client tools from the spec; built-in tools are limited to the spec's `builtin_tools` by `ToolFilterMiddleware`
 - `backend` = `CompositeBackend`:
   - default → `ThreadSandboxBackend` (if sandbox enabled) or `StateBackend`
-  - `/skills/` and `/memories/` → `StoreBackend` with a namespace factory `(tenant, user)`
-- `skills=["/skills/"]` (materialized by `SkillProvider`)
+  - `/skills/` → `SkillsBackend`: read-only, the agent's skills from `SkillProvider.files_for`
+  - `/memories/` → `StoreBackend` with a namespace factory `(tenant, user)`
+- `AgentSkillsMiddleware` (deepagents' `SkillsMiddleware` on the agent's skills) lists the skills the model may choose and puts the *Always apply* ones in the system prompt; the model reads skills with `read_file`. Subagents get no skills.
 - `subagents` from the spec
 - `interrupt_on` computed from approval rules (`PolicyProvider.interrupt_on(catalog)`), see 10
 - `checkpointer`, `store` from `CheckpointStore`
@@ -422,7 +419,8 @@ Usage is read from each model response's `usage_metadata` in the run's stream, f
 
 For LangGraph agents, `graph(deps)` receives `LangGraphDeps` (`hargent.agents`):
 - `tools`: the agent's tools; the ones approval rules gate ask before they run, one interrupt per call (`tool_approval`, the shape of `HumanInTheLoopMiddleware` in `per_call` mode, see 10). The same tool wrapper applies MCP auth and audit.
-- `model`: the agent's default chat model; `middleware`: the Hargent middleware for graphs built with LangChain `create_agent` (model per run, large results stored as files with `read_file`); `chat_model(ctx)`: the run's model, for hand-written nodes.
+- `model`: the agent's default chat model; `middleware`: the Hargent middleware for graphs built with LangChain `create_agent` (model per run, large results stored as files with `read_file`, the agent's skills); `chat_model(ctx)`: the run's model, for hand-written nodes.
+- `skills`: `SkillsMiddleware` on the agent's skills (`LangGraphAgent(skills=[...])`), served under `/skills/`; included in `middleware`, added by hand in hand-written graphs.
 
 ### 7.4 Context
 
@@ -601,19 +599,27 @@ Tools bound into a cached graph must not hold a session. Hargent therefore creat
 
 ## 12. Skills and plugins
 
-- Sources: inline editor, zip upload, Git import, scheduled Git sync (`repo`, `ref`, `paths`), plugin install.
-- Validation: SKILL.md frontmatter (`name`, `description` required), size limits, path normalization, executable flags only for admins.
-- Storage: `Skill` + `SkillFile` (small files inline, large in blob storage) + `SkillRevision`.
-- Runtime: `SkillProvider.catalog` returns the skills visible to the principal for this agent (ACL + agent spec + user toggles) → `materialize` writes them to `/skills/<name>/` in the agent backend → deepagents `SkillsMiddleware` exposes name + description and loads on demand. `always_apply` skills are preloaded in instructions.
-- Skills do not require a sandbox; scripts inside skills run only when the agent has a sandbox.
+A skill is a folder in the Agent Skills format: `SKILL.md` (frontmatter `name` and `description`, then instructions) and supporting files.
+
+- Sources: editor in the admin console, zip upload, Git import (`repo`, `ref`, `path`, optional token; *Sync* fetches the ref again), `skill_folders` in `hargent.yaml` or code (read-only), plugins.
+- Validation: `name` (lowercase letters, digits, `-`; at most 64; the folder name) and `description` (at most 1,024) required; frontmatter `disable-model-invocation: true` (only the user chooses it) and `user-invocable: false` (not in the `/` list) are used, other fields are kept and ignored; normalized paths (no absolute paths, `..` or links); at most 200 files, 1 MB per file, 10 MB per skill.
+- Git: `git clone --depth 1` on the server into a temporary folder, deleted after the import; `https://` only in production, other Git protocols off; no submodules, no LFS, links refused; 60 s and 50 MB per clone; no password prompt; the token is passed outside the URL and never logged. Repository content is only read.
+- Storage: `Skill` + `SkillFile` (every file, in the database). A change bumps `version` and rebuilds the agents using the skill.
+- Agents: `AgentSpec.skills: [{name, always_apply}]`. `always_apply` puts the skill in the agent's instructions; the others are read on demand. Subagents do not get skills. Agent access decides who uses an agent's skills.
+- Runtime: `SkillProvider.files_for` → `SkillsBackend` on `/skills/` of the agent's composite backend (7.2) → deepagents `SkillsMiddleware` lists name and description of the skills the model may choose; the model reads `SKILL.md` and other files with `read_file`. Writing under `/skills/` is refused. Scripts in skills run only when the agent has a sandbox.
+- Chosen in the chat: `/` in the message box lists the agent's skills the user can choose; a chosen skill's `SKILL.md` is added to the run input as a skill message before the user's message, unless the conversation the model sees (after the last summary) already holds it, and stays in the conversation. The user message lists its chosen skills, shown as chips above it.
+- Imports (zip and Git) list the skills found first (`exists`, `error`); the chosen ones are imported, from the listed commit for Git.
+- Agents declared in code or `hargent.yaml` keep their own skills and MCP servers; admins add others (`agent_additions`, by agent name), which the next message uses. A hand-written LangGraph graph gets them through `deps.skills` and `deps.tools`.
 
 ### Plugins
 
-- A plugin bundles MCP servers, skills and approval rules (catalog YAML or uploaded bundle). Resources created by a plugin carry `source = plugin` and the plugin id.
-- **Install**: creates its MCP servers, skills and rules (disabled until an admin enables them if the plugin requires secrets or OAuth).
-- **Update**: when the catalog has a newer version, the admin sees `update_available` and a diff; applying it updates the plugin's resources and bumps their versions (agents rebuild on next run; per-thread approvals reset per 11.5). Admin edits to plugin resources are kept as local overrides.
-- **Disable**: plugin resources stay but are unavailable to agents.
-- **Uninstall**: removes the plugin's resources and their user credentials; agents referencing them lose those tools and skills (shown as warnings in the agent editor).
+- A plugin bundles MCP servers, skills and approval rules. Format: `.hargent-plugin/plugin.json` (or `.claude-plugin/plugin.json`; `.hargent-plugin/` wins when both exist), `skills/<name>/SKILL.md`, `.mcp.json` (`mcpServers`; `${VAR}` marks a value to fill in), optional `.hargent-plugin/settings.json` (`approval_rules` by server, and `servers` with per-server `auth_type`, `oauth`, `api_key`, `obo`). HTTP and SSE servers are installed; stdio servers (they would run a command on the server), `tool_filter`, commands, agents and hooks are listed as not used. A plugin without `version` is versioned by its Git commit (by its files in a catalog folder). The values of `${VAR}`s are filled in on the plugin's page and stored encrypted with the plugin; a server is enabled once its values are filled in.
+- Catalogs: folders or Git repositories with `.hargent-plugin/marketplace.json` (or `.claude-plugin/marketplace.json`): `name`, `plugins` (`name`, `source`). Set by `HARGENT_PLUGIN_CATALOGS`, `plugins.catalogs` or `Hargent(plugin_catalogs=[...])`.
+- **Install**: creates the plugin's MCP servers and skills (`source = plugin`, the plugin id) under their names; a name already used refuses the install. Servers needing a value to fill in are created disabled.
+- **Update**: a newer catalog version shows `update_available` with the added, changed and removed servers and skills; applying it updates them and bumps their versions.
+- **Disable**: the plugin's resources stay but are unavailable to agents.
+- **Uninstall**: removes the plugin's resources and the users' credentials for its servers.
+- Plugin resources are read-only in the admin console, except enabling them and filling in secrets. Agents do not use a plugin as such: admins give its servers and skills to agents like any other, and an update gives new ones to no agent. Agents using a missing or disabled server or skill show a warning in the agent form.
 
 ---
 
@@ -691,7 +697,8 @@ Base path `/api`. OpenAPI generated by FastAPI; TypeScript and Python clients ge
 | `POST /threads` | Create thread (optionally with first message → starts run; optional `model` from the agent's `allowed_models`) |
 | `GET /threads` · `GET/PATCH/DELETE /threads/{id}` | List (search, archived), get, rename/archive/change `model` (one of the agent's `allowed_models`; `null` → its default; other models are refused), delete |
 | `GET /threads/{id}/messages` | Message history (from checkpoints); answers carry `usage` (token counts and/or cost, per `chat.show_usage`) |
-| `POST /threads/{id}/runs` | Send a message / start a run (`multitask`: reject \| enqueue; `attachments`; `client_capabilities`) |
+| `GET /agents/{name}/skills` | The agent's skills the user can choose with `/` (name, description) |
+| `POST /threads/{id}/runs` | Send a message / start a run (`multitask`: reject \| enqueue; `attachments`; `client_capabilities`; `skills`: skills chosen with `/`, added to the conversation before the message when the model does not see them yet) |
 | `POST /threads/{id}/regenerate` | Replace the last answer: new run from the checkpoint before it (same message, optional `model_override`) |
 | `POST /threads/{id}/messages/{message_id}/edit` | Edit a user message (`content`): new run from the checkpoint before it; the message and later ones leave the conversation |
 | `POST /threads/{id}/upgrade` | Move the thread to the agent's latest published version |
@@ -711,7 +718,7 @@ Base path `/api`. OpenAPI generated by FastAPI; TypeScript and Python clients ge
 
 ### 14.2 Admin API (`/api/admin`)
 
-CRUD + test endpoints for: `agents` (+ versions, publish), `mcp-servers` (+ `test`, `tools`), `skills` (+ `import/git`, `import/zip`, `sync`, revisions), `plugins` (+ `catalog`, `install`), `models` (+ `test`), `users`, `groups`, `acl` (agent access), `api-keys`, `schedules`, `audit` (query), `settings`, `usage` (per user/agent/model).
+CRUD + test endpoints for: `agents` (+ versions, publish, `additions` for agents declared in code), `mcp-servers` (+ `test`, `tools`), `skills` (+ `import/git`, `import/zip`, each with `preview`; `sync`, `files`), `plugins` (+ `catalog`, `install`, `update`, `enabled`), `models` (+ `test`), `users`, `groups`, `acl` (agent access), `api-keys`, `schedules`, `audit` (query), `settings`, `usage` (per user/agent/model).
 
 ### 14.3 Other surfaces
 
@@ -794,6 +801,8 @@ models:
      models: [{key: gpt-4.1, title: GPT-4.1}, {key: claude-sonnet, title: Claude Sonnet}]}
 mcp_servers:
   - {name: gitlab, transport: http, url: https://gitlab.example.com/mcp, auth_type: oauth}
+skill_folders: [./skills]                 # folders of skills loaded at start (read-only in the admin console)
+plugins: {catalogs: [https://github.com/example/hargent-plugins]}
 chat: {show_usage: [tokens, cost], mermaid: true}   # usage shown on hover (default []); agents told about diagrams
 observability:
   exporters:                              # OTLP destinations, in addition to OTEL_* variables
@@ -824,7 +833,8 @@ app = Hargent(
     mcp_servers=[McpServer(name="tickets", url="http://localhost:9000/mcp")],
     agents=[Agent(name="assistant", model="openai:gpt-4.1",
                   instructions="Help the team.", tools=[mcp_tools("tickets")],
-                  skills="./skills")],
+                  skills=[{"name": "release-notes"}])],
+    skill_folders=["./skills"],
 ).app
 ```
 

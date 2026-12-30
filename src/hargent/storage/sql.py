@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from hargent.domain import models as d
 from hargent.domain.ids import DEFAULT_TENANT, as_utc, utcnow
 from hargent.domain.policy import QueryFilter
+from hargent.domain.skills import Skill
 from hargent.interfaces.repositories import ActiveRunExists
 from hargent.storage import tables as t
 
@@ -645,6 +646,94 @@ class SqlMcpServerRepo(_NamedRepo):
     domain = d.StoredMcpServer
 
 
+class SqlPluginRepo(_NamedRepo):
+    table = t.PluginRecord
+    domain = d.StoredPlugin
+
+
+class SqlAgentAdditionRepo(_NamedRepo):
+    table = t.AgentAdditionRecord
+    domain = d.StoredAgentAdditions
+
+
+class SqlSkillRepo(_Repo):
+    def _where(self, name: str) -> Any:
+        return (t.SkillRecord.tenant_id == self.tenant_id, t.SkillRecord.name == name)
+
+    async def list(self) -> list[Skill]:
+        r = t.SkillRecord
+        async with self.uow.session() as s:
+            rows = await s.scalars(select(r).where(r.tenant_id == self.tenant_id).order_by(r.name))
+            return [Skill.model_validate(row) for row in rows]
+
+    async def get(self, name: str) -> Skill | None:
+        async with self.uow.session() as s:
+            row = await s.scalar(select(t.SkillRecord).where(*self._where(name)))
+            return Skill.model_validate(row) if row else None
+
+    async def files(self, name: str) -> dict[str, bytes]:
+        f = t.SkillFileRecord
+        async with self.uow.session() as s:
+            rows = await s.execute(
+                select(f.path, f.content)
+                .join(t.SkillRecord, t.SkillRecord.id == f.skill_id)
+                .where(*self._where(name))
+                .order_by(f.path)
+            )
+            return {path: content for path, content in rows}
+
+    async def git_token(self, name: str) -> str | None:
+        async with self.uow.session() as s:
+            return await s.scalar(select(t.SkillRecord.git_token).where(*self._where(name)))
+
+    async def create(self, files: dict[str, bytes], **fields: Any) -> Skill:
+        async with self.uow.session() as s:
+            row = t.SkillRecord(tenant_id=self.tenant_id, version=1, **fields)
+            s.add(row)
+            await s.flush()
+            self._add_files(s, row.id, files)
+            await s.flush()
+            return Skill.model_validate(row)
+
+    async def update(self, name: str, /, files: dict[str, bytes] | None = None, **fields: Any) -> Skill:
+        async with self.uow.session() as s:
+            row = await s.scalar(select(t.SkillRecord).where(*self._where(name)))
+            if row is None:
+                raise KeyError(name)
+            for key, value in fields.items():
+                setattr(row, key, value)
+            if files is not None:
+                await s.execute(delete(t.SkillFileRecord).where(t.SkillFileRecord.skill_id == row.id))
+                self._add_files(s, row.id, files)
+                row.version += 1
+            row.updated_at = utcnow()
+            await s.flush()
+            return Skill.model_validate(row)
+
+    async def delete(self, name: str) -> None:
+        async with self.uow.session() as s:
+            row = await s.scalar(select(t.SkillRecord).where(*self._where(name)))
+            if row is not None:
+                await s.execute(delete(t.SkillFileRecord).where(t.SkillFileRecord.skill_id == row.id))
+                await s.delete(row)
+
+    def _add_files(self, s: AsyncSession, skill_id: str, files: dict[str, bytes]) -> None:
+        from hargent.skills.files import describe
+
+        for path, content in files.items():
+            mime_type, is_binary = describe(path, content)
+            s.add(
+                t.SkillFileRecord(
+                    tenant_id=self.tenant_id,
+                    skill_id=skill_id,
+                    path=path,
+                    content=content,
+                    mime_type=mime_type,
+                    is_binary=is_binary,
+                )
+            )
+
+
 class SqlModelProviderRepo(_NamedRepo):
     table = t.ModelProviderRecord
     domain = d.StoredModelProvider
@@ -1035,6 +1124,9 @@ class SqlRepositories:
         self.feedback = SqlFeedbackRepo(self._uow, tenant_id)
         self.agents = SqlAgentRepo(self._uow, tenant_id)
         self.mcp_servers = SqlMcpServerRepo(self._uow, tenant_id)
+        self.plugins = SqlPluginRepo(self._uow, tenant_id)
+        self.agent_additions = SqlAgentAdditionRepo(self._uow, tenant_id)
+        self.skills = SqlSkillRepo(self._uow, tenant_id)
         self.model_providers = SqlModelProviderRepo(self._uow, tenant_id)
         self.usage = SqlUsageRepo(self._uow, tenant_id)
         self.credentials = SqlCredentialRepo(self._uow, tenant_id)

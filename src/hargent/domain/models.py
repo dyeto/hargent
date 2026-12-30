@@ -191,6 +191,30 @@ class StoredMcpServer(DomainModel):
     timeout_s: float
     version: int
     updated_at: datetime
+    plugin_id: str | None = None
+    enabled: bool = True
+
+
+class StoredPlugin(DomainModel):
+    id: str
+    name: str
+    description: str = ""
+    release: str = ""
+    catalog: str = ""
+    manifest: dict[str, Any]
+    values: str | None = None  # sealed JSON
+    enabled: bool = True
+    version: int
+    updated_at: datetime
+
+
+class StoredAgentAdditions(DomainModel):
+    """MCP servers and skills an admin gave an agent declared in code or `hargent.yaml`."""
+
+    name: str
+    mcp: list[dict[str, Any]] = []
+    skills: list[dict[str, Any]] = []
+    version: int
 
 
 class IdentityToken(DomainModel):

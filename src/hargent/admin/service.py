@@ -32,12 +32,21 @@ from hargent.auth.secret_box import is_masked
 from hargent.auth.service import MIN_PASSWORD_LENGTH
 from hargent.config.loader import AgentEntry
 from hargent.config.settings import Settings
-from hargent.domain.agent import Agent, AgentSpec, AnyAgent, ToolsSpec
+from hargent.domain.agent import Agent, AgentSpec, AnyAgent, LangGraphAgent, McpToolsRef, ToolsSpec
 from hargent.domain.errors import Conflict, HargentError, NotFound
 from hargent.domain.ids import utcnow
 from hargent.domain.mcp import ApiKeySettings, McpServer, OAuthSettings, OboSettings
 from hargent.domain.model_provider import ModelProviderConfig
-from hargent.domain.models import Group, Principal, StoredAgent, StoredMcpServer, StoredModelProvider, User
+from hargent.domain.models import (
+    Group,
+    Principal,
+    StoredAgent,
+    StoredAgentAdditions,
+    StoredMcpServer,
+    StoredModelProvider,
+    User,
+)
+from hargent.domain.skills import SkillRef
 from hargent.interfaces.repositories import Repositories
 from hargent.interfaces.secret_box import SecretBox
 from hargent.mcp.catalog import McpToolCatalog
@@ -46,10 +55,11 @@ from hargent.mcp.pool import SessionPool
 from hargent.mcp.provider import McpToolProvider
 from hargent.runtime.models import DefaultModelProvider
 from hargent.runtime.registry import AgentRegistry
+from hargent.skills.library import SkillLibrary
 
 log = logging.getLogger(__name__)
 
-Source = Literal["code", "file", "admin"]
+Source = Literal["code", "file", "admin", "plugin"]
 Kind = Literal["agent", "mcp_server", "model_provider"]
 LOOPBACK = {"localhost", "127.0.0.1", "::1"}
 TEST_TIMEOUT_S = 20
@@ -66,6 +76,7 @@ class AdminService:
         mcp: McpToolProvider,
         agents: AgentRegistry,
         declared: dict[Kind, dict[str, Source]],
+        skills: SkillLibrary | None = None,
     ) -> None:
         self.repos = repos
         self.box = box
@@ -74,6 +85,8 @@ class AdminService:
         self.mcp = mcp
         self.agents = agents
         self.declared = declared  # kind → name → "code" | "file"
+        self.skills = skills
+        self.plugin_servers: set[str] = set()  # MCP servers installed by plugins (read-only)
         agents.load_spec = repos.agents.spec
 
     # --- startup ---------------------------------------------------------------------------------
@@ -88,6 +101,10 @@ class AdminService:
         for s in await self.repos.mcp_servers.list():
             if not self._shadowed("mcp_server", s.name):
                 await self.mcp.put(self._server(s))
+                if s.plugin_id:
+                    self.plugin_servers.add(s.name)
+                if not s.enabled:
+                    self.mcp.disabled.add(s.name)
         self.agents.access = await self.repos.acl.list("agent", "use")
         for a in await self.repos.agents.list():
             if self._shadowed("agent", a.name):
@@ -97,6 +114,19 @@ class AdminService:
                 self.agents.put(self._agent(a, spec or {}), enabled=a.enabled)
             except (ValidationError, ValueError) as exc:
                 log.warning("Admin agent '%s' cannot be loaded: %s", a.name, exc)
+        for added in await self.repos.agent_additions.list():
+            if added.name in self.agents.code:
+                await self._add_to(added)
+
+    async def _add_to(self, added: StoredAgentAdditions) -> None:
+        """Gives a code agent its additions; those its code now declares are dropped."""
+        mcp = [McpToolsRef.model_validate(r) for r in added.mcp]
+        skills = [SkillRef.model_validate(s) for s in added.skills]
+        self.agents.add_to(added.name, mcp, skills)
+        kept_mcp, kept_skills = self.agents.additions[added.name]
+        if len(kept_mcp) < len(mcp) or len(kept_skills) < len(skills):
+            log.info("Agent '%s' now declares some of its additions in code; they are dropped", added.name)
+            await self._store_additions(added.name, kept_mcp, kept_skills)
 
     def _shadowed(self, kind: Kind, name: str) -> bool:
         if name in self.declared[kind]:
@@ -238,10 +268,45 @@ class AdminService:
     # --- MCP servers -----------------------------------------------------------------------------
 
     async def list_servers(self) -> list[dict[str, Any]]:
-        return [
-            self._server_view(s, self.declared["mcp_server"].get(name, "admin"))
-            for name, s in self.mcp.servers.items()
-        ]
+        return [self._server_view(s, self._server_source(name)) for name, s in self.mcp.servers.items()]
+
+    def _server_source(self, name: str) -> Source:
+        if name in self.plugin_servers:
+            return "plugin"
+        return self.declared["mcp_server"].get(name, "admin")
+
+    async def put_plugin_server(self, server: McpServer, plugin_id: str, *, enabled: bool) -> None:
+        """Create or replace an MCP server of a plugin; a disabled one gives agents no tools."""
+        if server.url and "${" not in server.url:
+            self._check_url(server.url)
+        fields = {**self._server_fields(server), "plugin_id": plugin_id, "enabled": enabled}
+        current = await self.repos.mcp_servers.get(server.name)
+        if current is None:
+            stored = await self.repos.mcp_servers.create(**fields)
+        else:
+            stored = await self.repos.mcp_servers.update(server.name, **fields)
+            if _sign_in(self._server(current)) != _sign_in(server):
+                await self.repos.credentials.delete_server(server.name)
+                await self.repos.oauth_clients.delete(server.name)
+        await self.mcp.put(server.model_copy(update={"version": stored.version}))
+        self.plugin_servers.add(server.name)
+        if enabled:
+            self.mcp.disabled.discard(server.name)
+        else:
+            self.mcp.disabled.add(server.name)
+        self.agents.invalidate()
+
+    async def remove_plugin_server(self, name: str) -> None:
+        """Remove an MCP server of a plugin and the users' credentials for it."""
+        await self.repos.mcp_servers.delete(name)
+        await self.repos.credentials.delete_server(name)
+        await self.repos.oauth_clients.delete(name)
+        await self.mcp.remove(name)
+        self.plugin_servers.discard(name)
+        self.agents.invalidate()
+
+    def server_free(self, name: str) -> bool:
+        return name not in self.mcp.servers and name not in self.declared["mcp_server"]
 
     async def create_server(self, data: McpServerInput) -> dict[str, Any]:
         await self._check_free("mcp_server", data.name, self.repos.mcp_servers.get)
@@ -252,6 +317,7 @@ class AdminService:
         return self._server_view(self.mcp.server(data.name), "admin")
 
     async def update_server(self, name: str, data: McpServerInput) -> dict[str, Any]:
+        self._not_plugin(name)
         current = await self._stored(name, data.name, self.repos.mcp_servers.get, "mcp_server")
         before = self._server(current)
         server = self._server_from_input(data, before)
@@ -265,6 +331,7 @@ class AdminService:
         return self._server_view(self.mcp.server(name), "admin")
 
     async def delete_server(self, name: str) -> None:
+        self._not_plugin(name)
         await self._stored(name, name, self.repos.mcp_servers.get, "mcp_server")
         users = [
             a.name for a in self.agents.agents.values() if any(r.server == name for r in a.spec.tools.mcp)
@@ -276,6 +343,12 @@ class AdminService:
         await self.repos.oauth_clients.delete(name)
         await self.mcp.remove(name)
         self.agents.invalidate()
+
+    def _not_plugin(self, name: str) -> None:
+        if name in self.plugin_servers:
+            raise Conflict(
+                f"MCP server '{name}' comes from a plugin: change it on the plugin's page", code="read_only"
+            )
 
     async def test_server(self, data: McpServerInput) -> dict[str, Any]:
         """Connect with the given settings (nothing is saved) and list the server's tools."""
@@ -411,6 +484,7 @@ class AdminService:
             "timeout_s": s.timeout_s,
             "source": source,
             "editable": source == "admin",
+            "enabled": s.name not in self.mcp.disabled,
             "version": s.version,
         }
 
@@ -464,6 +538,46 @@ class AdminService:
         self.agents.remove(name)
         self.agents.access.pop(name, None)
 
+    async def set_additions(
+        self, name: str, mcp: list[McpToolsRef], skills: list[SkillRef]
+    ) -> dict[str, Any]:
+        """MCP servers and skills given to an agent declared in code or `hargent.yaml`, besides its own (which
+        cannot be removed). Used from the next message."""
+        agent = self.agents.get(name)
+        if name not in self.agents.code:
+            raise Conflict(f"Agent '{name}' is not declared in code: edit it instead", code="not_declared")
+        own = self.agents.code[name]
+        for ref in mcp:
+            if ref.server in {r.server for r in own.mcp_refs}:
+                raise Conflict(f"MCP server '{ref.server}' is set in code", code="read_only")
+            if ref.server not in self.mcp.servers:
+                raise HargentError(f"Unknown MCP server '{ref.server}'", code="unknown_mcp_server")
+        for ref in skills:
+            if ref.name in {s.name for s in own.skills}:
+                raise Conflict(f"Skill '{ref.name}' is set in code", code="read_only")
+            if self.skills is None or ref.name not in self.skills.skills:
+                raise HargentError(f"Unknown skill '{ref.name}'", code="unknown_skill")
+        for kind, names in (("MCP server", [r.server for r in mcp]), ("skill", [s.name for s in skills])):
+            if duplicates := sorted({n for n in names if names.count(n) > 1}):
+                raise HargentError(f"Each {kind} once: {duplicates}", code="duplicate")
+        await self._store_additions(name, mcp, skills)
+        self.agents.add_to(name, mcp, skills)
+        if isinstance(agent, LangGraphAgent):  # built now, to tell whether its graph uses the additions
+            try:
+                await self.agents.graph(name, agent.version)
+            except Exception:
+                log.exception("Agent '%s' cannot be built", name)
+        return await self.get_agent(name)
+
+    async def _store_additions(self, name: str, mcp: list[McpToolsRef], skills: list[SkillRef]) -> None:
+        fields = {"mcp": [r.model_dump(mode="json") for r in mcp], "skills": [s.model_dump() for s in skills]}
+        if not mcp and not skills:
+            await self.repos.agent_additions.delete(name)
+        elif await self.repos.agent_additions.get(name):
+            await self.repos.agent_additions.update(name, **fields)
+        else:
+            await self.repos.agent_additions.create(name=name, **fields)
+
     async def get_agent_access(self, name: str) -> dict[str, Any]:
         """Who may use the agent, with names: everyone, or the chosen groups and users."""
         self.agents.get(name)
@@ -501,6 +615,9 @@ class AdminService:
         for ref in [*data.tools.mcp, *(r for s in data.subagents for r in s.tools.mcp)]:
             if ref.server not in self.mcp.servers:
                 raise HargentError(f"Unknown MCP server '{ref.server}'", code="unknown_mcp_server")
+        for ref in data.skills:
+            if self.skills is None or ref.name not in self.skills.skills:
+                raise HargentError(f"Unknown skill '{ref.name}'", code="unknown_skill")
         if any(s.tools.native or s.tools.client for s in data.subagents):
             raise HargentError("Subagents take MCP tools only", code="unsupported_tools")
         own_models = [s.model for s in data.subagents if s.model]
@@ -519,6 +636,7 @@ class AdminService:
             limits=data.limits,
             human_in_the_loop=data.human_in_the_loop,
             subagents=data.subagents,
+            skills=data.skills,
         )
         return spec.model_dump(mode="json", by_alias=True)
 
@@ -550,8 +668,44 @@ class AdminService:
             "editable": source == "admin" and stored is not None,
             "code_tools": [t.name for c in agent.code_tools for t in c.tools],
             "spec": spec,
+            "skills": [s.model_dump() for s in agent.spec.skills],
+            "code": self._code_view(agent.name),
+            "warnings": self._warnings(agent),
             "access": _access_view(self.agents.access.get(agent.name, [])),
         }
+
+    def _code_view(self, name: str) -> dict[str, Any] | None:
+        """For an agent declared in code: what its code sets (locked) and what an admin added."""
+        if name not in self.agents.code:
+            return None
+        own = self.agents.code[name]
+        mcp, skills = self.agents.additions.get(name, ([], []))
+        return {
+            "mcp": [r.model_dump(mode="json") for r in own.mcp_refs],
+            "skills": [s.model_dump() for s in own.skills],
+            "added_mcp": [r.model_dump(mode="json") for r in mcp],
+            "added_skills": [s.model_dump() for s in skills],
+        }
+
+    def _warnings(self, agent: AnyAgent) -> list[str]:
+        """What the agent uses that is missing or disabled, and additions its graph does not use."""
+        warnings = [
+            f"MCP server '{r.server}' is missing or disabled"
+            for r in agent.spec.tools.mcp
+            if r.server not in self.mcp.servers or r.server in self.mcp.disabled
+        ]
+        if self.skills is not None:
+            warnings += [
+                f"Skill '{n}' is missing or disabled" for n in self.skills.unavailable(agent.spec.skills)
+            ]
+        used = self.agents.langgraph.used.get(agent.name)
+        mcp, skills = self.agents.additions.get(agent.name, ([], []))
+        if isinstance(agent, LangGraphAgent) and used is not None:
+            if skills and not used & {"skills", "middleware"}:
+                warnings.append("The graph does not use deps.skills: the added skills are not used")
+            if mcp and "tools" not in used:
+                warnings.append("The graph does not use deps.tools: the added MCP servers are not used")
+        return warnings
 
     # --- usage -----------------------------------------------------------------------------------
 

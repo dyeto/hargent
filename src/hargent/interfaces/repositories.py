@@ -20,14 +20,17 @@ from hargent.domain.models import (
     Run,
     ShareLink,
     StoredAgent,
+    StoredAgentAdditions,
     StoredCredential,
     StoredMcpServer,
     StoredModelProvider,
     StoredOAuthFlow,
+    StoredPlugin,
     Thread,
     User,
 )
 from hargent.domain.policy import QueryFilter
+from hargent.domain.skills import Skill
 
 
 class ActiveRunExists(Exception):
@@ -174,6 +177,47 @@ class McpServerRepo(Protocol):
     async def delete(self, name: str) -> None: ...
 
 
+class PluginRepo(Protocol):
+    """Installed plugins."""
+
+    async def list(self) -> list[StoredPlugin]: ...
+    async def get(self, name: str) -> StoredPlugin | None: ...
+    async def create(self, **fields: Any) -> StoredPlugin: ...
+    async def update(self, name: str, /, **fields: Any) -> StoredPlugin: ...
+    async def delete(self, name: str) -> None: ...
+
+
+class AgentAdditionRepo(Protocol):
+    """MCP servers and skills added to agents declared in code or `hargent.yaml`, by agent name."""
+
+    async def list(self) -> list[StoredAgentAdditions]: ...
+    async def get(self, name: str) -> StoredAgentAdditions | None: ...
+    async def create(self, **fields: Any) -> StoredAgentAdditions: ...
+    async def update(self, name: str, /, **fields: Any) -> StoredAgentAdditions: ...
+    async def delete(self, name: str) -> None: ...
+
+
+class SkillRepo(Protocol):
+    """Skills added in the admin console or by plugins, with their files (`SKILL.md` included)."""
+
+    async def list(self) -> list[Skill]: ...
+    async def get(self, name: str) -> Skill | None: ...
+    async def files(self, name: str) -> dict[str, bytes]:
+        """Every file of the skill, by path."""
+        ...
+
+    async def git_token(self, name: str) -> str | None:
+        """The sealed access token of a skill imported from a private repository."""
+        ...
+
+    async def create(self, files: dict[str, bytes], **fields: Any) -> Skill: ...
+    async def update(self, name: str, /, files: dict[str, bytes] | None = None, **fields: Any) -> Skill:
+        """`files` replace every file when given. Increments `version` when the files change."""
+        ...
+
+    async def delete(self, name: str) -> None: ...
+
+
 class ModelProviderRepo(Protocol):
     async def list(self) -> list[StoredModelProvider]: ...
     async def get(self, name: str) -> StoredModelProvider | None: ...
@@ -302,6 +346,9 @@ class Repositories(Protocol):
     feedback: FeedbackRepo
     agents: AgentRepo
     mcp_servers: McpServerRepo
+    plugins: PluginRepo
+    agent_additions: AgentAdditionRepo
+    skills: SkillRepo
     model_providers: ModelProviderRepo
     usage: UsageRepo
     credentials: CredentialRepo

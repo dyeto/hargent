@@ -23,6 +23,8 @@ from hargent.api.admin import router as admin_router
 from hargent.api.auth import build_auth_router
 from hargent.api.connections import router as connections_router
 from hargent.api.deps import DEV_USER
+from hargent.api.plugins import router as plugins_router
+from hargent.api.skills import router as skills_router
 from hargent.api.v1 import router as v1_router
 from hargent.auth.identity_tokens import IdentityTokens
 from hargent.auth.local import LocalLogin
@@ -54,9 +56,12 @@ from hargent.interfaces.repositories import Repositories
 from hargent.mcp.connections import Connections
 from hargent.mcp.pool import SessionPool
 from hargent.mcp.provider import McpToolProvider
+from hargent.plugins.service import PluginAdmin
 from hargent.runtime.models import DefaultModelProvider
 from hargent.runtime.registry import AgentRegistry
 from hargent.runtime.tools import DefaultToolProvider
+from hargent.skills.library import SkillLibrary, load_folders
+from hargent.skills.service import SkillAdmin
 from hargent.storage.checkpoints import SqliteCheckpointStore
 from hargent.storage.sql import SqlRepositories
 
@@ -79,6 +84,7 @@ class Services:
     mcp: McpToolProvider
     connections: Connections
     tools: DefaultToolProvider
+    skills: SkillLibrary
     policy: PolicyProvider
     agents: AgentRegistry
     inbox: InboxService
@@ -87,6 +93,8 @@ class Services:
     sessions: SessionManager
     auth: AuthService
     admin: AdminService
+    skill_admin: SkillAdmin
+    plugins: PluginAdmin
 
 
 class Hargent:
@@ -95,7 +103,10 @@ class Hargent:
     Every layer has a default; pass an implementation to replace it. `config` (or
     `HARGENT_CONFIG`) names a `hargent.yaml`. Precedence for one setting: code > environment
     variables > `hargent.yaml` > defaults. Named resources (agents, MCP servers, model providers)
-    from code and `hargent.yaml` are merged; a name defined in both fails at startup.
+    from code and `hargent.yaml` are merged; a name defined in both fails at startup. `skill_folders`
+    (code and `hargent.yaml`) are folders of skills, loaded at start and read-only in the admin console.
+    `plugin_catalogs` (code, `HARGENT_PLUGIN_CATALOGS` and `hargent.yaml`) are folders or Git URLs of plugin
+    catalogs.
     """
 
     def __init__(
@@ -113,6 +124,8 @@ class Hargent:
         checkpoints: CheckpointStore | None = None,
         settings: Settings | None = None,
         chat: ChatSettings | None = None,
+        skill_folders: list[str | Path] | None = None,
+        plugin_catalogs: list[str | Path] | None = None,
     ) -> None:
         self.settings = settings or Settings()
         s = self.settings
@@ -149,6 +162,13 @@ class Hargent:
         pool = SessionPool(connections=connections)
         mcp_provider = McpToolProvider(_check_servers(agents, mcp_servers), pool)
         tool_provider = DefaultToolProvider(mcp_provider)
+        skills = SkillLibrary(
+            repos,
+            load_folders(
+                [(Path(f), "code") for f in skill_folders or []]
+                + [(Path(f), "yaml") for f in file.skill_folders]
+            ),
+        )
         policy_provider = policy or DefaultPolicy()
         deps = RuntimeDeps(
             models=model_provider,
@@ -158,8 +178,10 @@ class Hargent:
             default_model=s.default_model,
             large_result_tokens=s.large_result_tokens,
             chat_prompt=chat.prompt(),
+            skills=skills,
         )
         registry = AgentRegistry(agents, deps)
+        skills.on_change = registry.invalidate
 
         def tools_changed(server: McpServer) -> None:
             mcp_provider.catalog.invalidate(server.id)
@@ -171,6 +193,7 @@ class Hargent:
         runs = RunService(
             repos, events, inbox, registry, policy_provider, s.default_model, model_provider, approvals
         )
+        runs.skills = skills
         price_of = getattr(model_provider, "price", lambda _ref: None)
         executor = LocalExecutor(
             RunRunner(
@@ -210,6 +233,7 @@ class Hargent:
                 registry.invalidate()
 
         connections.identity.on_kept = obo_tools
+        skill_admin = SkillAdmin(repos, skills, registry, box, allow_local_git=s.env != "production")
         admin = AdminService(
             repos,
             box,
@@ -218,6 +242,7 @@ class Hargent:
             mcp_provider,
             registry,
             declared,  # type: ignore[arg-type]
+            skills,
         )
 
         self.services = Services(
@@ -233,6 +258,7 @@ class Hargent:
             mcp=mcp_provider,
             connections=connections,
             tools=tool_provider,
+            skills=skills,
             policy=policy_provider,
             agents=registry,
             inbox=inbox,
@@ -241,6 +267,15 @@ class Hargent:
             sessions=sessions,
             auth=auth,
             admin=admin,
+            skill_admin=skill_admin,
+            plugins=PluginAdmin(
+                repos,
+                admin,
+                skill_admin,
+                box,
+                [str(c) for c in plugin_catalogs or []] + s.plugin_catalog_list + file.plugins.catalogs,
+                allow_local_git=s.env != "production",
+            ),
         )
         self._app: FastAPI | None = None
 
@@ -279,6 +314,8 @@ class Hargent:
         app.include_router(build_auth_router(svc))
         app.include_router(v1_router)
         app.include_router(admin_router)
+        app.include_router(skills_router)
+        app.include_router(plugins_router)
         app.include_router(connections_router)
 
         @app.get("/healthz", include_in_schema=False)
@@ -406,7 +443,11 @@ async def _startup_checks(svc: Services) -> None:
         )
     if s.no_login and await svc.repos.users.get_by_email(DEV_USER) is None:
         await svc.repos.users.create(email=DEV_USER, name="Developer", roles=["admin"], password_hash=None)
+    await svc.skills.load()
     await svc.admin.load()
+    for agent in svc.agents.agents.values():
+        if missing := svc.skills.unavailable(agent.spec.skills):
+            log.warning("Agent '%s' uses skills that are missing or disabled: %s", agent.name, missing)
     for agent in [a for a in svc.agents.agents.values() if a.name in svc.agents.declared]:
         for ref in [agent.spec.model or s.default_model, *agent.spec.allowed_models]:
             try:

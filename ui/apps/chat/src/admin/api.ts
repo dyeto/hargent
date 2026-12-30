@@ -1,6 +1,7 @@
+import { HargentApiError } from "@hargent/react";
 import { client } from "../client";
 
-export type Source = "code" | "file" | "admin";
+export type Source = "code" | "file" | "admin" | "plugin";
 export type ModelPrice = { input: number; output: number; cache_read: number | null; cache_write: number | null };
 export type ModelEntry = { key: string; title: string; price?: ModelPrice | null };
 
@@ -34,6 +35,8 @@ export type McpServer = {
   timeout_s: number;
   source: Source;
   editable: boolean;
+  /** False: agents get no tools from it (a plugin's server that is disabled or needs a value). */
+  enabled: boolean;
   version: number;
 };
 
@@ -53,7 +56,29 @@ export type AgentSpec = {
   limits: LimitsSpec;
   human_in_the_loop: { ask_user: boolean };
   subagents: SubagentSpec[];
+  skills: SkillRef[];
 };
+
+/** A skill an agent uses; `always_apply`: part of its instructions instead of read when needed. */
+export type SkillRef = { name: string; always_apply: boolean };
+export type SkillSource = "editor" | "upload" | "git" | "yaml" | "code" | "plugin";
+export type Skill = {
+  name: string;
+  description: string;
+  source: SkillSource;
+  source_ref: { repo: string; ref: string; path: string; sha: string } | null;
+  plugin_id: string | null;
+  model_invocable: boolean;
+  user_invocable: boolean;
+  enabled: boolean;
+  editable: boolean;
+  stored: boolean;
+  version: number;
+  updated_at: string | null;
+  used_by: string[];
+};
+export type SkillFileInfo = { path: string; size: number; is_binary: boolean };
+export type SkillDetail = Skill & { files: SkillFileInfo[] };
 
 export type AdminAgent = {
   name: string;
@@ -67,6 +92,11 @@ export type AdminAgent = {
   editable: boolean;
   code_tools: string[];
   spec: AgentSpec | null;
+  skills: SkillRef[];
+  /** An agent declared in code: the servers and skills its code sets, and those an admin added. */
+  code: { mcp: McpRef[]; skills: SkillRef[]; added_mcp: McpRef[]; added_skills: SkillRef[] } | null;
+  /** What the agent uses that is missing or disabled. */
+  warnings: string[];
   access: AgentAccess;
 };
 
@@ -103,6 +133,34 @@ export type AgentInput = {
   limits: LimitsSpec;
   human_in_the_loop: { ask_user: boolean };
   subagents: SubagentSpec[];
+  skills: SkillRef[];
+};
+
+/** A plugin a catalog offers. */
+export type PluginOffer = {
+  name: string;
+  description: string;
+  version: string;
+  author: string;
+  servers: string[];
+  skills: string[];
+  /** Parts of the plugin Hargent does not use. */
+  unused: string[];
+  catalog: string;
+  installed: string | null;
+};
+export type PluginChanges = { added: string[]; changed: string[]; removed: string[] };
+export type Plugin = {
+  name: string;
+  description: string;
+  version: string;
+  author: string;
+  catalog: string;
+  enabled: boolean;
+  servers: { name: string; enabled: boolean; values: { name: string; filled: boolean }[] }[];
+  skills: { name: string; enabled: boolean }[];
+  unused: string[];
+  update: { version: string; changes: { servers: PluginChanges; skills: PluginChanges } } | null;
 };
 
 export type AdminUser = {
@@ -140,6 +198,23 @@ export type LoginMethodInfo = {
   scopes?: string[];
 };
 
+/** A skill found in a zip file or a repository: `exists` when a skill has its name, `error` when invalid. */
+export type FoundSkill = { name: string; description: string; path: string; exists: boolean; error: string | null };
+export type GitSource = { repo: string; ref: string; path: string; token: string | null };
+
+async function zipRequest<T>(path: string, file: Blob): Promise<T> {
+  const csrf = document.cookie.match(/(?:^|; )hargent_csrf=([^;]*)/)?.[1];
+  const res = await fetch(path, {
+    method: "POST",
+    credentials: "include",
+    headers: { "content-type": "application/zip", ...(csrf ? { "x-csrf-token": decodeURIComponent(csrf) } : {}) },
+    body: file,
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) throw new HargentApiError(res.status, json?.error?.code ?? "http_error", json?.error?.message ?? res.statusText);
+  return json as T;
+}
+
 export const admin = {
   loginMethods: async () => (await r<{ methods: LoginMethodInfo[] }>("GET", "/api/admin/login-methods")).methods,
   providers: async () => (await r<{ providers: Provider[] }>("GET", "/api/admin/models")).providers,
@@ -169,8 +244,51 @@ export const admin = {
       ? (await r<{ agent: AdminAgent }>("PUT", `/api/admin/agents/${enc(name)}`, body)).agent
       : (await r<{ agent: AdminAgent }>("POST", "/api/admin/agents", body)).agent,
   deleteAgent: (name: string) => r("DELETE", `/api/admin/agents/${enc(name)}`),
+  /** MCP servers and skills given to an agent declared in code, besides its own. */
+  setAdditions: async (name: string, body: { mcp: McpRef[]; skills: SkillRef[] }) =>
+    (await r<{ agent: AdminAgent }>("PUT", `/api/admin/agents/${enc(name)}/additions`, body)).agent,
   setAgentAccess: async (name: string, body: AgentAccess) =>
     (await r<{ agent: AdminAgent }>("PUT", `/api/admin/agents/${enc(name)}/access`, body)).agent,
+
+  skills: async () => (await r<{ skills: Skill[] }>("GET", "/api/admin/skills")).skills,
+  skill: async (name: string) => (await r<{ skill: SkillDetail }>("GET", `/api/admin/skills/${enc(name)}`)).skill,
+  /** Written in the editor: files by path (`SKILL.md` included), as text. */
+  /** Saving a skill writes `files`, deletes `remove` and keeps the other files. */
+  saveSkill: async (files: Record<string, string>, name?: string, remove: string[] = []) =>
+    name
+      ? (await r<{ skill: SkillDetail }>("PUT", `/api/admin/skills/${enc(name)}`, { files, remove })).skill
+      : (await r<{ skill: SkillDetail }>("POST", "/api/admin/skills", { files })).skill,
+  setSkillEnabled: async (name: string, enabled: boolean) =>
+    (await r<{ skill: SkillDetail }>("PUT", `/api/admin/skills/${enc(name)}/enabled`, { enabled })).skill,
+  deleteSkill: (name: string) => r("DELETE", `/api/admin/skills/${enc(name)}`),
+  /** The skills in a zip file (one skill, or several skill folders), to choose which to import. */
+  previewZip: async (file: Blob) => (await zipRequest<{ skills: FoundSkill[] }>("/api/admin/skills/import/zip/preview", file)).skills,
+  /** The skills `names` in the zip file. */
+  uploadSkills: async (file: Blob, names: string[]) =>
+    (await zipRequest<{ skills: SkillDetail[] }>(`/api/admin/skills/import/zip?${names.map((n) => `skill=${enc(n)}`).join("&")}`, file)).skills,
+  /** The skills at `path` in a Git repository and the commit read, to choose which to import. */
+  previewGit: (body: GitSource) => r<{ sha: string; skills: FoundSkill[] }>("POST", "/api/admin/skills/import/git/preview", body),
+  /** The skills `skills` at `path` in a Git repository, from the commit `sha` a preview read. */
+  importSkills: async (body: GitSource & { skills: string[]; sha: string }) =>
+    (await r<{ skills: SkillDetail[] }>("POST", "/api/admin/skills/import/git", body)).skills,
+  syncSkill: (name: string) => r<{ skill: SkillDetail; changed: boolean }>("POST", `/api/admin/skills/${enc(name)}/sync`),
+  skillFile: async (name: string, path: string) => {
+    const res = await fetch(`/api/admin/skills/${enc(name)}/files/${path.split("/").map(enc).join("/")}`, { credentials: "same-origin" });
+    if (!res.ok) throw new Error(`Cannot read ${path} (${res.status})`);
+    return res.text();
+  },
+
+  plugins: async () => (await r<{ plugins: Plugin[] }>("GET", "/api/admin/plugins")).plugins,
+  pluginCatalog: () =>
+    r<{ plugins: PluginOffer[]; errors: { catalog: string; plugin: string; message: string }[] }>("GET", "/api/admin/plugins/catalog"),
+  installPlugin: async (name: string) => (await r<{ plugin: Plugin }>("POST", "/api/admin/plugins/install", { name })).plugin,
+  updatePlugin: async (name: string) => (await r<{ plugin: Plugin }>("POST", `/api/admin/plugins/${enc(name)}/update`)).plugin,
+  setPluginEnabled: async (name: string, enabled: boolean) =>
+    (await r<{ plugin: Plugin }>("PUT", `/api/admin/plugins/${enc(name)}/enabled`, { enabled })).plugin,
+  /** Values for the plugin's ${VAR}s; an empty value keeps the stored one. */
+  setPluginValues: async (name: string, values: Record<string, string>) =>
+    (await r<{ plugin: Plugin }>("PUT", `/api/admin/plugins/${enc(name)}/values`, { values })).plugin,
+  uninstallPlugin: (name: string) => r("DELETE", `/api/admin/plugins/${enc(name)}`),
 
   groups: async () => (await r<{ groups: Group[] }>("GET", "/api/admin/groups")).groups,
   searchGroups: async (q: string, limit = 20) =>

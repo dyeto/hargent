@@ -1,0 +1,16 @@
+{
+  "name": "hargent-examples",
+  "owner": {"name": "Hargent"},
+  "plugins": [
+    {
+      "name": "release-kit",
+      "source": "./plugins/release-kit",
+      "description": "A release checklist skill and the demo tickets MCP server."
+    },
+    {
+      "name": "jira",
+      "source": "./plugins/jira",
+      "description": "Atlassian's MCP server for Jira, with skills to write issues, triage them and report status."
+    }
+  ]
+}

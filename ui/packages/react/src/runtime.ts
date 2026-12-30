@@ -99,9 +99,15 @@ export function toThreadMessages(state: ThreadState): ThreadMessageLike[] {
   for (const id of state.order) {
     const m = state.messages[id];
     if (!m) continue;
+    if (m.skill) continue; // shown as a chip on the user message it came with
     if (m.role === "user") {
       close();
-      out.push({ id: m.id, role: "user", content: [{ type: "text", text: m.text }] });
+      out.push({
+        id: m.id,
+        role: "user",
+        content: [{ type: "text", text: m.text }],
+        ...(m.skills?.length ? { metadata: { custom: { skills: m.skills } } } : {}),
+      });
       continue;
     }
     turn ??= { id: m.id, content: [], streaming: false, info: { messageId: m.id } };

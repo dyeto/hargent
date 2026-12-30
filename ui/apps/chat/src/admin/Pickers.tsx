@@ -15,6 +15,8 @@ export function SearchPicker(props: {
   onAdd: (item: Choice) => void;
   onRemove: (id: string) => void;
   disabled?: boolean;
+  /** Show the chosen items as chips (default); false when the caller shows them itself. */
+  chips?: boolean;
 }) {
   const [q, setQ] = useState("");
   const [results, setResults] = useState<Choice[]>([]);
@@ -23,7 +25,7 @@ export function SearchPicker(props: {
   const box = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
-  const [place, setPlace] = useState<{ left: number; top: number; width: number } | null>(null);
+  const [place, setPlace] = useState<Place | null>(null);
   const { search } = props;
 
   useEffect(() => {
@@ -45,12 +47,13 @@ export function SearchPicker(props: {
     document.addEventListener("mousedown", close);
     return () => document.removeEventListener("mousedown", close);
   }, []);
-  // The list floats over the page under the field (in a portal, so a scrolling modal does not clip it).
+  // The list floats over the page under the field (in a portal, so a scrolling modal does not clip it),
+  // or above it when there is more room there; it always fits in the window.
   useLayoutEffect(() => {
     if (!open) return;
     const follow = () => {
       const r = field.current?.getBoundingClientRect();
-      if (r) setPlace({ left: r.left, top: r.bottom + 4, width: r.width });
+      if (r) setPlace(placeList(r));
     };
     follow();
     window.addEventListener("resize", follow);
@@ -71,8 +74,8 @@ export function SearchPicker(props: {
 
   return (
     <div ref={box}>
-      <p className="mb-1 text-xs font-medium text-zinc-600">{props.label}</p>
-      {props.chosen.length > 0 && (
+      {props.label && <p className="mb-1 text-xs font-medium text-zinc-600">{props.label}</p>}
+      {props.chips !== false && props.chosen.length > 0 && (
         <div className="mb-2 flex flex-wrap gap-1.5">
           {props.chosen.map((c) => (
             <span key={c.id} className="flex items-center gap-1 rounded-full bg-zinc-100 py-0.5 pr-1 pl-2.5 text-sm" title={c.detail}>
@@ -116,8 +119,8 @@ export function SearchPicker(props: {
             <div
               ref={list}
               role="listbox"
-              style={{ left: place.left, top: place.top, width: place.width }}
-              className="fixed z-[60] max-h-56 overflow-y-auto rounded-lg border border-zinc-200 bg-white p-1 shadow-lg"
+              style={place}
+              className="fixed z-[60] overflow-y-auto rounded-lg border border-zinc-200 bg-white p-1 shadow-lg"
               onMouseDown={(e) => e.stopPropagation()}
             >
               {shown.length === 0 ? (
@@ -132,8 +135,12 @@ export function SearchPicker(props: {
                     onMouseEnter={() => setActive(i)}
                     onClick={() => add(item)}
                   >
-                    <span className="truncate">{item.label}</span>
-                    {item.detail && <span className="truncate text-xs text-zinc-400">{item.detail}</span>}
+                    <span className="max-w-[60%] shrink-0 truncate">{item.label}</span>
+                    {item.detail && (
+                      <span className="min-w-0 flex-1 truncate text-xs text-zinc-400" title={item.detail}>
+                        {item.detail}
+                      </span>
+                    )}
                   </button>
                 ))
               )}
@@ -144,6 +151,21 @@ export function SearchPicker(props: {
       )}
     </div>
   );
+}
+
+type Place = { left: number; width: number; maxHeight: number; top?: number; bottom?: number };
+
+const LIST_HEIGHT = 224; // the list's height when there is room
+const GAP = 4;
+const MARGIN = 8; // from the window's edges
+
+/** Where the list goes for the field at `r`: below it, or above it when there is more room there. */
+function placeList(r: DOMRect): Place {
+  const below = window.innerHeight - r.bottom - GAP - MARGIN;
+  const above = r.top - GAP - MARGIN;
+  if (below < LIST_HEIGHT && above > below)
+    return { left: r.left, width: r.width, bottom: window.innerHeight - r.top + GAP, maxHeight: Math.min(LIST_HEIGHT, above) };
+  return { left: r.left, width: r.width, top: r.bottom + GAP, maxHeight: Math.min(LIST_HEIGHT, Math.max(below, 0)) };
 }
 
 export const personChoice = (u: Person): Choice => ({ id: u.id, label: u.name || u.email, detail: u.email });
