@@ -5,6 +5,10 @@ models:
   - name: openrouter
     base_url: https://openrouter.ai/api/v1
     api_key: ${OPENROUTER_API_KEY}
+    models:
+      - {"key": "openrouter/free", "title": "OpenRouter Free"}
+      - {"key": "anthropic/claude-sonnet-5-6", "title": "Claude Sonnet 5.6"}
+      - {"key": "openai/gpt-6-luna", "title": "GPT-6 Luna"}
 
 mcp_servers:
   - name: demo

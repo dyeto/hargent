@@ -12,7 +12,7 @@ ToolSource = Literal["mcp", "code", "builtin"]
 BUILTIN_TOOLS: dict[str, list[str]] = {
     "todos": ["write_todos"],
     "files": ["ls", "read_file", "write_file", "edit_file", "delete", "glob", "grep"],
-    "schedules": ["create_schedule", "list_schedules", "pause_schedule"],
+    "schedules": ["create_schedule", "list_schedules", "update_schedule"],
 }
 # Built-in tools Hargent binds into the graph itself (the agent framework provides the others).
 HARGENT_BUILTIN = {"schedules"}

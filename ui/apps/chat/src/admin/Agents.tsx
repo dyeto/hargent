@@ -284,7 +284,7 @@ export function AgentForm({ name }: { name?: string }) {
             />
             <Toggle
               label="Schedules"
-              hint="create_schedule, list_schedules, pause_schedule: users make and pause their schedules by asking this agent. Creating and pausing ask for approval."
+              hint="create_schedule, list_schedules, update_schedule: users make and change (pause, resume) their schedules by asking this agent. Creating and changing ask for approval."
               checked={form.builtin_tools.schedules === true || (Array.isArray(form.builtin_tools.schedules) && form.builtin_tools.schedules.length > 0)}
               disabled={readOnly}
               onChange={(on) => update({ builtin_tools: { ...form.builtin_tools, schedules: on } })}

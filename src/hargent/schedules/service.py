@@ -92,21 +92,29 @@ class ScheduleService:
                 await self.repos.schedules.plan(schedule.id, self._next(schedule))
         return await self._reload(schedule.id)
 
-    async def update(self, principal: Principal, schedule_id: str, **changes: Any) -> Schedule:
-        """`changes`: any of `name`, `agent`, `task`, `cron`, `timezone`, `active`. Resuming, or a new cron or
-        time zone, plans the next time from now."""
-        schedule = await self.get(principal, schedule_id)
+    async def check_changes(self, principal: Principal, schedule: Schedule, **changes: Any) -> Schedule:
+        """Check `changes` as `update` does, without saving; returns the schedule as it would be."""
         fields = {k: v for k, v in changes.items() if v is not None and k != "active"}
         merged = schedule.model_copy(update=fields)
         self.check_text(merged.name, merged.task)
         if "cron" in fields or "timezone" in fields:
             cron.check(merged.cron, merged.timezone, self.min_interval_s)
-        if "agent" in fields:
+        if "agent" in fields or (changes.get("active") is True and schedule.status == "paused"):
             await self.check_agent(principal, merged.agent)
+        if "name" in fields:
+            same = await self.repos.schedules.get_by_name(principal.id, merged.name.strip())
+            if same is not None and same.id != schedule.id:
+                raise _name_taken(merged.name)
+        return merged
+
+    async def update(self, principal: Principal, schedule_id: str, **changes: Any) -> Schedule:
+        """`changes`: any of `name`, `agent`, `task`, `cron`, `timezone`, `active`. Resuming, or a new cron or
+        time zone, plans the next time from now."""
+        schedule = await self.get(principal, schedule_id)
+        merged = await self.check_changes(principal, schedule, **changes)
+        fields = {k: v for k, v in changes.items() if v is not None and k != "active"}
         active = changes.get("active")
         resumed = active is True and schedule.status == "paused"
-        if resumed:
-            await self.check_agent(principal, merged.agent)
         if active is not None:
             fields["status"] = "active" if active else "paused"
             fields["paused_reason"] = None
@@ -253,7 +261,7 @@ class ScheduleService:
 
     async def _create_run(self, schedule: Schedule, now: datetime) -> tuple[Run, dict[str, Any]]:
         local = now.astimezone(cron.zone(schedule.timezone))
-        title = f"{schedule.name} · {local.day} {local:%b}"
+        title = f"{schedule.name} · {local.day} {local:%b %H:%M}"
         return await self.runs.create_scheduled(
             await self._principal(schedule), schedule.agent, schedule.task, title, schedule.id
         )

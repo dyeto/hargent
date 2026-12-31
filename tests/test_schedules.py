@@ -96,7 +96,7 @@ async def test_schedule_runs_at_its_time_in_a_new_chat(make_app):
         clock.now = datetime(2026, 6, 1, 6, 0, 10, tzinfo=UTC)
         await tick(h)
         [run] = await runs_of(api, schedule["id"])
-        assert run["status"] == "triggered" and run["thread_title"] == "Morning brief · 1 Jun"
+        assert run["status"] == "triggered" and run["thread_title"] == "Morning brief · 1 Jun 08:00"
         events = await api.events(run["thread_id"], run_ended)
         assert events[-1]["type"] == "run.completed"
         thread = (await api.get(f"/api/v1/threads/{run['thread_id']}")).json()["thread"]
@@ -382,14 +382,14 @@ async def answer(api, thread_id: str, events: list[dict], decision: str) -> list
     return await api.events(thread_id, run_ended, since=str(events[-1]["seq"]))
 
 
-async def test_an_agent_creates_lists_and_pauses_schedules_after_approval(make_app):
+async def test_an_agent_creates_lists_and_changes_schedules_after_approval(make_app):
     async with running(make_app(scheduling_agents())) as (api, _):
         agents = {a["name"]: a["schedules"] for a in (await api.get("/api/v1/agents")).json()["agents"]}
         assert agents == {"a": True, "plain": False}
         tools = {t["name"] for t in (await api.get("/api/v1/agents/a/tools")).json()["tools"]}
-        assert {"create_schedule", "list_schedules", "pause_schedule"} <= tools
+        assert {"create_schedule", "list_schedules", "update_schedule"} <= tools
         tools = {t["name"] for t in (await api.get("/api/v1/agents/plain/tools")).json()["tools"]}
-        assert not tools & {"create_schedule", "list_schedules", "pause_schedule"}
+        assert not tools & {"create_schedule", "list_schedules", "update_schedule"}
 
         create = {"name": "Weekly summary", "task": "Summarize my tickets", "cron": "0 9 * * 1"}
         thread_id, events = await ask(api, f"/tool create_schedule {json.dumps(create)}")
@@ -427,16 +427,52 @@ async def test_an_agent_creates_lists_and_pauses_schedules_after_approval(make_a
         listed = tool_result(events)
         assert "Weekly summary: Mondays at 09:00 (Europe/Paris)" in listed and "Bob's" not in listed
 
-        thread_id, events = await ask(api, '/tool pause_schedule {"name": "weekly summary"}')
-        item = next(e for e in events if e["type"] == "inbox.created")["data"]
-        assert item["message"] == "Pause 'Weekly summary' · Mondays at 09:00, Europe/Paris"
-        events = await answer(api, thread_id, events, "reject")
-        assert tool_result(events) == "The user did not pause the schedule."
-        thread_id, events = await ask(api, '/tool pause_schedule {"name": "weekly summary"}')
-        events = await answer(api, thread_id, events, "approve")
-        assert tool_result(events).startswith("Paused the schedule 'Weekly summary'")
+        async def update(args: dict, decision: str) -> tuple[str, str]:
+            thread_id, events = await ask(api, f"/tool update_schedule {json.dumps(args)}")
+            item = next(e for e in events if e["type"] == "inbox.created")["data"]
+            events = await answer(api, thread_id, events, decision)
+            return item["message"], tool_result(events)
+
+        pause = {"name": "weekly summary", "active": False}
+        card, result = await update(pause, "reject")
+        assert card == "Pause 'Weekly summary' · Mondays at 09:00, Europe/Paris"
+        assert result == "The user did not change the schedule."
+        card, result = await update(pause, "approve")
+        assert result.startswith("Updated the schedule: - Weekly summary:") and "paused" in result
         [schedule] = (await api.get("/api/v1/schedules")).json()["schedules"]
         assert schedule["status"] == "paused"
+        _, events = await ask(api, f"/tool update_schedule {json.dumps(pause)}")
+        assert "Nothing to change" in tool_result(events)  # asks nothing
+
+        # New times, task and resume in one change.
+        change = {
+            "name": "Weekly summary",
+            "cron": "30 8 * * 1-5",
+            "task": "Summarize new tickets",
+            "active": True,
+        }
+        card, result = await update(change, "approve")
+        assert card.startswith(
+            "Resume 'Weekly summary' · Mondays at 09:00, Europe/Paris → Weekdays at 08:30, Europe/Paris"
+            " · task: Summarize new tickets · next: "
+        )
+        [schedule] = (await api.get("/api/v1/schedules")).json()["schedules"]
+        assert (schedule["status"], schedule["cron"], schedule["task"]) == (
+            "active",
+            "30 8 * * 1-5",
+            "Summarize new tickets",
+        )
+        _, events = await ask(api, '/tool update_schedule {"name": "Weekly summary", "cron": "* * * * *"}')
+        assert "runs more often than once every 5 minutes" in tool_result(events)
+        card, _ = await update({"name": "weekly summary", "new_name": "Ticket digest"}, "approve")
+        assert card == "Change 'Weekly summary' · name: Weekly summary → Ticket digest"
+        [schedule] = (await api.get("/api/v1/schedules")).json()["schedules"]
+        assert schedule["name"] == "Ticket digest"
+        await api.post("/api/v1/schedules", body(name="Other"))
+        _, events = await ask(api, '/tool update_schedule {"name": "Other", "new_name": "ticket DIGEST"}')
+        assert "You already have a schedule named 'ticket DIGEST'" in tool_result(events)
+        _, events = await ask(api, '/tool update_schedule {"name": "nope", "active": false}')
+        assert tool_result(events).startswith("Could not update the schedule:")
 
 
 async def test_no_schedule_tools_while_schedules_are_off(make_app, tmp_path):
@@ -447,7 +483,7 @@ async def test_no_schedule_tools_while_schedules_are_off(make_app, tmp_path):
         [a] = [a for a in (await api.get("/api/v1/agents")).json()["agents"] if a["name"] == "a"]
         assert a["schedules"] is False
         tools = {t["name"] for t in (await api.get("/api/v1/agents/a/tools")).json()["tools"]}
-        assert not tools & {"create_schedule", "list_schedules", "pause_schedule"}
+        assert not tools & {"create_schedule", "list_schedules", "update_schedule"}
         _, events = await ask(api, "/tools")
         text = "".join(e["data"]["delta"] for e in events if e["type"] == "message.delta")
         assert "create_schedule" not in text
@@ -503,7 +539,8 @@ async def test_the_users_stream_shows_scheduled_chats_titles_and_approvals(make_
 
             created = await mine.until(lambda e: e["type"] == "thread.created")
             thread = created["thread"]
-            assert thread["schedule_id"] == schedule["id"] and thread["title"] == "Morning brief · 1 Jun"
+            assert thread["schedule_id"] == schedule["id"]
+            assert thread["title"] == "Morning brief · 1 Jun 08:01"
             item = await mine.until(lambda e: e["type"] == "inbox.created")
             assert item["thread"]["id"] == thread["id"]
             await mine.until(

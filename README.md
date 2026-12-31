@@ -431,8 +431,9 @@ reason. Admins see every schedule in Settings → Schedules and can pause them.
 
 An agent with the `schedules` built-in tools (`builtin_tools: {schedules: true}`, or the *Schedules* toggle in
 Settings → Agents) makes one from a description: "every Monday at 9, summarise my tickets". It asks for what
-is missing, then shows the schedule in words for your approval. *Describe it*, next to *New schedule*, opens
-a chat with such an agent.
+is missing, then shows the schedule in words for your approval. It also lists your schedules and changes,
+renames, pauses or resumes one ("move my weekly summary to weekdays at 8:30"), again after your approval. *Describe
+it*, next to *New schedule*, opens a chat with such an agent.
 
 | Setting | Values | Default |
 |---|---|---|

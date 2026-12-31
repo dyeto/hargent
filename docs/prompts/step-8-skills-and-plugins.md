@@ -218,7 +218,7 @@ same JSON files as Claude Code plugins, so existing plugins and catalogs work as
 ## Changes to ARCHITECTURE.md
 
 - 5.3: `Skill` fields as in *Storage* above; `SkillFile` stores content in the database (blob storage
-  comes with attachments); `SkillRevision` moves to step 10, scheduled Git sync to step 9 (with the
+  comes with attachments); `SkillRevision` moves to step 11, scheduled Git sync to step 9 (with the
   scheduler).
 - 6.3 / 17: `LangGraphAgent(skills=...)` and `deps.skills`, included in `deps.middleware`.
 - 12: `SkillProvider.files_for(skills)` and the `/skills/` route of a composite backend replace
@@ -233,5 +233,5 @@ same JSON files as Claude Code plugins, so existing plugins and catalogs work as
 
 - Step 8: as above.
 - Step 9: scheduled Git sync of skills (with the scheduler).
-- Step 10: users' own skills (create, upload, switch off a skill an admin gave them); skill revisions
+- Step 11: users' own skills (create, upload, switch off a skill an admin gave them); skill revisions
   (history and restore).

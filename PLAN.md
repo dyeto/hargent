@@ -152,7 +152,22 @@ Built so far: local login + setup (CSRF, setup token), threads and runs (one act
   - 9b: scheduler and schedules, scheduled Git sync, the per-user stream, event retention, Helm chart; plan:
     docs/prompts/step-9b-scheduler-live-lists.md
 
-## 10. Then
+## 10. Toolsets: tools loaded when needed (5.2, 6.1, 11)
+- First, compare this design with how other platforms give agents many tools (ChatGPT apps and connectors,
+  Claude's tool search, LangChain tool selection, others) and adjust it before the plan
+- An agent with many tools (above a threshold, e.g. 30) gets a *Toolsets* list in its prompt instead of every
+  tool: one line per MCP server (name and description), and the built-in tools
+- `load_toolset(toolset, page?)`: returns the toolset's tools (names and short descriptions, by page); from the
+  next model call on, Hargent sends those tools with their schemas, as real tools, for the rest of the chat
+- An agent at or below the threshold gets all its tools directly, as now
+- The tools sent are worked out at each model call, not when the agent's graph is built: a per-user server's
+  tools appear once a user connects, without a restart; its tool list is stored, so a restart or the last user
+  disconnecting keeps it, and a user without a connection gets the Connect card
+- Toolset descriptions: the admin's, else the MCP server's `instructions`, else its title
+- Done when: an agent with 10 servers of 50 tools answers with one server's tools after `load_toolset`, its
+  prompt holding only the toolsets list; Gmail's tools work right after connecting, without a restart
+
+## 11. Then
 - OTLP telemetry (19.1)
 - LDAP and SAML login (13.1)
 - API keys + JWT sessions, `ServiceTokenVerifier` for external service tokens (13.1), sandbox runner (7.2, 18), AG-UI and LangGraph compat (14.3)

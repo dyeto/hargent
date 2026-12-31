@@ -45,7 +45,7 @@ same name. The API addresses schedules by id; the name is what users and the sch
 - Deleting a schedule removes its pending time; its chats stay with the owner, with their clock icon.
 
 **What a run does**
-- A new thread for the schedule's agent, owned by the owner, titled `<schedule name> · <date>`, with the task
+- A new thread for the schedule's agent, owned by the owner, titled `<schedule name> · <date> <time>`, with the task
   as its first message; the run has `source: schedule`. The thread keeps `schedule_id`.
 - The run uses the owner's access, connections and approvals: a tool that asks for approval puts an item in
   the owner's inbox and the run waits, as in any chat.
@@ -111,7 +111,8 @@ same name. The API addresses schedules by id; the name is what users and the sch
     card shows the schedule in words ("Weekly summary · Mondays at 09:00, Europe/Paris · next: Mon 5 Jan").
     Returns the schedule and its next three times.
   - `list_schedules()`: the user's schedules, with when in words, next run and status.
-  - `pause_schedule(name)`: pauses one of the user's schedules; it asks for approval.
+  - `update_schedule(name, cron?, task?, timezone?, agent?, active?, new_name?)`: changes one of the user's
+    schedules (`active` pauses or resumes it, `new_name` renames it); it asks for approval, the card showing what changes.
 - The user describes the schedule in the chat they are in ("every Monday at 9, summarise my tickets"); the
   agent asks for what is missing (day, time, task) as in any conversation, then calls the tool. An invalid
   schedule (too frequent, an agent the user cannot use, a name already taken) returns an error the agent
@@ -185,7 +186,7 @@ when runs happen elsewhere (schedules, another tab, another device).
   and `create_schedule`; another user may use it.
 - Schedule tools: an agent with `schedules` creates a schedule after approval, for the signed-in user and the
   current agent, and it is listed in *Scheduled*; an invalid cron or a too frequent schedule returns an
-  error; `list_schedules` shows only the user's; `pause_schedule` pauses it after approval; an agent without
+  error; `list_schedules` shows only the user's; `update_schedule` changes, pauses and resumes it after approval; an agent without
   `schedules` has none of these tools.
 - In the Postgres + Redis suite (`HARGENT_TEST_*`), the API processes run the scheduler
   (`HARGENT_SCHEDULER_IN_API=true`), with short `SchedulerTimings`.
@@ -223,7 +224,7 @@ part is committed once its checks pass (tests, lint, typecheck), and the review 
 
 ## Changes to ARCHITECTURE.md
 
-- 5.2: the `schedules` built-in tool entry (`create_schedule`, `list_schedules`, `pause_schedule`).
+- 5.2: the `schedules` built-in tool entry (`create_schedule`, `list_schedules`, `update_schedule`).
 - 5.5: `Schedule` (`paused_reason`, `last_run_at`, `next_run_at`) and `ScheduleRun` (`error`) as above;
   threads keep `schedule_id`.
 - 6.2: `EventBus.publish_user` and `subscribe_user`.

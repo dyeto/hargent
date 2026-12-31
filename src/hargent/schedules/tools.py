@@ -1,6 +1,7 @@
-"""The `schedules` built-in tools: the user makes, lists and pauses their schedules by asking an agent.
+"""The `schedules` built-in tools: the user makes, lists and changes (pauses, resumes) their schedules by
+asking an agent.
 
-They act for the signed-in user, with the checks of the form. Creating and pausing ask for approval
+They act for the signed-in user, with the checks of the form. Creating and changing ask for approval
 themselves, so the card shows the schedule in words."""
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from hargent.schedules.service import ScheduleService
 TITLES = {
     "create_schedule": "Create a schedule",
     "list_schedules": "List your schedules",
-    "pause_schedule": "Pause a schedule",
+    "update_schedule": "Change a schedule",
 }
 
 
@@ -39,9 +40,9 @@ def schedule_tools(service: ScheduleService, names: list[str]) -> list[BaseTool]
     ) -> str:
         """Create a schedule for the user: an agent runs `task` at the times of `cron` (5 fields:
         minute hour day month weekday, e.g. "0 9 * * 1" for Mondays at 09:00), each time in a new chat.
-        Ask the user for what is missing (task, day, time) before calling it. `name`: short and unique among
-        the user's schedules. `timezone`: an IANA name; default: the user's. `agent`: default: you. The user
-        approves it first."""
+        Ask the user for what is missing (task, day, time) before calling it. `name`: a short readable title,
+        unique among the user's schedules (e.g. "Daily joke", not "joke-task"). `timezone`: an IANA name;
+        default: the user's. `agent`: default: you. The user approves it first."""
         ctx = runtime.context
         args = {"name": name, "task": task, "cron": cron, "timezone": timezone, "agent": agent}
         try:
@@ -83,25 +84,45 @@ def schedule_tools(service: ScheduleService, names: list[str]) -> list[BaseTool]
             return "The user has no schedules."
         return "\n".join(_line(s) for s in schedules)
 
-    @tool("pause_schedule")
-    async def pause_schedule(name: str, runtime: ToolRuntime[RunContext]) -> str:
-        """Pause one of the user's schedules, by its name; it stops running until the user resumes it. The
-        user approves it first."""
+    @tool("update_schedule")
+    async def update_schedule(
+        name: str,
+        runtime: ToolRuntime[RunContext],
+        cron: str | None = None,
+        task: str | None = None,
+        timezone: str | None = None,
+        agent: str | None = None,
+        active: bool | None = None,
+        new_name: str | None = None,
+    ) -> str:
+        """Change one of the user's schedules, found by its `name`: give only what changes. `cron`: the new
+        times (5 fields, as for create_schedule); `timezone`: an IANA name; `agent`: the agent that runs it;
+        `active`: false pauses it, true resumes it. `new_name`: renames it. The user approves it first."""
         ctx = runtime.context
+        changes = {"cron": cron, "task": task, "timezone": timezone, "agent": agent, "active": active}
+        changes["name"] = new_name
         try:
             schedule = await service.get_by_name(ctx.principal, name)
+            summary = await _check_changes(service, ctx, schedule, changes)
         except HargentError as exc:
-            return exc.message
-        if schedule.status == "paused":
-            return f"The schedule '{schedule.name}' is already paused."
-        summary = f"Pause '{schedule.name}' · {crons.describe(schedule.cron)}, {schedule.timezone}"
-        decision = _ask(runtime, "pause_schedule", {"name": name}, summary)
-        if decision.get("type") != "approve":
-            return _declined(decision, "The user did not pause the schedule.")
-        await service.update(ctx.principal, schedule.id, active=False)
-        return f"Paused the schedule '{schedule.name}'. The user can resume it under Scheduled."
+            return f"Could not update the schedule: {exc.message}"
+        if summary is None:
+            return f"Nothing to change: the schedule '{schedule.name}' is already like that."
+        decision = _ask(runtime, "update_schedule", {"name": name, **_given(changes)}, summary)
+        if decision.get("type") == "edit":
+            edited = decision.get("args") or {}
+            changes = {k: edited.get(k, v) for k, v in changes.items()}
+        elif decision.get("type") != "approve":
+            return _declined(decision, "The user did not change the schedule.")
+        try:
+            updated = await service.update(ctx.principal, schedule.id, **changes)
+        except HargentError as exc:
+            return f"Could not update the schedule: {exc.message}"
+        if updated.status == "paused":
+            return f"Updated the schedule: {_line(updated)} The user can resume it under Scheduled."
+        return f"Updated the schedule: {_line(updated)}"
 
-    tools = {t.name: t for t in (create_schedule, list_schedules, pause_schedule)}
+    tools = {t.name: t for t in (create_schedule, list_schedules, update_schedule)}
     return [tools[n] for n in names if n in tools]
 
 
@@ -117,6 +138,46 @@ async def _check_new(service: ScheduleService, ctx: RunContext, args: dict[str, 
     await service.check_room(ctx.principal, name)
     first = crons.next_time(args["cron"], zone, service.clock())
     return f"{name} · {crons.describe(args['cron'])}, {zone} · next: {_when(first, zone)}"
+
+
+async def _check_changes(
+    service: ScheduleService, ctx: RunContext, schedule: Schedule, changes: dict[str, Any]
+) -> str | None:
+    """Check the changes as `update` will (before asking the user); the approval card's text, or None when
+    nothing would change."""
+    if changes.get("active") is not None and changes["active"] == (schedule.status == "active"):
+        changes["active"] = None
+    for key in ("cron", "task", "timezone", "agent", "name"):
+        if changes.get(key) is not None and changes[key] == getattr(schedule, key):
+            changes[key] = None
+    if changes["name"] is not None:
+        changes["name"] = changes["name"].strip()
+    if not _given(changes):
+        return None
+    after = await service.check_changes(ctx.principal, schedule, **changes)
+    before_when = f"{crons.describe(schedule.cron)}, {schedule.timezone}"
+    after_when = f"{crons.describe(after.cron)}, {after.timezone}"
+    verb = {False: "Pause", True: "Resume", None: "Change"}[changes["active"]]
+    parts = []
+    if changes["name"] is not None:
+        parts.append(f"name: {schedule.name} → {after.name}")
+    if after_when != before_when:
+        parts.append(f"{before_when} → {after_when}")
+    if changes["agent"] is not None:
+        parts.append(f"agent: {schedule.agent} → {after.agent}")
+    if changes["task"] is not None:
+        parts.append(f"task: {after.task}")
+    resumed = changes["active"] is True
+    if resumed or (schedule.status == "active" and changes["active"] is None and after_when != before_when):
+        first = crons.next_time(after.cron, after.timezone, service.clock())
+        parts.append(f"next: {_when(first, after.timezone)}")
+    if verb != "Change" and after_when == before_when:
+        parts.insert(0, before_when)
+    return f"{verb} '{schedule.name}' · " + " · ".join(parts)
+
+
+def _given(changes: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in changes.items() if v is not None}
 
 
 def _ask(runtime: ToolRuntime[RunContext], name: str, args: dict[str, Any], summary: str) -> dict[str, Any]:

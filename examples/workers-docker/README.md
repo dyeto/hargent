@@ -1,7 +1,7 @@
 # Workers in Docker: Postgres, Redis and two workers
 
-The `hargent:dev` image as in production: one API process (API and UI), two workers that run the runs, the
-scheduler, Postgres for the data and checkpoints, Redis for the run queue and the event streams, and the demo MCP
+The `hargent:dev` image as in production: one API process (API, UI and the scheduler), two workers that run
+the runs, Postgres for the data and checkpoints, Redis for the run queue and the event streams, and the demo MCP
 server. The agent uses an OpenRouter model (`OPENROUTER_MODEL`, default `openrouter/free`).
 
 ```bash
@@ -56,10 +56,10 @@ the run and continues from the last checkpoint: the chat drops the unfinished an
 
 **Cancel**: the stop button reaches the worker running the run, whichever it is.
 
-**Schedules**: the `scheduler` service starts them. Create one under *Scheduled* in the chat (or *Describe it*)
-and use *Run now*: a worker runs it. `docker compose logs scheduler` shows each start. A second scheduler
-(`--scale scheduler=2`) waits, and takes over within about 30 s if the first one stops.
+**Schedules**: the API process runs the scheduler (`HARGENT_SCHEDULER_IN_API=true`). Create a schedule under
+*Scheduled* in the chat (or *Describe it*) set to *Every day at* the next minute: within about 30 s of that
+time its chat appears in the sidebar with the clock icon, and a worker runs it.
 
-Workers and the scheduler check with `hargent health` that Postgres and Redis answer (`docker compose ps`).
+Workers check with `hargent health` that Postgres and Redis answer (`docker compose ps`).
 
 Data lives in the `postgres-data` and `redis-data` volumes; `docker compose down -v` removes them.
