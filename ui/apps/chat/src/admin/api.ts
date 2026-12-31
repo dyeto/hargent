@@ -42,7 +42,9 @@ export type McpServer = {
 
 export type McpToolInfo = { name: string; title: string; description: string; tags: string[] };
 
-export type McpRef = { server: string; include: string[]; exclude: string[]; approval: string[] | null };
+export type McpRef = { server: string; include: string[]; exclude: string[]; approval: string[] | null; always_load?: string[] };
+/** MCP tools loaded when needed: `auto` once they are many, `on` always, `off` never. */
+export type Toolsets = "auto" | "on" | "off";
 export type BuiltinTools = { todos: boolean | string[]; files: boolean | string[]; schedules?: boolean | string[] };
 export type ContextSpec = { large_result_tokens: number | null };
 export type LimitsSpec = { max_steps: number | null; timeout_s: number | null };
@@ -51,6 +53,7 @@ export type AgentSpec = {
   allowed_models: string[];
   instructions: string;
   tools: { mcp: McpRef[] };
+  toolsets?: Toolsets;
   builtin_tools: BuiltinTools;
   context: ContextSpec;
   limits: LimitsSpec;
@@ -133,6 +136,7 @@ export type AgentInput = {
   allowed_models: string[];
   instructions: string;
   tools: { mcp: McpRef[] };
+  toolsets: Toolsets;
   builtin_tools: BuiltinTools;
   context: ContextSpec;
   limits: LimitsSpec;

@@ -141,6 +141,27 @@ uv run hargent serve --app main:app
   `read_file` is always kept: large tool results are stored as files. `schedules` (off by default):
   users make, list and pause their schedules by asking the agent; creating and pausing ask for approval.
 
+### Toolsets: tools loaded when needed
+
+Each MCP server of an agent is a toolset. When an agent has many MCP tools, it starts a chat with only its
+other tools and a list of its toolsets in its prompt (each server's `description`, else the first sentence of
+what the server says about itself), and loads a toolset's tools when a task needs them, with `load_toolset`:
+a small toolset loads whole; for a large one the agent gets its list and loads the tools it needs. Loaded
+tools stay for the rest of the chat. A server's `description` tells agents when to use it.
+
+```python
+Agent(
+    name="assistant",
+    toolsets="auto",  # "on": always; "off": never (all tools sent with every call)
+    tools=[mcp_tools("jira", always_load=["search_issues"])],  # sent from the start
+)
+```
+
+With `auto` (default), toolsets are loaded when needed once the definitions of the agent's MCP tools take
+more than `HARGENT_TOOLSETS_THRESHOLD_TOKENS` (10,000). In the admin console: the agent's **Tools** tab,
+*Load tools when needed* and, per server, *Always loaded*. Tool lists are stored, and listed again from the
+server after an hour, so new tools reach agents without a restart.
+
 ### Per-user MCP servers
 
 By default a server has one connection, shared by everyone (with its `headers`). With `auth_type`, each user
@@ -160,7 +181,8 @@ The first time an agent needs the server, the chat asks the user to connect: an 
 or a field for their key. Then the run goes on. Users see and remove their connections in **Settings →
 Connections**. With OAuth, Hargent registers itself with the server's authorization server
 (or uses `oauth=OAuthSettings(client_id=..., client_secret=...)`) and refreshes tokens. Tokens and keys are
-stored encrypted. A server's tools are listed once one user has connected. `hargent demo-mcp --auth oauth`
+stored encrypted. A server's tools are listed once one user has connected; until then agents list it as a
+toolset, and loading it asks the user to connect. `hargent demo-mcp --auth oauth`
 (or `--auth api_key`, with keys `demo-<name>`) runs a demo server to try it.
 
 With `auth_type="obo"` (on behalf of), calls use the account the user signed in to Hargent with: the token

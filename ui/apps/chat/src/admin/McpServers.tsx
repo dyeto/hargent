@@ -126,7 +126,7 @@ export function McpServerForm({ name }: { name?: string }) {
           <Field label="Title">
             <input className={input} value={form.title} onChange={set("title")} disabled={readOnly} />
           </Field>
-          <Field label="Description">
+          <Field label="Description" hint="Agents read it to decide when to load this server's tools">
             <input className={input} value={form.description} onChange={set("description")} disabled={readOnly} />
           </Field>
           {current?.transport === "stdio" ? (

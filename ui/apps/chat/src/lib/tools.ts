@@ -13,11 +13,27 @@ export function useToolLabel(name: string): ToolLabel {
 }
 
 export function toolLabel(name: string, info?: ToolInfo): ToolLabel {
+  if (name === LOAD_TOOLSET) return { title: "Load tools", server: null };
   const server = info?.server ?? (name.includes("__") ? name.split("__")[0]! : null);
   if (info?.title) return { title: info.title, server };
   const bare = server && name.startsWith(`${server}__`) ? name.slice(server.length + 2) : name;
   const words = bare.replace(/[_-]+/g, " ").trim();
   return { title: words.charAt(0).toUpperCase() + words.slice(1), server };
+}
+
+export const LOAD_TOOLSET = "load_toolset";
+
+/** What a `load_toolset` call did, from its result: "gmail: 12 tools loaded", "github: page 1 of 4". */
+export function toolsetSummary(args: unknown, result: unknown): string | null {
+  const toolset = args && typeof args === "object" ? (args as { toolset?: unknown }).toolset : null;
+  if (typeof toolset !== "string") return null;
+  if (typeof result !== "string") return toolset;
+  const loaded = /^Loaded (?:\S+'s )?(\d+) tools?\b/.exec(result);
+  if (loaded) return `${toolset}: ${loaded[1]} ${loaded[1] === "1" ? "tool" : "tools"} loaded`;
+  const page = /\bPage (\d+)\/(\d+):/.exec(result);
+  if (page) return `${toolset}: page ${page[1]} of ${page[2]}`;
+  if (result.startsWith("Already loaded")) return `${toolset}: already loaded`;
+  return toolset;
 }
 
 /** The skill whose instructions a `read_file` call reads (`/skills/<name>/SKILL.md`), else null. */

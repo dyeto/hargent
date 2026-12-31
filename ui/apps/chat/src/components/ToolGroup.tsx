@@ -3,7 +3,7 @@ import { useAuiState } from "@assistant-ui/react";
 import { HargentApiError, type InboxItem, pendingFor, type ThreadState } from "@hargent/react";
 import { Bot, Check, ChevronRight, Loader2, Pencil, BookOpenText, Wrench, X } from "lucide-react";
 import { createContext, type PropsWithChildren, useContext, useState } from "react";
-import { skillRead, toolLabel, ToolsContext, useToolLabel } from "../lib/tools";
+import { LOAD_TOOLSET, skillRead, toolLabel, ToolsContext, toolsetSummary, useToolLabel } from "../lib/tools";
 import { CodeView } from "./CodeView";
 import { useThread } from "./threadContext";
 
@@ -29,7 +29,9 @@ export function ToolGroup({ startIndex, endIndex, children }: PropsWithChildren<
   const content = useAuiState((s) => s.message.content); // select a stable reference; slice outside
   const parts = content.slice(startIndex, endIndex + 1);
   const calls = parts.flatMap((p) =>
-    p.type === "tool-call" ? [{ id: p.toolCallId, name: p.toolName, skill: skillRead(p.toolName, p.args) }] : [],
+    p.type === "tool-call"
+      ? [{ id: p.toolCallId, name: p.toolName, skill: skillRead(p.toolName, p.args), loaded: p.toolName === LOAD_TOOLSET ? toolsetSummary(p.args, p.result) : null }]
+      : [],
   );
   const statuses = calls.map((c) => statusOf(state, c.id));
   const [open, setOpen] = useState(false);
@@ -43,6 +45,7 @@ export function ToolGroup({ startIndex, endIndex, children }: PropsWithChildren<
   let header: string;
   if (running) header = subagent(running.id) ? `${subagent(running.id)!.name} is working…` : `${title(running)}…`;
   else if (statuses.includes("approval")) header = "Waiting for your approval";
+  else if (single?.loaded) header = `Load tools · ${single.loaded}`;
   else if (single) header = subagent(single.id) ? `Asked ${subagent(single.id)!.name}` : single.skill ? title(single) : `Used ${title(single)}`;
   else header = `Used ${calls.length} tools`;
 
@@ -134,7 +137,11 @@ function ToolRow({ toolCallId, toolName, args, result, isError, visible }: RowPr
   const { state } = useThread();
   const toolTitle = useToolLabel(toolName);
   const skill = skillRead(toolName, args);
-  const label = skill ? { title: `Skill: ${skill}`, server: null } : toolTitle;
+  const label = skill
+    ? { title: `Skill: ${skill}`, server: null }
+    : toolName === LOAD_TOOLSET
+      ? { ...toolTitle, server: toolsetSummary(args, result) }
+      : toolTitle;
   const item = pendingFor(state, toolCallId);
   const status = statusOf(state, toolCallId);
   const [open, setOpen] = useState(false);
