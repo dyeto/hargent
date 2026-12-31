@@ -31,9 +31,9 @@ Design rules:
 | Agent engine | LangGraph 1.x; **deepagents** for built-in agents, pinned to an exact version and upgraded after the contract tests pass |
 | Models | LangChain `init_chat_model` (any provider) + LiteLLM / OpenAI-compatible endpoints |
 | MCP | `mcp` SDK + `langchain-mcp-adapters` (tool conversion, interceptors) |
-| Database | PostgreSQL (prod) / SQLite (local) via SQLAlchemy 2 async + Alembic |
-| Checkpoints | LangGraph `AsyncPostgresSaver` / `AsyncSqliteSaver`, LangGraph Store |
-| Queue / pub-sub | Redis (prod); in-process implementations (local) |
+| Database | PostgreSQL (prod) / SQLite (local) via SQLAlchemy 2 async + Alembic; Postgres through **psycopg 3** |
+| Checkpoints | LangGraph `AsyncPostgresSaver` / `AsyncSqliteSaver`, LangGraph Store, in the same database (psycopg 3 on Postgres) |
+| Queue / pub-sub | Redis with the worker executor; in-process with the local executor |
 | Sandbox | Docker (default) behind `SandboxProvider`; stronger isolation (gVisor, Firecracker) as built-ins with optional extras |
 | File storage | Local disk (default) or S3-compatible, for attachments and skill files |
 | Observability | OpenTelemetry (traces, metrics, logs) exported over OTLP to any compatible backend; structlog |
@@ -54,7 +54,8 @@ hargent/
 │   ├── domain/                # Pydantic models: Agent, Thread, Run, Event, InboxItem, ...
 │   ├── interfaces/            # Protocols (one file per interface)
 │   ├── runtime/               # AgentRuntime, agent factory, Hargent middleware
-│   ├── execution/             # Executor (local, worker), leases, reaper, scheduler
+│   ├── execution/             # Executor (local, worker), leases, reaper
+│   ├── schedules/             # schedules: cron times, rules, the scheduler loop
 │   ├── events/                # EventLog, EventBus, envelope, translators (AG-UI, LangGraph)
 │   ├── inbox/                 # interrupts → inbox items → resume
 │   ├── mcp/                   # registry, connection pool, OAuth, hardening, tool provider
@@ -130,7 +131,7 @@ All records carry `id` (UUIDv7), `tenant_id`, `created_at`, `updated_at`. Secret
 | **Agent** | `name` (slug, unique per tenant), `title`, `description`, `icon`, `starters` (suggested first messages on the new-conversation screen), `kind` (`builtin` \| `langgraph`), `spec` (AgentSpec, versioned, `builtin` kind), `owner_id`, `enabled`. `langgraph` agents are registered from code at startup (`LangGraphAgent(name=..., graph=...)`); their row stores name, title and permissions, and is read-only in the admin UI except for the MCP servers and skills admins add |
 | **AgentVersion** | `agent_id`, `version` (int), `spec` (frozen), `created_by` |
 | **Thread** | `agent_id`, `agent_version` (pinned), `owner_id`, `title` (generated from the first user message by the thread's model when the run starts; first line of the message as fallback; editable), `model_override` (optional, one of the agent's `allowed_models`), `status` (`idle` \| `busy` \| `interrupted` \| `error`), `metadata`, `last_seq`, `archived`, `allowed_tools` ("allow for this thread": tool → version of its source) |
-| **Run** | `thread_id`, `agent_version`, `model` (resolved model ref), `status` (`pending` \| `running` \| `interrupted` \| `completed` \| `failed` \| `cancelled`), `input`, `resume` (map interrupt_id → value), `parent_run_id`, `claimed_by`, `lease_expires_at`, `attempt`, `error`, `source` (`user` \| `schedule` \| `api`), `started_at`, `ended_at` |
+| **Run** | `thread_id`, `agent_version`, `model` (resolved model ref), `status` (`pending` \| `running` \| `interrupted` \| `completed` \| `failed` \| `cancelled`), `input`, `resume` (map interrupt_id → value), `parent_run_id`, `claimed_by`, `lease_expires_at`, `attempts`, `cancel_requested_at`, `error`, `source` (`user` \| `schedule` \| `api`), `started_at`, `ended_at` |
 | **RunUsage** | `run_id`, `thread_id`, `user_id`, `agent_id`, `model` (model ref), `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `reasoning_tokens`, `cost` (USD, from the model's `price`; null without one), `created_at`; one row per run and model, so totals per user, agent or model are plain sums |
 | **Event** | `thread_id`, `run_id`, `seq` (per thread, monotonic), `type`, `data` (JSON), `namespace` (subgraph path), `created_at` |
 | **InboxItem** | `thread_id`, `run_id`, `interrupt_id`, `action_index`, `kind` (`tool_approval` \| `question` \| `client_tool` \| `mcp_auth` \| `custom`), `payload`, `allowed_decisions`, `status` (`pending` \| `resolved` \| `cancelled` \| `expired`), `response`, `responded_by`, `expires_at` |
@@ -160,6 +161,7 @@ tools:                           # what the agent connects to
 builtin_tools:                   # what Hargent provides; each entry: true | false | [tool names]
   todos: true                    # write_todos
   files: [ls, read_file, glob, grep]   # all: ls, read_file, write_file, edit_file, delete, glob, grep
+  schedules: true                # create_schedule, list_schedules, update_schedule (default false)
 skills: [{name: release-notes, always_apply: false}]
 subagents: [{name: researcher, description: "...", instructions: "...", tools: {...}, builtin_tools: {...}}]
 sandbox: {enabled: true, environment: default}
@@ -185,6 +187,7 @@ Agent(
 - `code_tools(tools, approval=None)` returns a `CodeTools` declaration. It takes plain functions and LangChain tools (`@tool`, `BaseTool`, toolkits). For a function, the name comes from the function, the description and argument descriptions from a Google-style docstring (`Args:`) or `Annotated[...]` hints, the schema from type hints; a malformed docstring fails at startup. A tool can take `runtime: ToolRuntime[RunContext]` (hidden from the model) to read the user and thread. Code tools need no approval unless listed in `approval`.
 - Code tools exist only in code: they belong to the agent (or subagent) that lists them and are not part of the serializable spec. Agents from yaml or the admin console reach custom code through an MCP server.
 - `builtin_tools`: an omitted entry takes its default — `todos` and `files` on; built-ins added in later Hargent versions off, so an upgrade never gives agents new tools silently. `true` includes tools added later to that entry; a list stays as written. Today `files` comes from deepagents and `todos` from LangChain's todo middleware.
+- `schedules`: the user makes, lists and changes their own schedules by asking the agent (8.4), with the checks of the form (agent access, per-user limit, minimum interval). `create_schedule(name, task, cron, timezone?, agent?)`: the time zone defaults to the user's (the chat sends the browser's with each message and the run keeps it), the agent to the current one; it returns the next three times. `update_schedule(name, cron?, task?, timezone?, agent?, active?, new_name?)` changes what is given; `active` pauses or resumes it, `new_name` renames it. `create_schedule` and `update_schedule` ask for approval themselves, so the card shows the schedule in words ("Weekly summary · Mondays at 09:00, Europe/Paris · next: Mon 4 Jan 09:00", "Change 'Weekly summary' · Mondays at 09:00, Europe/Paris → Weekdays at 08:30, Europe/Paris · next: Tue 5 Jan 08:30"); an invalid schedule returns an error the agent explains. Main agents only; while schedules are off no agent gets them.
 - The `task` tool exists when `subagents` is not empty. Subagents take the same `tools` and `builtin_tools` keys; in code, the same helpers.
 - Startup checks: `files` always includes `read_file` (large tool results are stored as files and read back; skills are read the same way); two tools with the same name (code, MCP `<server>__<tool>`, built-in, native, client) fail.
 - Tools the agent framework adds for features not enabled (the `task` tool without subagents, `execute` without a sandbox) are hidden by `ToolFilterMiddleware`.
@@ -217,8 +220,10 @@ Agent(
 
 | Entity | Fields |
 |---|---|
-| **Schedule** | `agent_id`, `owner_id`, `name`, `task` (first message), `cron`, `timezone`, `status` (`active` \| `paused`) |
-| **ScheduleRun** | `schedule_id`, `scheduled_for`, `status` (`pending` \| `triggered` \| `failed`), `thread_id`; unique pending row per schedule |
+| **Schedule** | `agent`, `owner_id`, `name` (unique per owner, ignoring case), `task` (first message), `cron` (5 fields), `timezone` (IANA), `status` (`active` \| `paused`), `paused_reason`, `last_run_at`, `next_run_at` |
+| **ScheduleRun** | `schedule_id`, `scheduled_for`, `status` (`pending` \| `triggered` \| `skipped` \| `failed`), `thread_id`, `error`; one pending row per schedule (its next time) |
+
+A thread started by a schedule keeps `schedule_id` (the chat shows a clock icon); deleting the schedule keeps its chats.
 | **AuditRecord** | `actor` (principal), `action` (`tool.call`, `model.call`, `admin.mcp_server.update`, ...), `resource`, `thread_id`, `run_id`, `outcome`, `details` (redacted), `at` |
 
 ---
@@ -247,6 +252,11 @@ All interfaces are `typing.Protocol` classes in `hargent.interfaces`. Each ships
        options: {issuer: https://login.example.com, client_id: hargent}
    sandbox: {provider: docker}
    ```
+
+   Storage and executor follow the deployment: the database URL (`HARGENT_DATABASE_URL`) picks SQLite or
+   Postgres, and the LangGraph checkpoints and store live in the same database. `HARGENT_EXECUTOR` or
+   `executor: {provider, concurrency, in_api}` in `hargent.yaml` picks the executor (18, *Combinations*). The
+   event bus comes with the executor: memory with `local`, Redis with `worker`.
 
 2. **Your own implementation, in code** — write a class implementing the interface and pass the instance to `Hargent(...)` (explicit, typed, testable). Build your image with your package installed.
    ```python
@@ -306,6 +316,8 @@ class EventBus(Protocol):                           # cursor = (seq, sub), see 9
     async def recent(self, thread_id: str, since: Cursor | None) -> list[Event]: ...   # replay buffer
     def subscribe(self, thread_id: str, since: Cursor | None,
                   channels: set[str] | None) -> AsyncIterator[Event]: ...   # buffer after `since`, then live
+    async def publish_user(self, user_id: str, event: dict) -> None: ...      # a user's list events (9.3)
+    def subscribe_user(self, user_id: str) -> AsyncIterator[dict]: ...      # `ready` once subscribed, then live
 
 class Executor(Protocol):
     async def submit(self, job: RunJob) -> None: ...
@@ -452,16 +464,41 @@ A resume is a **new run** on the same thread (`parent_run_id` = interrupted run,
 
 | Executor | Use | Behaviour |
 |---|---|---|
-| `LocalExecutor` | dev, single process | asyncio tasks, semaphore, in-memory cancel registry |
-| `WorkerExecutor` | production | Redis queue; workers claim with DB lease (`claimed_by`, `lease_expires_at`) + heartbeat; drain on shutdown with requeue; **lease reaper** re-queues expired runs (max attempts, then `failed`) |
+| `LocalExecutor` | one API process, SQLite or Postgres | asyncio tasks, semaphore, in-memory cancel registry; runs left `pending` or `running` are marked failed at start |
+| `WorkerExecutor` | several processes, Postgres + Redis | Redis queue; workers claim runs in the database with a lease; **lease reaper**; drain and hand-back on shutdown |
 
-Workers run in the same image (`hargent worker`) or inside the API process (`HARGENT_WORKERS_IN_API=true`).
+Workers run in the same image (`hargent worker`) or inside the API process (`HARGENT_WORKER_IN_API=true`); 18 lists the combinations.
 
-Cancellation: `POST /api/v1/runs/{id}/cancel` → executor signal (local registry or Redis pub/sub) → task cancelled → `run.cancelled`.
+One rule between processes: **Redis wakes processes up; the database holds the truth.** Queue entries, cancel and admin changes travel through Redis for speed. Each process also checks the database (at start, after reconnecting to Redis, and in workers before each run and at each lease renewal), so a lost message only delays things.
+
+Worker executor:
+- **Claim**: `submit` pushes the run id on the Redis list `{prefix}:runs`. A worker with a free slot takes it and claims the run in a conditional update: `pending → running` with `claimed_by` (worker id `host:pid:random`), `lease_expires_at`, `attempts + 1`. A run already claimed or cancelled is skipped, so a duplicate queue entry is harmless. The worker renews the lease (30 s) every 10 s.
+- **Cancel**: `POST /api/v1/runs/{id}/cancel` sets `cancel_requested_at` and publishes the run id on `{prefix}:cancel`; the worker running it cancels the task → `run.cancelled`. A missed message is caught at the next lease renewal. A run still `pending` is cancelled in the database.
+- **Lease reaper** (every worker, every 15 s; conditional updates, so workers never act twice): a `running` run whose lease expired (its worker died) goes back to `pending` and is pushed again while `attempts` is below 3, then ends `failed` ("The worker running this run stopped"). A `pending` run unclaimed for 60 s (its queue entry was lost) is pushed again.
+- **Shutdown** (`SIGTERM`): the worker stops taking runs and waits up to `HARGENT_WORKER_DRAIN_S` for its runs to end; runs still going are cancelled inside the worker, set back to `pending` without counting the attempt, and pushed again.
+- **Running again**: a run continues from its last checkpoint when that checkpoint belongs to it, without adding the user message a second time. Work done after that checkpoint is done again: **tool calls are at least once across worker failures**. `run.started` carries `attempt`; the chat drops the answer the earlier worker left unfinished. The time limit counts from the first start.
+- The lease, renewal, reaper and unclaimed times are settings of the executor (`WorkerTimings`), so tests use short ones.
+- Inbox expiry runs wherever runs run; expiring an item is a conditional update, and a run is resumed once.
+
+Cancellation with the local executor: `POST /api/v1/runs/{id}/cancel` → in-memory registry → task cancelled → `run.cancelled`.
 
 ### 8.4 Scheduler
 
-`hargent scheduler` (single instance, leader lock in DB): every 30 s claims due `ScheduleRun` rows, creates a thread (idempotent on `schedule_run.id`), starts a run as the schedule owner, inserts the next pending row in the same transaction.
+A schedule runs a task with an agent at the times of its cron, read in its time zone (daylight saving included). Each time starts a **new chat** titled `<name> · <date> <time>` (in the schedule's time zone, e.g. `Morning brief · 1 Jun 08:00`), with the task as first message, run with the owner's access, connections and approvals (runs have `source: schedule`). Follow-ups the owner writes in that chat are normal runs.
+
+One loop checks for due times every 30 s (`SchedulerTimings`, so tests use a short interval and a fake clock), in the one process holding the **leader lock**: a Postgres advisory lock held on its own connection, always held on SQLite. When that process stops, another takes over at its next check. Before each check the loop applies admin changes (`config_version`), so agent access is current.
+
+Each check also runs the **timed jobs**, schedules turned on or off: the Git skills due for *Sync automatically* (12), and once a day event retention (9.3).
+
+Each due `ScheduleRun` is handled with conditional updates (`pending → …`), so two processes never act twice on it:
+- **Triggered**: in one transaction, the thread and its pending run are created, the time is marked `triggered` with its `thread_id`, and the next pending time is planned; the run is submitted after the commit. A lost submission is recovered like any run (the worker reaper pushes unclaimed runs again; with `local`, runs left behind fail at the next start).
+- **Skipped** ("previous run still in progress"): the run the schedule last started, with the runs resuming it after approvals, is still pending, running or waiting for an answer. It ends when the approval is answered or the run is stopped (or when the inbox item expires, `HARGENT_INBOX_EXPIRY_S`). *Run now* is refused meanwhile.
+- **Failed, and the schedule paused with the reason**: the owner is disabled, the agent is gone or disabled, or the owner can no longer use the agent.
+- **Missed times** (the scheduler was down): the latest one runs once, and the next time is planned from now. Resuming a schedule, or changing its cron or time zone, also plans from now.
+
+**Where it runs** (`HARGENT_SCHEDULER_IN_API`): with `local`, always in the API process (`false` is refused); with `worker`, in `hargent scheduler` (default), or in each API process with `true`, the lock choosing one. `hargent scheduler --app main:app` builds the same `Hargent(...)` and serves no HTTP; with `local` it is refused.
+
+`HARGENT_SCHEDULES_ENABLED=false` (or `schedules: {enabled: false}` in `hargent.yaml`) turns schedules off: the chat hides them, their endpoints answer `schedules_disabled`, and stored schedules do not run.
 
 ---
 
@@ -514,8 +551,10 @@ Approval interrupts come from LangChain's `HumanInTheLoopMiddleware`: **one inte
 2. `seq` is assigned atomically by the database for every writer (executor, API for inbox and cancel events): `UPDATE threads SET last_seq = last_seq + 1 ... RETURNING last_seq` in the same transaction as the event insert.
 3. **Durable events** (lifecycle, tools, inbox, completed messages, state, usage) are stored in the database. **Token deltas** (`message.delta`, `reasoning.delta`, `tool.args.delta`) are batched (e.g. every 50 ms) and kept only in the EventBus replay buffer (Redis Streams with TTL, or memory); they carry the `seq` of the last durable event plus a `sub` index (cursor `seq.sub`), and `message.completed` carries the full text. A client reconnecting after the buffer expired rebuilds the message from `message.completed`.
 4. `GET /api/v1/threads/{id}/stream?since=<cursor>&channels=...` (SSE, `id: <cursor>` where the cursor is `seq` or `seq.sub`, event type inside the JSON data, heartbeat comments every 15 s). Reconnect with `Last-Event-ID`; the server merges stored events with the replay buffer in cursor order, then streams live events.
-5. Replay: durable events of the last N runs per thread are kept (configurable retention); older history is read from checkpoints.
-6. EventBus implementations: in-process (fan-out to every subscriber) and Redis (Streams per thread). Both pass the same contract suite.
+5. Retention: the durable events of each thread's last `HARGENT_EVENT_RETENTION_RUNS` runs (20) are kept; once a day the scheduler deletes the older ones. The history is read from checkpoints, so it stays complete. A stream asked from an older cursor goes on from what is kept (and from what the replay buffer still holds); the chat loads the messages on connect.
+6. EventBus implementations: in-process (fan-out to every subscriber) and Redis. Both pass the same contract suite.
+7. Redis: one stream per thread (`{prefix}:events:{thread_id}`) is the replay buffer and holds every event, token deltas included: at most 5,000 entries, kept one hour after the thread's last event. One reading connection per process does a blocking read over the threads it watches and fans the entries out to its subscribers, whatever the number of open SSE connections. A slow subscriber is dropped as in memory; the client reconnects and replays.
+8. **The user's stream** (`GET /api/v1/me/stream`, SSE) keeps the thread list and the inbox current when runs happen elsewhere (schedules, another tab, another device). `EventLog` turns the thread events that change the list (`thread.updated`, `run.*` lifecycle) into `thread.updated` with the thread as it is now, and forwards `inbox.created`, `inbox.resolved`, `inbox.expired` (with the thread and the item); creating and deleting a thread send `thread.created` and `thread.deleted`. They go to the owner only, through `publish_user`: in memory a fan-out; on Redis a pub/sub channel per user (`{prefix}:user:{user_id}`), which each process with user streams receives through one pattern subscription. There is no replay: the stream says `ready` once subscribed and the chat loads its lists then, on every (re)connection. A slow reader's stream ends, and when a process loses its Redis subscription it ends its user streams: the browsers connect again and reload, so a missed event is never silently lost.
 
 ---
 
@@ -601,7 +640,7 @@ Tools bound into a cached graph must not hold a session. Hargent therefore creat
 
 A skill is a folder in the Agent Skills format: `SKILL.md` (frontmatter `name` and `description`, then instructions) and supporting files.
 
-- Sources: editor in the admin console, zip upload, Git import (`repo`, `ref`, `path`, optional token; *Sync* fetches the ref again), `skill_folders` in `hargent.yaml` or code (read-only), plugins.
+- Sources: editor in the admin console, zip upload, Git import (`repo`, `ref`, `path`, optional token; *Sync* fetches the ref again; *Sync automatically*: off, every hour or every day, run by the scheduler with the same code, the skill keeping `last_synced_at` and the `last_sync_error` of a failed attempt, which leaves it as it was until the next time), `skill_folders` in `hargent.yaml` or code (read-only), plugins.
 - Validation: `name` (lowercase letters, digits, `-`; at most 64; the folder name) and `description` (at most 1,024) required; frontmatter `disable-model-invocation: true` (only the user chooses it) and `user-invocable: false` (not in the `/` list) are used, other fields are kept and ignored; normalized paths (no absolute paths, `..` or links); at most 200 files, 1 MB per file, 10 MB per skill.
 - Git: `git clone --depth 1` on the server into a temporary folder, deleted after the import; `https://` only in production, other Git protocols off; no submodules, no LFS, links refused; 60 s and 50 MB per clone; no password prompt; the token is passed outside the URL and never logged. Repository content is only read.
 - Storage: `Skill` + `SkillFile` (every file, in the database). A change bumps `version` and rebuilds the agents using the skill.
@@ -667,9 +706,9 @@ Every request  ──►  credential type selects one check
 
 `docker compose up` with no configuration must be safe and usable:
 
-1. **Secret key**: if `HARGENT_SECRET_KEY` is not set, a random key is generated on first start and written to the data volume (`/data/secret.key`, file mode 600); later starts reuse it. A warning recommends moving it to a secret manager.
+1. **Secret key**: if `HARGENT_SECRET_KEY` is not set, a random key is generated on first start and written to the data volume (`/data/secret.key`, file mode 600); later starts reuse it. A warning recommends moving it to a secret manager. With Postgres or workers the key is required: every process seals secrets and signs sessions with the same key, so startup stops without it.
 2. **Auth**: with no login method configured, `local` login is enabled automatically.
-3. **Setup mode**: while no admin exists, every UI route redirects to `/setup` and the API only serves `/setup`. The setup page asks for the first admin account, protected by a one-time **setup token** printed in the container logs (prevents someone else on the network claiming the instance first).
+3. **Setup mode**: while no admin exists, every UI route redirects to `/setup` and the API only serves `/setup`. The setup page asks for the first admin account, protected by a one-time **setup token** printed in the container logs (prevents someone else on the network claiming the instance first). The token is stored sealed in the database (`system_values`): the first process to start creates it and the others use it, so `/setup` works whichever API process answers, and only one setup succeeds.
 4. After setup: the admin can add OIDC, models, MCP servers and agents from the admin console; setup mode never reopens.
 
 ### 13.3 Authorization
@@ -693,12 +732,12 @@ Base path `/api`. OpenAPI generated by FastAPI; TypeScript and Python clients ge
 
 | Method & path | Purpose |
 |---|---|
-| `GET /agents` | Agents visible to the user, with their default `model` and `allowed_models` |
+| `GET /agents` | Agents visible to the user, with their default `model`, `allowed_models` and `schedules` (it has the schedule tools: *Describe it* on the *Scheduled* page opens a new chat with the first such agent, "Create a schedule: " in its message box) |
 | `POST /threads` | Create thread (optionally with first message → starts run; optional `model` from the agent's `allowed_models`) |
 | `GET /threads` · `GET/PATCH/DELETE /threads/{id}` | List (search, archived), get, rename/archive/change `model` (one of the agent's `allowed_models`; `null` → its default; other models are refused), delete |
 | `GET /threads/{id}/messages` | Message history (from checkpoints); answers carry `usage` (token counts and/or cost, per `chat.show_usage`) |
 | `GET /agents/{name}/skills` | The agent's skills the user can choose with `/` (name, description) |
-| `POST /threads/{id}/runs` | Send a message / start a run (`multitask`: reject \| enqueue; `attachments`; `client_capabilities`; `skills`: skills chosen with `/`, added to the conversation before the message when the model does not see them yet) |
+| `POST /threads/{id}/runs` | Send a message / start a run (`multitask`: reject \| enqueue; `attachments`; `client_capabilities`; `skills`: skills chosen with `/`, added to the conversation before the message when the model does not see them yet; `timezone`: the browser's IANA time zone, kept by the run for the tools; also on `POST /threads`) |
 | `POST /threads/{id}/regenerate` | Replace the last answer: new run from the checkpoint before it (same message, optional `model_override`) |
 | `POST /threads/{id}/messages/{message_id}/edit` | Edit a user message (`content`): new run from the checkpoint before it; the message and later ones leave the conversation |
 | `POST /threads/{id}/upgrade` | Move the thread to the agent's latest published version |
@@ -712,13 +751,18 @@ Base path `/api`. OpenAPI generated by FastAPI; TypeScript and Python clients ge
 | `GET /inbox` | Pending items for the current user |
 | `POST /threads/{id}/messages/{msg}/feedback` | Thumbs up/down + comment |
 | `POST /files` · `GET /files/{id}` | Attachments |
-| `GET /config` | Chat settings for the UI (`chat`) |
+| `GET /config` | Settings for the UI: `chat`, `schedules` (`enabled`) |
+| `GET /schedules` · `POST /schedules` | The user's schedules; create one (`name`, `agent`, `task`, `cron`, `timezone`, `active`); a user has at most `HARGENT_SCHEDULES_PER_USER`, firing at most once every `HARGENT_SCHEDULES_MIN_INTERVAL_S` |
+| `GET/PATCH/DELETE /schedules/{id}` | Get (with `when`, the cron in words), change (`active` pauses or resumes), delete (its chats stay) |
+| `POST /schedules/{id}/run` · `GET /schedules/{id}/runs` | *Run now* (refused while a run of the schedule is in progress); recent times with their chat or reason |
+| `POST /schedules/preview` | A cron and time zone in words with the next three times (the form) |
 | `GET /me` · `GET /me/connections` | Profile; MCP connection status per server (connect / disconnect) |
+| `GET /me/stream` | The user's list events (SSE, 9.3): `ready`, `thread.created` / `thread.updated` / `thread.deleted`, `inbox.created` / `inbox.resolved` / `inbox.expired` |
 | `PUT /me/mcp/{server}/key` · `DELETE /me/mcp/{server}` | Set or replace the user's API key for a server; disconnect (deletes the user's credential) |
 
 ### 14.2 Admin API (`/api/admin`)
 
-CRUD + test endpoints for: `agents` (+ versions, publish, `additions` for agents declared in code), `mcp-servers` (+ `test`, `tools`), `skills` (+ `import/git`, `import/zip`, each with `preview`; `sync`, `files`), `plugins` (+ `catalog`, `install`, `update`, `enabled`), `models` (+ `test`), `users`, `groups`, `acl` (agent access), `api-keys`, `schedules`, `audit` (query), `settings`, `usage` (per user/agent/model).
+CRUD + test endpoints for: `agents` (+ versions, publish, `additions` for agents declared in code), `mcp-servers` (+ `test`, `tools`), `skills` (+ `import/git`, `import/zip`, each with `preview`; `sync`, `sync-interval`, `files`), `plugins` (+ `catalog`, `install`, `update`, `enabled`), `models` (+ `test`), `users`, `groups`, `acl` (agent access), `api-keys`, `schedules` (everyone's; `PATCH` pauses or resumes), `audit` (query), `settings`, `usage` (per user/agent/model).
 
 ### 14.3 Other surfaces
 
@@ -750,7 +794,7 @@ Errors use one envelope: `{"error": {"code": "thread_busy", "message": "...", "d
 
 ### 15.2 Apps
 
-- **Chat app**: agent picker, threads, chat, inbox page, share button (top right of a chat), shared chat page (read-only), settings: connections (MCP sign-ins and API keys) and shared links for every user, admin sections for admins.
+- **Chat app**: agent picker, threads, chat, inbox page, share button (top right of a chat), shared chat page (read-only), *Scheduled* (in the sidebar: list, form with presets or a custom cron and the next times, a schedule's page with its recent runs; scheduled chats have a clock icon), settings: connections (MCP sign-ins and API keys) and shared links for every user, admin sections for admins.
 - **Admin console**: agents (spec editor + test chat), MCP servers (add, test, tools, approval rules), skills (editor, upload, Git sync), plugins catalog, models, users/groups/roles/ACL, API keys, schedules, audit log, usage.
 - **Embed widget** (`@hargent/embed`): `<script src=".../embed.js" data-agent="..." data-mode="bubble|dock">` → shadow-DOM mount, token from host page callback.
 
@@ -773,10 +817,10 @@ Precedence for the same setting: code > environment variables > `hargent.yaml` >
 # .env
 HARGENT_ENV=production
 HARGENT_PUBLIC_URL=https://agents.example.com
-HARGENT_DATABASE_URL=postgresql+asyncpg://hargent:***@postgres:5432/hargent
+HARGENT_DATABASE_URL=postgresql://hargent:***@postgres:5432/hargent
 HARGENT_REDIS_URL=redis://redis:6379/0
-HARGENT_SECRET_KEY=***                     # generated on first start if absent (13.2)
-HARGENT_WORKERS_IN_API=false
+HARGENT_EXECUTOR=worker                    # runs in `hargent worker` processes (18)
+HARGENT_SECRET_KEY=***                     # required with Postgres or workers (13.2)
 HARGENT_LOG_LEVEL=info
 OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://localhost:8338/v1/traces   # any OTLP backend
 OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf
@@ -794,7 +838,7 @@ session: {access_ttl: 15m, refresh_ttl: 30d}
 api_keys: {enabled: true}
 service_tokens:                           # optional, service-to-service
   - {provider: jwt, options: {issuer: https://login.example.com, audience: hargent-api}}
-executor: {provider: worker, workers: 4, jobs_per_worker: 10}
+executor: {provider: worker, concurrency: 10, in_api: false}
 sandbox: {provider: docker, image: hargent/sandbox:latest}
 models:
   - {name: default, type: openai_compatible, base_url: http://litellm:4000, api_key: ${LITELLM_API_KEY},
@@ -819,6 +863,27 @@ diagrams.
 Admins see usage totals in the admin console whatever the setting.
 
 LangGraph agents are declared in code (`Hargent(agents=[LangGraphAgent(...)])`, see 17).
+
+Storage and execution settings:
+
+| Setting | Values | Default |
+|---|---|---|
+| `HARGENT_DATABASE_URL` | `postgresql://user:pass@host/db` (Postgres, through psycopg) or `sqlite+aiosqlite:///…` | SQLite file in the data folder |
+| `HARGENT_REDIS_URL` | `redis://host:6379/0` (`rediss://` for TLS); used with `worker` | none |
+| `HARGENT_REDIS_PREFIX` | prefix of every Redis key and channel (several Hargents can share a Redis) | `hargent` |
+| `HARGENT_EXECUTOR` | `local` (runs inside the API process) or `worker` (runs in `hargent worker` processes) | `local` |
+| `HARGENT_WORKER_CONCURRENCY` | runs one worker process executes at once | `10` |
+| `HARGENT_WORKER_IN_API` | with `worker`: the API process also runs a worker | `false` |
+| `HARGENT_WORKER_DRAIN_S` | on shutdown, how long a worker waits for its runs to end before handing them back | `30` |
+| `HARGENT_SCHEDULER_IN_API` | with `worker`: the API processes run the scheduler (one at a time) instead of `hargent scheduler`; with `local` it always runs in the API process | unset |
+| `HARGENT_SCHEDULES_ENABLED` | users' schedules (`schedules.enabled` in `hargent.yaml`) | `true` |
+| `HARGENT_SCHEDULES_PER_USER` | schedules one user can have | `20` |
+| `HARGENT_SCHEDULES_MIN_INTERVAL_S` | a cron firing more often is refused | `300` |
+| `HARGENT_EVENT_RETENTION_RUNS` | each thread keeps the events of its last runs (older ones are deleted daily; the history stays) | `20` |
+
+`postgresql://`, `postgres://` and `postgresql+psycopg://` are accepted; another driver (`postgresql+asyncpg://`)
+stops startup with the URL to use. Optional extras: `hargent[postgres]` (psycopg, psycopg-pool,
+`langgraph-checkpoint-postgres`) and `hargent[redis]`; the Docker image installs both.
 
 ---
 
@@ -883,12 +948,39 @@ Deployment values and secrets come from environment variables at run time.
 | Mode | Components |
 |---|---|
 | **Local** (`hargent dev` or compose profile `lite`) | 1 container: API + UI + in-process executor + SQLite; optional Docker sandbox |
-| **Standard** (`docker compose up`) | `hargent` (API + UI), `worker`, `scheduler`, `postgres`, `redis`; optional `sandbox-runner`, `litellm` and an OTLP backend |
-| **Kubernetes** (Helm) | API (HPA), workers (HPA on queue depth), scheduler (1 replica), external Postgres/Redis, sandboxes as Kubernetes pods (`kubernetes` sandbox provider) |
+| **Standard** (compose profile `standard`) | `api` (API + UI), `worker` (2 replicas), `scheduler`, `postgres`, `redis`; optional `sandbox-runner`, `litellm` and an OTLP backend |
+| **Kubernetes** (Helm, `deploy/helm/hargent`) | API (HPA on CPU), workers (HPA on CPU, or KEDA on the Redis queue length), scheduler (1 replica), external Postgres/Redis, sandboxes as Kubernetes pods (`kubernetes` sandbox provider) |
+
+**Helm chart**: Deployments `api`, `worker` and `scheduler` (`scheduler.enabled=false` sets `HARGENT_SCHEDULER_IN_API=true` on the API instead); a `hargent db upgrade` Job as a pre-install and pre-upgrade hook, with pods on `HARGENT_AUTO_MIGRATE=false`; `existingSecret` given to every pod as environment variables (`HARGENT_SECRET_KEY`, `HARGENT_DATABASE_URL`, `HARGENT_REDIS_URL`, provider keys); `hargent.yaml` as a ConfigMap (`config`, or `existingConfigMap`); Service and Ingress; `HARGENT_ENV=production`. Probes: `/healthz` for the API, `hargent health` as an exec probe for workers and the scheduler. Worker pods get `terminationGracePeriodSeconds` 45, longer than `HARGENT_WORKER_DRAIN_S`. The KEDA `ScaledObject` scales workers on `{prefix}:runs`, reading the Redis address from the Secret. Pods run as uid 1000 without privilege escalation.
+
+**`hargent health`**: exits 0 when the database answers, and Redis too with `worker`; 1 otherwise, with the reason on stderr. Compose and Helm use it to check workers and the scheduler.
 
 **Sandbox runner**: a separate service owns the Docker socket and exposes a small authenticated API (create, exec, upload, download, destroy) to workers. Workers never mount the Docker socket. Sandboxes run with no network by default, resource limits, a read-only root filesystem and a per-thread workspace volume. The runner can use a hardened runtime (gVisor) when available.
 
-Startup checks: migrations applied (auto-run unless `HARGENT_AUTO_MIGRATE=false`; then pending migrations stop startup), secret key present (warning when generated), auth configured (or first-run setup, 13.2), every agent's model can be built.
+Startup checks: migrations applied (auto-run unless `HARGENT_AUTO_MIGRATE=false`; then pending migrations stop startup; with several processes starting together, a Postgres advisory lock lets one migrate), secret key present (required with Postgres or workers, otherwise a warning when generated), the combination of backend settings (below), auth configured (or first-run setup, 13.2), every agent's model can be built.
+
+**Combinations**
+
+| Setup | `HARGENT_EXECUTOR` | Database | Redis | API processes | Workers | Scheduler |
+|---|---|---|---|---|---|---|
+| Development, trying Hargent (`hargent dev`, compose `lite`) | `local` | SQLite | no | 1 | none: runs in the API | in the API |
+| One server on Postgres | `local` | Postgres | no | 1 | none: runs in the API | in the API |
+| One container that can grow | `worker` + `HARGENT_WORKER_IN_API=true` + `HARGENT_SCHEDULER_IN_API=true` | Postgres | yes | 1 or more | in each API process, more with `hargent worker` | in the API processes (one at a time) |
+| Production (compose `standard`, Helm) | `worker` | Postgres | yes | 1, or 2+ for no downtime and many users | `hargent worker`, as many as the load needs | `hargent scheduler` (1, or 2 for a quick takeover) |
+
+Rules, checked at startup:
+- **`local`**: the API process runs the runs itself, so there is **one API process**: it marks runs left `pending` or `running` failed when it starts, and the stop button reaches the runs of that process. `local` uses SQLite or Postgres and not Redis: with `HARGENT_REDIS_URL` set, the log warns that Redis is not used.
+- **`worker`**: runs go through the Redis queue and are claimed in the database, so any number of API processes and workers share them. It requires Postgres and Redis.
+- **`HARGENT_WORKER_IN_API=true`**: only with `worker`; the API process also runs a worker, which takes runs from the same queue as separate workers.
+- **`HARGENT_WORKER_CONCURRENCY`**: runs at once in each worker, separate or inside an API process. Two workers at 10 run up to 20 runs together.
+- `hargent worker` needs `worker`: with `local` there is no queue to take runs from.
+- **`HARGENT_SCHEDULER_IN_API`**: with `local` the scheduler always runs in the API process (`false` is refused, and so is `hargent scheduler`); with `worker` it runs in `hargent scheduler` unless set to `true`. The leader lock lets one process at a time run it (8.4).
+
+**Processes**: `hargent serve --app main:app` serves the API and UI; with `worker` it submits runs to Redis and runs none itself (unless `HARGENT_WORKER_IN_API=true`). `hargent worker --app main:app [--concurrency N]` builds the same `Hargent(...)` (same code agents and graphs) and runs runs without serving HTTP; `SIGTERM` drains it (8.3). In compose, workers get a `stop_grace_period` longer than `HARGENT_WORKER_DRAIN_S`. `hargent scheduler --app main:app` builds it too and runs the scheduler (8.4); compose `standard` runs it as the `scheduler` service; the `workers-docker` example runs it in the API process (`HARGENT_SCHEDULER_IN_API=true`).
+
+**Admin changes reach every process.** Agents, MCP servers, model providers, skills, plugins and agent additions live in each process's memory. After each successful admin change, the process that made it increments `config_version` (`system_values`) and publishes it on `{prefix}:config`; every process that sees a newer version reloads that configuration from the database (removed entries disappear). Workers check the version before each run and every process checks it after reconnecting to Redis, so a missed message never leaves a process on an old configuration.
+
+**Test services**: `deploy/compose.test.yml` runs Postgres and Redis only, on `127.0.0.1:55432` and `127.0.0.1:56379`, without volumes, for the tests and local development (19.4).
 
 ---
 
@@ -914,7 +1006,8 @@ Startup checks: migrations applied (auto-run unless `HARGENT_AUTO_MIGRATE=false`
 - Prompt-injection posture: tool approvals for write/destructive tools by default; tool results marked as untrusted in instructions.
 
 ### 19.4 Testing
-- **Contract suites** for every interface (repositories on SQLite and Postgres, EventBus in-process and Redis, executors, token store, sandbox).
+- **Contract suites** for every interface (repositories on SQLite and Postgres, EventBus in-process and Redis, executors local and worker, checkpoints in memory, SQLite and Postgres, token store, sandbox), in `hargent.testing.contracts`.
+- **Backends**: the suite runs on SQLite by default. With `HARGENT_TEST_DATABASE_URL` and `HARGENT_TEST_REDIS_URL` set (`docker compose -f deploy/compose.test.yml up -d --wait`), the whole suite runs on Postgres + Redis with the worker executor and a second worker process, plus the worker tests (a worker killed mid-run, shutdown hand-back, cancel, streams and admin changes across processes).
 - **Fake chat model** with scripted messages and tool calls (`hargent.testing.FakeChatModel`) for deterministic runtime tests.
 - **Mock MCP servers** (in-process FastMCP) for tool, OAuth and approval flows.
 - API tests per surface; AG-UI adapter checked against AG-UI conformance fixtures; LangGraph compat checked with the official SDK client.

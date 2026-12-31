@@ -4,12 +4,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+
+from hargent.domain.ids import as_utc
 
 SKILL_NAME = r"^[a-z0-9][a-z0-9-]{0,63}$"
 SkillSource = Literal["editor", "upload", "git", "yaml", "code", "plugin"]
+SyncInterval = Literal["hourly", "daily"]
+SYNC_SECONDS: dict[str, int] = {"hourly": 3600, "daily": 86400}
 
 
 class SkillRef(BaseModel):
@@ -48,6 +52,9 @@ class Skill(BaseModel):
     enabled: bool = True
     version: int = 1
     updated_at: datetime | None = None
+    sync_interval: SyncInterval | None = None  # Git skills synced automatically; None: only with Sync
+    last_synced_at: Annotated[datetime, AfterValidator(as_utc)] | None = None  # the last sync attempt
+    last_sync_error: str | None = None  # why it failed (the skill stays as it was)
 
 
 @dataclass(frozen=True)

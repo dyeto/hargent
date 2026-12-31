@@ -18,3 +18,4 @@ class RunContext:
     allowed_tools: frozenset[str] | None = None  # None → every tool of the agent
     locale: str = "en"
     client_capabilities: frozenset[str] = field(default_factory=frozenset)
+    timezone: str | None = None  # the user's IANA time zone, sent by the chat with the message

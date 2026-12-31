@@ -1,0 +1,12 @@
+Hargent is starting: {{ .Values.publicUrl }}
+
+- API: deployment/{{ include "hargent.fullname" . }}-api ({{ if .Values.api.autoscaling.enabled }}autoscaled{{ else }}{{ .Values.api.replicas }} replicas{{ end }})
+- Workers: deployment/{{ include "hargent.fullname" . }}-worker
+{{- if .Values.scheduler.enabled }}
+- Scheduler: deployment/{{ include "hargent.fullname" . }}-scheduler
+{{- else }}
+- Scheduler: in the API pods
+{{- end }}
+
+The first admin: open {{ .Values.publicUrl }}/setup with the setup token from the API logs
+  kubectl logs deployment/{{ include "hargent.fullname" . }}-api | grep -i "setup"

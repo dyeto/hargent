@@ -1,4 +1,5 @@
-# Hargent: API + chat UI in one image. Data (SQLite, checkpoints, secret key) lives in /data.
+# Hargent: API + chat UI + worker in one image (with Postgres and Redis support). Data with SQLite (database,
+# checkpoints, secret key) lives in /data.
 # Build from the repository root: docker build -f deploy/Dockerfile -t hargent .
 
 FROM node:22-slim AS ui
@@ -16,13 +17,15 @@ FROM ghcr.io/astral-sh/uv:python3.13-bookworm-slim AS build
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
 WORKDIR /app
 COPY pyproject.toml uv.lock README.md ./
-RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --no-install-project
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --extra postgres --extra redis --no-install-project
 COPY src/ src/
 COPY --from=ui /src/src/hargent/static/ src/hargent/static/
-RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --no-editable
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --extra postgres --extra redis --no-editable
 
 # Runs from the virtual environment only, on the same Python and Debian as the build stage.
 FROM python:3.13-slim-bookworm
+# git: skills imported from Git and plugin catalogs given as Git URLs
+RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
 RUN useradd --create-home --uid 1000 hargent && mkdir /data && chown hargent /data
 COPY --from=build /app/.venv /app/.venv
 WORKDIR /app

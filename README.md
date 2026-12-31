@@ -34,6 +34,59 @@ file. `HARGENT_PORT` changes the published port (default 8000). Secrets and depl
 `.env` (optional). Commands run inside the container:
 `docker compose exec hargent hargent admin create-user --email you@example.com --admin`.
 
+### Production: Postgres, Redis and workers
+
+```bash
+hargent init                                       # .env with HARGENT_SECRET_KEY and POSTGRES_PASSWORD
+docker compose --profile standard up --build -d    # http://localhost:8000
+```
+
+`standard` runs `api` (API and UI), two `worker` containers that run the runs, the `scheduler` (schedules
+and timed jobs), Postgres 17 and Redis 7. Workers and the scheduler check with `hargent health` that Postgres
+and Redis answer.
+Scale the workers with `docker compose --profile standard up -d --scale worker=4`. A stopped worker waits up
+to `HARGENT_WORKER_DRAIN_S` (30 s) for its runs to end, then hands the rest to another worker; a worker that
+dies has its runs taken over by another one, continuing from the last checkpoint.
+
+| Setting | Values | Default |
+|---|---|---|
+| `HARGENT_DATABASE_URL` | `postgresql://user:pass@host/db` or `sqlite+aiosqlite:///…` | SQLite file in the data folder |
+| `HARGENT_REDIS_URL` | `redis://host:6379/0` (`rediss://` for TLS); used with `worker` | none |
+| `HARGENT_REDIS_PREFIX` | prefix of every Redis key and channel | `hargent` |
+| `HARGENT_EXECUTOR` | `local` (runs inside the API process) or `worker` (runs in `hargent worker` processes) | `local` |
+| `HARGENT_WORKER_CONCURRENCY` | runs one worker process executes at once | `10` |
+| `HARGENT_WORKER_IN_API` | with `worker`: the API process also runs a worker | `false` |
+| `HARGENT_WORKER_DRAIN_S` | on shutdown, how long a worker waits for its runs before handing them back | `30` |
+| `HARGENT_SCHEDULER_IN_API` | with `worker`: the API processes run the scheduler instead of `hargent scheduler` | unset |
+| `HARGENT_EVENT_RETENTION_RUNS` | each thread keeps the events of its last runs; older ones are deleted daily (the history stays) | `20` |
+
+- `local` runs the runs inside the one API process, on SQLite or Postgres. Run a single API process with it.
+- `worker` needs Postgres and Redis; any number of API processes and workers share the runs.
+- Postgres or `worker` need `HARGENT_SECRET_KEY` (the same in every process).
+- `hargent.yaml` can set the executor too: `executor: {provider: worker, concurrency: 10, in_api: false}`.
+- Outside Docker, install the extras: `pip install "hargent[postgres,redis]"`.
+
+### Kubernetes (Helm)
+
+`deploy/helm/hargent` runs the image built from `deploy/Dockerfile` (pushed to your registry) on an external
+Postgres and Redis:
+
+```bash
+kubectl create secret generic hargent \
+  --from-literal=HARGENT_SECRET_KEY=... \
+  --from-literal=HARGENT_DATABASE_URL=postgresql://hargent:...@postgres:5432/hargent \
+  --from-literal=HARGENT_REDIS_URL=redis://redis:6379/0
+helm install hargent deploy/helm/hargent \
+  --set image.repository=registry.example.com/hargent --set existingSecret=hargent \
+  --set publicUrl=https://chat.example.com --set ingress.enabled=true --set ingress.host=chat.example.com \
+  --set-file config=hargent.yaml
+```
+
+The chart runs the API (with an optional HPA), workers (an HPA on CPU, or KEDA on the Redis queue with
+`worker.keda.enabled`), one scheduler (`scheduler.enabled=false` runs it in the API pods), and `hargent db
+upgrade` as a hook before each install and upgrade. Workers get 45 s to stop, longer than
+`HARGENT_WORKER_DRAIN_S`. Other settings go in `env`; secret ones in the Secret. `values.yaml` lists the rest.
+
 To run the image on its own, build it once with `docker build -f deploy/Dockerfile -t hargent:dev .`;
 [examples/mcp-docker](examples/mcp-docker) runs it with a `hargent.yaml` and an MCP server on your machine.
 
@@ -85,7 +138,8 @@ uv run hargent serve --app main:app
   approval only when listed in `approval=[...]`.
 - `builtin_tools` turns built-in tools on or off: `todos` (todo list) and `files` (`ls`, `read_file`,
   `write_file`, `edit_file`, `delete`, `glob`, `grep`), each `True` (default), or a list of tool names.
-  `read_file` is always kept: large tool results are stored as files.
+  `read_file` is always kept: large tool results are stored as files. `schedules` (off by default):
+  users make, list and pause their schedules by asking the agent; creating and pausing ask for approval.
 
 ### Per-user MCP servers
 
@@ -187,7 +241,8 @@ Hargent(
 ```
 
 Admins also write skills in **Settings → Skills**, upload them as a zip file, or import them from a Git
-repository (URL, ref, path, and an access token for a private one) and *Sync* them later; *Find skills* lists
+repository (URL, ref, path, and an access token for a private one) and *Sync* them later, or have them synced
+every hour or every day (*Sync automatically*; a failed sync keeps the skill and shows the error); *Find skills* lists
 what the zip or the repository holds, to check the ones to import. Skills and MCP servers can be added to an
 agent declared in code from its page; the code's own stay as they are. Agents cannot change their skills. Frontmatter `disable-model-invocation: true` keeps a skill out of the
 model's list. Git imports need the `git` command on the server and use `https` only in production.
@@ -366,6 +421,29 @@ when the provider says it checked the email. `hargent demo-idp` runs a fake prov
 (`HARGENT_OIDC_ISSUER=http://127.0.0.1:9200`, any client id). `HARGENT_NO_LOGIN=true` turns sign-in off
 for development on localhost: every request is the admin `dev@localhost`.
 
+## Schedules
+
+*Scheduled* in the sidebar lists your schedules: a task an agent runs for you at set times (every day,
+weekdays, every week, every hour, or a cron), in your time zone. Each run starts a new chat, marked with a
+clock; you can follow up in it like in any chat. *Run now* starts one at once. A time comes while the last
+run still waits for an approval: it is skipped. A schedule whose agent you can no longer use pauses, with the
+reason. Admins see every schedule in Settings → Schedules and can pause them.
+
+An agent with the `schedules` built-in tools (`builtin_tools: {schedules: true}`, or the *Schedules* toggle in
+Settings → Agents) makes one from a description: "every Monday at 9, summarise my tickets". It asks for what
+is missing, then shows the schedule in words for your approval. It also lists your schedules and changes,
+renames, pauses or resumes one ("move my weekly summary to weekdays at 8:30"), again after your approval. *Describe
+it*, next to *New schedule*, opens a chat with such an agent.
+
+| Setting | Values | Default |
+|---|---|---|
+| `HARGENT_SCHEDULES_ENABLED` | users' schedules (`schedules: {enabled: false}` in `hargent.yaml`) | `true` |
+| `HARGENT_SCHEDULES_PER_USER` | schedules one user can have | `20` |
+| `HARGENT_SCHEDULES_MIN_INTERVAL_S` | a cron firing more often is refused | `300` |
+
+With `local` the scheduler runs in the API process. With `worker`, run one `hargent scheduler` (or set
+`HARGENT_SCHEDULER_IN_API=true`); a lock lets one process at a time start the runs.
+
 ## Shared chats
 
 **Share** (top right of an open chat, or in a chat's "…" menu) creates a link to a read-only copy of the
@@ -415,6 +493,8 @@ operations are available under `/api/admin`.
 - [openrouter](examples/openrouter): the same agent in Python.
 - [mcp-docker](examples/mcp-docker): the Docker image with `hargent.yaml`, `.env` and an MCP server on
   your machine.
+- [workers-docker](examples/workers-docker): production setup in Docker: Postgres, Redis, the API and two
+  workers; kill a worker in the middle of an answer and another one finishes it.
 - [ubenia-mcp](examples/ubenia-mcp): an agent with a Python tool, an MCP server and a model selector.
 - [langgraph-agent](examples/langgraph-agent): a hand-written LangGraph graph with a question and an approval.
 - [create-agent](examples/create-agent): a LangChain `create_agent` graph with approvals and a model selector.
@@ -427,7 +507,10 @@ operations are available under `/api/admin`.
 ```bash
 hargent init                    # hargent.yaml and .env (with a new secret key) in this folder
 hargent serve                   # loads ./hargent.yaml; the first start prints a setup token
+hargent worker --app main:app   # runs runs (HARGENT_EXECUTOR=worker); --concurrency N
+hargent scheduler --app main:app   # starts schedules' runs at their times (HARGENT_EXECUTOR=worker)
 hargent db upgrade              # apply database migrations
+hargent health                  # exit 0 when the database (and Redis with worker) answers, 1 otherwise
 hargent admin create-user --email ops@example.com --admin   # asks for the password
 hargent demo-mcp --auth oauth   # demo MCP server (--auth none | oauth | api_key | obo --issuer URL)
 hargent demo-idp                # fake OpenID Connect provider on port 9200
@@ -442,4 +525,13 @@ uv run pytest                  # backend: end-to-end over HTTP with a real MCP s
 uv run ruff check src tests
 pnpm --dir ui typecheck && pnpm --dir ui test
 pnpm --dir ui dev              # UI with hot reload, proxied to the API on :8000
+```
+
+The same suite runs on Postgres + Redis with workers (plus the worker tests) when the test services are up:
+
+```bash
+docker compose -f deploy/compose.test.yml up -d --wait
+HARGENT_TEST_DATABASE_URL=postgresql://hargent:hargent@127.0.0.1:55432/hargent \
+HARGENT_TEST_REDIS_URL=redis://127.0.0.1:56379/0 uv run pytest
+docker compose -f deploy/compose.test.yml down
 ```

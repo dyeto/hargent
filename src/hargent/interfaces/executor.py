@@ -11,6 +11,8 @@ class RunJob(BaseModel):
     run_id: str
     thread_id: str
     tenant_id: str
+    # Claims of the run so far (worker executor: the run is already `running`); 0: not claimed yet.
+    attempt: int = 0
 
 
 class Executor(Protocol):

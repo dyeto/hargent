@@ -118,6 +118,69 @@ class AdminService:
             if added.name in self.agents.code:
                 await self._add_to(added)
 
+    async def reload(self) -> None:
+        """Make memory match the database again (another process changed it): providers, MCP servers, agents,
+        agent access and additions. Only what differs is replaced; removed entries disappear."""
+        rebuild = False
+        if self.models is not None:
+            providers = {
+                p.name: self._provider(p)
+                for p in await self.repos.model_providers.list()
+                if p.name not in self.declared["model_provider"]
+            }
+            for name in [n for n in self.models.providers if n not in self.declared["model_provider"]]:
+                if name not in providers:
+                    self.models.remove(name)
+                    rebuild = True
+            for name, provider in providers.items():
+                if self.models.providers.get(name) != provider:
+                    self.models.put(provider)
+                    rebuild = True
+        stored_servers = [
+            s for s in await self.repos.mcp_servers.list() if s.name not in self.declared["mcp_server"]
+        ]
+        names = {s.name for s in stored_servers}
+        for name in [n for n in self.mcp.servers if n not in self.declared["mcp_server"] and n not in names]:
+            await self.mcp.remove(name)
+            self.plugin_servers.discard(name)
+            rebuild = True
+        for stored in stored_servers:
+            server = self._server(stored)
+            if self.mcp.servers.get(stored.name) != server:
+                await self.mcp.put(server)
+                rebuild = True
+            if stored.plugin_id:
+                self.plugin_servers.add(stored.name)
+            else:
+                self.plugin_servers.discard(stored.name)
+            if stored.enabled == (stored.name in self.mcp.disabled):
+                rebuild = True
+                (self.mcp.disabled.discard if stored.enabled else self.mcp.disabled.add)(stored.name)
+        self.agents.access = await self.repos.acl.list("agent", "use")
+        stored_agents = [a for a in await self.repos.agents.list() if a.name not in self.declared["agent"]]
+        names = {a.name for a in stored_agents}
+        for name in [n for n in self.agents.agents if n not in self.agents.declared and n not in names]:
+            self.agents.remove(name)
+        for stored_agent in stored_agents:
+            spec = await self.repos.agents.spec(stored_agent.name, stored_agent.version)
+            try:
+                agent = self._agent(stored_agent, spec or {})
+            except (ValidationError, ValueError) as exc:
+                log.warning("Admin agent '%s' cannot be loaded: %s", stored_agent.name, exc)
+                continue
+            enabled = stored_agent.enabled
+            if self.agents.agents.get(agent.name) != agent or enabled == (agent.name in self.agents.disabled):
+                self.agents.put(agent, enabled=enabled)
+        additions = {a.name: a for a in await self.repos.agent_additions.list()}
+        for name in self.agents.code:
+            added = additions.get(name)
+            mcp = [McpToolsRef.model_validate(r) for r in added.mcp] if added else []
+            skills = [SkillRef.model_validate(r) for r in added.skills] if added else []
+            if self.agents.additions.get(name, ([], [])) != (mcp, skills):
+                self.agents.add_to(name, mcp, skills)
+        if rebuild:
+            self.agents.invalidate()
+
     async def _add_to(self, added: StoredAgentAdditions) -> None:
         """Gives a code agent its additions; those its code now declares are dropped."""
         mcp = [McpToolsRef.model_validate(r) for r in added.mcp]

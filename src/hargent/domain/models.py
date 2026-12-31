@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+
+from hargent.domain.ids import as_utc
 
 ThreadStatus = Literal["idle", "busy", "interrupted", "error"]
 RunStatus = Literal["pending", "running", "interrupted", "completed", "failed", "cancelled"]
@@ -91,8 +93,46 @@ class Thread(DomainModel):
     last_seq: int
     archived: bool
     allowed_tools: dict[str, str] = Field(default_factory=dict)
+    schedule_id: str | None = None  # the schedule that started it
     created_at: datetime
     updated_at: datetime
+
+
+UtcDatetime = Annotated[datetime, AfterValidator(as_utc)]
+ScheduleStatus = Literal["active", "paused"]
+ScheduleRunStatus = Literal["pending", "triggered", "skipped", "failed"]
+
+
+class Schedule(DomainModel):
+    """A task an agent runs at set times for its owner; each time starts a new chat."""
+
+    id: str
+    tenant_id: str
+    owner_id: str
+    name: str
+    agent: str
+    task: str
+    cron: str
+    timezone: str
+    status: ScheduleStatus = "active"
+    paused_reason: str | None = None
+    last_run_at: UtcDatetime | None = None
+    next_run_at: UtcDatetime | None = None
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
+
+
+class ScheduleRun(DomainModel):
+    """One time of a schedule: `pending` until due, then `triggered` (its chat), `skipped` or `failed`."""
+
+    id: str
+    schedule_id: str
+    scheduled_for: UtcDatetime
+    status: ScheduleRunStatus
+    thread_id: str | None = None
+    error: str | None = None
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
 
 
 class Run(DomainModel):
@@ -110,6 +150,10 @@ class Run(DomainModel):
     created_at: datetime
     started_at: datetime | None = None
     ended_at: datetime | None = None
+    claimed_by: str | None = None
+    lease_expires_at: datetime | None = None
+    attempts: int = 0
+    cancel_requested_at: datetime | None = None
 
 
 class Event(DomainModel):

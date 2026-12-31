@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import logging
+from datetime import datetime, timedelta
 from pathlib import PurePosixPath
 from typing import Any
 
 from hargent.domain.errors import Conflict, HargentError, NotFound
-from hargent.domain.skills import Skill, SkillFolder, SkillOrigin, SkillSource
+from hargent.domain.ids import utcnow
+from hargent.domain.skills import SYNC_SECONDS, Skill, SkillFolder, SkillOrigin, SkillSource, SyncInterval
 from hargent.interfaces.repositories import Repositories
 from hargent.interfaces.secret_box import SecretBox
 from hargent.runtime.registry import AgentRegistry
@@ -17,6 +20,7 @@ from hargent.skills.format import FoundSkill, InvalidSkill, check, locate_skills
 from hargent.skills.library import SkillLibrary
 
 EDITABLE: set[str] = {"editor", "upload"}  # the others follow their source (Git, plugin, files)
+log = logging.getLogger(__name__)
 
 
 class SkillAdmin:
@@ -118,7 +122,7 @@ class SkillAdmin:
             assert found.folder is not None
             where = "/".join(p for p in (path, found.path) if p)
             origin = SkillOrigin(repo=repo.strip(), ref=ref, path=where, sha=sha)
-            await self.save(found.folder, "git", origin, git_token=sealed)
+            await self.save(found.folder, "git", origin, git_token=sealed, last_synced_at=utcnow())
         return [await self.get(f.name) for f in chosen]
 
     @staticmethod
@@ -175,11 +179,42 @@ class SkillAdmin:
         if found.name != name:
             raise InvalidSkill(f"The skill in '{origin.path or '/'}' is now named '{found.name}'")
         origin = origin.model_copy(update={"sha": sha})
+        synced = {"last_synced_at": utcnow(), "last_sync_error": None}
         if found.files == await self.library.files(name):
-            self.library.put(await self.repos.skills.update(name, source_ref=origin.model_dump()))
+            self.library.put(await self.repos.skills.update(name, source_ref=origin.model_dump(), **synced))
             return {**await self.get(name), "changed": False}
-        await self.save(found, "git", origin)
+        await self.save(found, "git", origin, **synced)
         return {**await self.get(name), "changed": True}
+
+    async def set_sync_interval(self, name: str, interval: SyncInterval | None) -> dict[str, Any]:
+        """*Sync automatically*: every hour or every day (None: only with Sync). Git skills only."""
+        skill = self._stored(name)
+        if skill.source != "git":
+            raise HargentError(f"Skill '{name}' was not imported from Git", code="not_git")
+        self.library.put(await self.repos.skills.update(name, sync_interval=interval))
+        return await self.get(name)
+
+    async def sync_due(self, now: datetime) -> list[str]:
+        """Sync the Git skills whose interval has passed since their last attempt (the scheduler, 8.4). A
+        failure keeps the skill as it was and records the error; the next attempt is at the next interval.
+        Returns the skills attempted."""
+        attempted = []
+        for skill in list(self.library.skills.values()):
+            if skill.source != "git" or not skill.sync_interval or skill.name in self.library.declared:
+                continue
+            last = skill.last_synced_at
+            if last is not None and now - last < timedelta(seconds=SYNC_SECONDS[skill.sync_interval]):
+                continue
+            attempted.append(skill.name)
+            try:
+                await self.sync(skill.name)
+            except Exception as exc:
+                log.warning("Automatic sync of skill %s failed: %s", skill.name, exc)
+                error = getattr(exc, "message", None) or str(exc) or type(exc).__name__
+                self.library.put(
+                    await self.repos.skills.update(skill.name, last_synced_at=now, last_sync_error=error)
+                )
+        return attempted
 
     async def set_enabled(self, name: str, enabled: bool) -> dict[str, Any]:
         self._stored(name)
@@ -259,4 +294,7 @@ class SkillAdmin:
             "version": s.version,
             "updated_at": s.updated_at.isoformat() if s.updated_at else None,
             "used_by": self.used_by(s.name),
+            "sync_interval": s.sync_interval,
+            "last_synced_at": s.last_synced_at.isoformat() if s.last_synced_at else None,
+            "last_sync_error": s.last_sync_error,
         }

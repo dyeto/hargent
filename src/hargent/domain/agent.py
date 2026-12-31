@@ -47,6 +47,7 @@ class BuiltinTools(BaseModel):
 
     todos: bool | list[str] = True
     files: bool | list[str] = True
+    schedules: bool | list[str] = False  # the user's schedules, from the chat (off unless turned on)
 
     @model_validator(mode="after")
     def _check(self) -> BuiltinTools:

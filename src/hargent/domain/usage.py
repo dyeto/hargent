@@ -24,8 +24,8 @@ UsageItem = Literal["tokens", "cost"]
 
 
 MERMAID_PROMPT = (
-    "The chat draws diagrams written in ```mermaid code blocks; use one when a diagram explains "
-    "something better than text."
+    "When a diagram would explain something better than text, write it in a ```mermaid code block; "
+    "the chat draws it. This is a way of answering, not a service to offer."
 )
 
 

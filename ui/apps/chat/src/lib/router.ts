@@ -15,8 +15,7 @@ export function useThreadRoute(): [string | null, (id: string | null) => void] {
   }, []);
 
   const navigate = useCallback((id: string | null) => {
-    const path = id ? `/c/${encodeURIComponent(id)}` : "/";
-    if (window.location.pathname !== path) window.history.pushState(null, "", path);
+    go(id ? `/c/${encodeURIComponent(id)}` : "/");
     setThreadId(id);
   }, []);
 

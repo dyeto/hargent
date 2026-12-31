@@ -1,15 +1,33 @@
 # docker compose --profile lite up
 #   lite: one container (API + UI + in-process executor + SQLite), with the demo MCP server.
-# Secrets and deployment values come from .env (optional); the configuration from HARGENT_YAML
+# docker compose --profile standard up
+#   standard: the API, two workers, the scheduler, Postgres and Redis, with the demo MCP server. Needs HARGENT_SECRET_KEY
+#   and POSTGRES_PASSWORD in .env (`hargent init` writes both).
+# Secrets and deployment values come from .env (optional for lite); the configuration from HARGENT_YAML
 # (default deploy/hargent.yaml).
+
+x-hargent: &hargent
+  build: {context: ., dockerfile: deploy/Dockerfile}
+  image: hargent:dev
+  env_file: [{path: .env, required: false}]
+
+x-standard-env: &standard-env
+  HARGENT_PUBLIC_URL: ${HARGENT_PUBLIC_URL:-http://localhost:8000}
+  HARGENT_DATABASE_URL: postgresql://hargent:${POSTGRES_PASSWORD:-}@postgres:5432/hargent
+  HARGENT_REDIS_URL: redis://redis:6379/0
+  HARGENT_EXECUTOR: worker
+  HARGENT_SECRET_KEY: ${HARGENT_SECRET_KEY:-}
+
+x-standard-deps: &standard-deps
+  postgres: {condition: service_healthy}
+  redis: {condition: service_healthy}
+  demo-mcp: {condition: service_started}
 
 services:
   hargent:
+    <<: *hargent
     profiles: [lite]
-    build: {context: ., dockerfile: deploy/Dockerfile}
-    image: hargent:dev
     ports: ["${HARGENT_PORT:-8000}:8000"]
-    env_file: [{path: .env, required: false}]
     environment:
       HARGENT_PUBLIC_URL: ${HARGENT_PUBLIC_URL:-http://localhost:8000}
     volumes:
@@ -17,10 +35,71 @@ services:
       - ${HARGENT_YAML:-./deploy/hargent.yaml}:/app/hargent.yaml:ro
     depends_on: [demo-mcp]
 
+  api:
+    <<: *hargent
+    profiles: [standard]
+    ports: ["${HARGENT_PORT:-8000}:8000"]
+    environment: *standard-env
+    volumes:
+      - ${HARGENT_YAML:-./deploy/hargent.yaml}:/app/hargent.yaml:ro
+    depends_on: *standard-deps
+
+  worker:
+    <<: *hargent
+    profiles: [standard]
+    command: ["hargent", "worker"]
+    environment: *standard-env
+    volumes:
+      - ${HARGENT_YAML:-./deploy/hargent.yaml}:/app/hargent.yaml:ro
+    depends_on: *standard-deps
+    healthcheck: &backends-check      # the database and Redis answer
+      test: ["CMD", "hargent", "health"]
+      interval: 30s
+      timeout: 15s
+    deploy: {replicas: 2}
+    stop_grace_period: 45s            # longer than HARGENT_WORKER_DRAIN_S (30 s): runs end or go back to the queue
+
+  scheduler:                          # starts the schedules' runs and the timed jobs; one is enough
+    <<: *hargent
+    profiles: [standard]
+    command: ["hargent", "scheduler"]
+    environment: *standard-env
+    volumes:
+      - ${HARGENT_YAML:-./deploy/hargent.yaml}:/app/hargent.yaml:ro
+    depends_on: *standard-deps
+    healthcheck: *backends-check
+
+  postgres:
+    image: postgres:17
+    profiles: [standard]
+    environment:
+      POSTGRES_USER: hargent
+      POSTGRES_DB: hargent
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+    volumes: [postgres-data:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hargent -d hargent"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7
+    profiles: [standard]
+    volumes: [redis-data:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
   demo-mcp:
-    profiles: [lite]
     image: hargent:dev
+    profiles: [lite, standard]
     command: ["hargent", "demo-mcp", "--host", "0.0.0.0", "--port", "9100"]
+    healthcheck: {disable: true}      # the image's check probes the API port
 
 volumes:
   hargent-data:
+  postgres-data:
+  redis-data:

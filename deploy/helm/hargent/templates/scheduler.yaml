@@ -1,0 +1,36 @@
+{{- if .Values.scheduler.enabled }}
+{{- $part := dict "root" . "component" "scheduler" -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "hargent.fullname" . }}-scheduler
+  labels:
+    {{- include "hargent.labels" . | nindent 4 }}
+    app.kubernetes.io/component: scheduler
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {{- include "hargent.selector" $part | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "hargent.selector" $part | nindent 8 }}
+      annotations:
+        checksum/config: {{ .Values.config | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- include "hargent.pod" (dict "root" . "part" .Values.scheduler) | trim | nindent 6 }}
+      containers:
+        - name: scheduler
+          {{- include "hargent.container" . | nindent 10 }}
+          args: [hargent, scheduler]
+          env:
+            {{- include "hargent.env" . | nindent 12 }}
+          livenessProbe:
+            {{- include "hargent.healthProbe" . | nindent 12 }}
+          {{- with .Values.scheduler.resources }}
+          resources: {{- toYaml . | nindent 12 }}
+          {{- end }}
+{{- end }}

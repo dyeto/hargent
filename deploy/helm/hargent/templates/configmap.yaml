@@ -1,0 +1,10 @@
+{{- if and .Values.config (not .Values.existingConfigMap) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "hargent.fullname" . }}-config
+  labels: {{- include "hargent.labels" . | nindent 4 }}
+data:
+  hargent.yaml: |
+    {{- .Values.config | nindent 4 }}
+{{- end }}

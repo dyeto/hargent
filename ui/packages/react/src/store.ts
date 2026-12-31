@@ -129,7 +129,9 @@ export function reduce(state: ThreadState, event: HargentEvent): ThreadState {
       return { ...withStatus(base, "busy"), running: true, activeRunId: event.run_id, error: null };
     }
     case "run.started":
-      return { ...withStatus(s, "busy"), running: true, activeRunId: event.run_id, error: null };
+      return {
+        ...withStatus(dropUnfinished(s), "busy"), running: true, activeRunId: event.run_id, error: null,
+      };
     case "run.completed":
     case "run.cancelled":
       return { ...withStatus(settle(s, event.ts), "idle"), running: false, activeRunId: null };
@@ -252,6 +254,15 @@ function settle(state: ThreadState, ts: string): ThreadState {
 function truncateFrom(state: ThreadState, messageId: string): ThreadState {
   const index = state.order.indexOf(messageId);
   return index > 0 ? truncateAfter(state, state.order[index - 1]) : index === 0 ? { ...state, order: [], messages: {} } : state;
+}
+
+/** A run starting again (its worker stopped) streams its answer anew: the unfinished one goes. */
+function dropUnfinished(state: ThreadState): ThreadState {
+  const order = state.order.filter((id) => state.messages[id]?.status !== "streaming");
+  if (order.length === state.order.length) return state;
+  const messages: Record<string, UiMessage> = {};
+  for (const id of order) if (state.messages[id]) messages[id] = state.messages[id];
+  return { ...state, order, messages };
 }
 
 /** Drop everything after a user message (regenerate replaces the answer). */

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage
@@ -13,7 +14,7 @@ from langgraph.types import Command
 from hargent.domain.agent import AnyAgent
 from hargent.domain.context import RunContext
 from hargent.domain.errors import Conflict, Forbidden, HargentError, NotFound
-from hargent.domain.ids import new_id, utcnow
+from hargent.domain.ids import as_utc, new_id, utcnow
 from hargent.domain.models import Principal, Run, Thread
 from hargent.domain.policy import ResourceRef
 from hargent.domain.skills import Skill, SkillRef
@@ -95,13 +96,15 @@ class RunService:
         if agent.name in self.agents.disabled:
             raise Forbidden("This agent is disabled", code="agent_disabled")
         await self.check_use(principal, agent.name)
-        return await self.repos.threads.create(
+        thread = await self.repos.threads.create(
             agent_id=agent.name,
             agent_version=agent.version,
             owner_id=principal.id,
             title=title or DEFAULT_TITLE,
             model_override=self.model_override(agent, model),
         )
+        await self.events.to_owner(thread, "thread.created")
+        return thread
 
     async def check_use(self, principal: Principal, agent_name: str) -> None:
         access = self.agents.access.get(agent_name, [])
@@ -147,19 +150,24 @@ class RunService:
         text: str,
         client_capabilities: list[str] | None = None,
         skills: list[str] | None = None,
+        timezone: str | None = None,
     ) -> Run:
         """`skills`: skills the user chose with `/`. Each one not yet in the conversation the model sees
-        is added before the message; the message lists them all."""
+        is added before the message; the message lists them all. `timezone`: the user's, for the tools."""
         thread = await self.thread_for(principal, thread_id, "update")
         if thread.status == "interrupted":
             raise Conflict("Answer or cancel the pending inbox items first", code="thread_interrupted")
         await self.check_use(principal, thread.agent_id)
         chosen, added = await self._chosen_skills(thread, skills or [])
         message = user_message(text, chosen)
-        run = await self._create_run(
-            thread,
-            input={"message": message, "skills": added, "client_capabilities": client_capabilities or []},
-        )
+        run_input: dict[str, Any] = {
+            "message": message,
+            "skills": added,
+            "client_capabilities": client_capabilities or [],
+        }
+        if timezone:
+            run_input["timezone"] = timezone
+        run = await self._create_run(thread, input=run_input)
         for skill in added:
             await self.events.append(thread.id, "message.completed", {"message": skill}, run_id=run.id)
         await self.events.append(thread.id, "message.completed", {"message": message}, run_id=run.id)
@@ -338,6 +346,9 @@ class RunService:
             thread = await self.repos.threads.get(settled["thread_id"])
             if thread is None or thread.status != "interrupted":
                 continue
+            runs = await self.repos.runs.list_for_thread(thread.id, limit=20)
+            if any(r.parent_run_id == settled["run_id"] for r in runs):
+                continue  # already resumed (by another process)
             try:
                 run = await self._create_run(
                     thread, resume=settled["resume"], parent_run_id=settled["run_id"], from_interrupted=True
@@ -413,6 +424,47 @@ class RunService:
         await self.events.append(thread.id, "run.created", data, run_id=run.id)
         return run
 
+    async def create_scheduled(
+        self, owner: Principal, agent_name: str, task: str, title: str, schedule_id: str
+    ) -> tuple[Run, dict[str, Any]]:
+        """The new chat and pending run of a schedule's time, written in the caller's transaction; `announce`
+        them once it is committed."""
+        agent = self.agents.get(agent_name)
+        thread = await self.repos.threads.create(
+            agent_id=agent.name,
+            agent_version=agent.version,
+            owner_id=owner.id,
+            title=title,
+            schedule_id=schedule_id,
+        )
+        message = user_message(task, [])
+        run = await self.repos.runs.create(
+            thread_id=thread.id,
+            agent_version=thread.agent_version,
+            model=self.default_model_of(agent),
+            status="pending",
+            input={"message": message, "skills": [], "client_capabilities": []},
+            source="schedule",
+        )
+        await self.repos.threads.update(thread.id, status="busy")
+        return run, message
+
+    async def announce(self, run: Run, message: dict[str, Any]) -> None:
+        """Tell the chat about a run made by `create_scheduled`, and submit it."""
+        if (thread := await self.repos.threads.get(run.thread_id)) is not None:
+            await self.events.to_owner(thread, "thread.created")
+        data = {"run_id": run.id, "parent_run_id": None}
+        await self.events.append(run.thread_id, "run.created", data, run_id=run.id)
+        await self.events.append(run.thread_id, "message.completed", {"message": message}, run_id=run.id)
+        await self._submit(run)
+
+    async def end_abandoned(self, run: Run, error: str) -> None:
+        """A run whose worker kept stopping ended `failed` (set by the reaper); tell the thread and chat."""
+        await self.repos.threads.update(run.thread_id, status="error")
+        await self.events.append(
+            run.thread_id, "run.failed", {"error": error, "code": "worker_stopped"}, run_id=run.id
+        )
+
     async def _submit(self, run: Run) -> None:
         assert self.executor is not None, "RunService.executor not set"
         await self.executor.submit(RunJob(run_id=run.id, thread_id=run.thread_id, tenant_id=run.tenant_id))
@@ -443,24 +495,35 @@ class RunRunner:
         self.price_of = price_of
         self.usage_view = usage_view
         self.approvals = approvals or ThreadApprovals(lambda _name: None)
+        # Worker executor: true while a run is stopped to be handed to another worker (it must not end).
+        self.handing_off: Callable[[str], bool] = lambda _run_id: False
 
     async def __call__(self, job: RunJob) -> None:
-        if not await self.repos.runs.transition(job.run_id, ["pending"], "running", started_at=utcnow()):
-            return  # cancelled before it started
+        if job.attempt == 0:  # the local executor: claim it here
+            if not await self.repos.runs.transition(job.run_id, ["pending"], "running", started_at=utcnow()):
+                return  # cancelled before it started
         run = await self.repos.runs.get(job.run_id)
         thread = await self.repos.threads.get(job.thread_id)
         assert run is not None and thread is not None
+        if run.status != "running":
+            return
         translator = LangGraphTranslator(
             self.events, thread.id, run.id, model=run.model or "", view=self.usage_view
         )
-        await translator.emit("run.started", {"run_id": run.id, "model": run.model})
+        attempt = max(job.attempt, 1)
+        await translator.emit("run.started", {"run_id": run.id, "model": run.model, "attempt": attempt})
         max_steps, timeout_s = await self._limits(thread, run)
-        deadline = asyncio.timeout(timeout_s)
+        left = timeout_s  # the time limit counts from the first start, not from each attempt
+        if run.started_at is not None:
+            left = max(timeout_s - (utcnow() - as_utc(run.started_at)).total_seconds(), 0.001)
+        deadline = asyncio.timeout(left)
         try:
             async with deadline:
-                await self._execute(run, thread, translator, max_steps)
+                await self._execute(run, thread, translator, max_steps, again=attempt > 1)
         except asyncio.CancelledError:
             await translator.flush()
+            if self.handing_off(run.id):
+                raise  # another worker goes on from the last checkpoint
             await self._finish(run, thread, "cancelled", "run.cancelled", {"reason": "cancelled"}, translator)
             raise
         except Exception as exc:
@@ -500,8 +563,28 @@ class RunRunner:
             return self.max_steps, self.timeout_s
         return limits.max_steps or self.max_steps, limits.timeout_s or self.timeout_s
 
+    async def _timezone(self, run: Run) -> str | None:
+        """The time zone the chat sent with the message this run answers (a resumed run looks at the run it
+        resumes)."""
+        current: Run | None = run
+        for _ in range(20):
+            if current is None:
+                return None
+            if tz := (current.input or {}).get("timezone"):
+                return str(tz)
+            if current.parent_run_id is None:
+                return None
+            current = await self.repos.runs.get(current.parent_run_id)
+        return None
+
     async def _execute(
-        self, run: Run, thread: Thread, translator: LangGraphTranslator, max_steps: int
+        self,
+        run: Run,
+        thread: Thread,
+        translator: LangGraphTranslator,
+        max_steps: int,
+        *,
+        again: bool = False,
     ) -> None:
         graph = await self.agents.graph(thread.agent_id, run.agent_version)
         owner = await self.repos.users.get(thread.owner_id)
@@ -515,6 +598,7 @@ class RunRunner:
             agent=thread.agent_id,
             model=run.model or "",
             client_capabilities=frozenset(capabilities),
+            timezone=await self._timezone(run),
         )
         config = {
             "configurable": {"thread_id": thread.id},
@@ -532,6 +616,10 @@ class RunRunner:
             graph_input = {"messages": added}
             if "edit_from" in run_input:  # fork before the edited message
                 config["configurable"]["checkpoint_id"] = run_input["edit_from"]
+        if again and await self._started_before(graph, thread, run):
+            # Running again (its worker stopped): go on from the run's last checkpoint, without its input.
+            graph_input = None
+            config["configurable"].pop("checkpoint_id", None)
         while True:
             try:
                 async for chunk in graph.astream(
@@ -539,7 +627,8 @@ class RunRunner:
                 ):
                     await translator.feed(chunk)
             except asyncio.CancelledError:  # stopped by the user or the time limit
-                await self._keep_unfinished(graph, thread, translator)
+                if not self.handing_off(run.id):
+                    await self._keep_unfinished(graph, thread, translator)
                 raise
             await translator.flush()
 
@@ -573,6 +662,11 @@ class RunRunner:
         await self._finish(
             run, thread, "completed", "run.completed", {"usage": translator.totals()}, translator
         )
+
+    async def _started_before(self, graph: Any, thread: Thread, run: Run) -> bool:
+        """Whether the thread's latest checkpoint was written by this run (an earlier attempt)."""
+        state = await graph.aget_state({"configurable": {"thread_id": thread.id}})
+        return bool(state.metadata) and state.metadata.get("run_id") == run.id
 
     async def _keep_unfinished(self, graph: Any, thread: Thread, translator: LangGraphTranslator) -> None:
         """Save what a stopped answer had streamed (text and reasoning), so it survives a reload."""

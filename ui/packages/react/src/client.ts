@@ -2,12 +2,16 @@ import type {
   AgentInfo,
   Answer,
   ApiMessage,
+  AppConfig,
   ChatConfig,
   Connection,
   InboxItem,
   Me,
   Rating,
   Run,
+  Schedule,
+  ScheduleInput,
+  ScheduleTime,
   SharedChat,
   ShareLink,
   SkillInfo,
@@ -26,6 +30,9 @@ export class HargentApiError extends Error {
     super(message);
   }
 }
+
+/** The browser's IANA time zone, sent with each message (schedule tools use it). */
+const timezone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 function readCookie(name: string): string | undefined {
   if (typeof document === "undefined") return undefined;
@@ -81,6 +88,7 @@ export class HargentClient {
   saveKey = (server: string, key: string) => this.request("PUT", `/api/v1/me/mcp/${encodeURIComponent(server)}/key`, { key });
   disconnect = (server: string) => this.request("DELETE", `/api/v1/me/mcp/${encodeURIComponent(server)}`);
   config = async () => (await this.request<{ chat: ChatConfig }>("GET", "/api/v1/config")).chat;
+  appConfig = () => this.request<AppConfig>("GET", "/api/v1/config");
 
   // agents and threads
   agents = async () => (await this.request<{ agents: AgentInfo[] }>("GET", "/api/v1/agents")).agents;
@@ -98,7 +106,7 @@ export class HargentClient {
     );
   /** `skills`: chosen with `/`, added to the chat before the message. */
   createThread = (agent: string, message?: string, model?: string | null, skills: string[] = []) =>
-    this.request<{ thread: Thread; run?: Run }>("POST", "/api/v1/threads", { agent, message, model, skills });
+    this.request<{ thread: Thread; run?: Run }>("POST", "/api/v1/threads", { agent, message, model, skills, timezone: timezone() });
   /** Model of the thread's next runs; null → the agent's default. */
   /** Move the thread to its agent's latest version. */
   upgradeThread = async (id: string) =>
@@ -127,7 +135,7 @@ export class HargentClient {
 
   // runs and inbox
   send = (threadId: string, message: string, skills: string[] = []) =>
-    this.request<{ run: Run }>("POST", `/api/v1/threads/${threadId}/runs`, { message, skills });
+    this.request<{ run: Run }>("POST", `/api/v1/threads/${threadId}/runs`, { message, skills, timezone: timezone() });
   editMessage = (threadId: string, messageId: string, content: string) =>
     this.request<{ run: Run }>("POST", `/api/v1/threads/${threadId}/messages/${messageId}/edit`, { content });
   regenerate = (threadId: string) => this.request<{ run: Run }>("POST", `/api/v1/threads/${threadId}/regenerate`, {});
@@ -137,5 +145,23 @@ export class HargentClient {
     this.request<{ resumed_run: Run | null }>("POST", `/api/v1/threads/${threadId}/inbox/${itemId}`, answer);
   cancelInbox = (threadId: string) => this.request("POST", `/api/v1/threads/${threadId}/inbox/cancel`);
 
+  // schedules
+  schedules = async () => (await this.request<{ schedules: Schedule[] }>("GET", "/api/v1/schedules")).schedules;
+  schedule = async (id: string) => (await this.request<{ schedule: Schedule }>("GET", `/api/v1/schedules/${id}`)).schedule;
+  createSchedule = async (body: ScheduleInput) =>
+    (await this.request<{ schedule: Schedule }>("POST", "/api/v1/schedules", body)).schedule;
+  updateSchedule = async (id: string, changes: Partial<ScheduleInput>) =>
+    (await this.request<{ schedule: Schedule }>("PATCH", `/api/v1/schedules/${id}`, changes)).schedule;
+  deleteSchedule = (id: string) => this.request("DELETE", `/api/v1/schedules/${id}`);
+  /** Run at once, besides the planned times. */
+  runSchedule = (id: string) => this.request<{ thread_id: string; run_id: string }>("POST", `/api/v1/schedules/${id}/run`);
+  scheduleTimes = async (id: string) =>
+    (await this.request<{ runs: ScheduleTime[] }>("GET", `/api/v1/schedules/${id}/runs`)).runs;
+  /** A cron in words with its next three times; throws when it is not valid. */
+  previewSchedule = (cron: string, timezone: string) =>
+    this.request<{ when: string; next: string[] }>("POST", "/api/v1/schedules/preview", { cron, timezone });
+
+  /** The signed-in user's list events (SSE, `UserEvent`). */
+  userStreamUrl = () => `${this.baseUrl}/api/v1/me/stream`;
   streamUrl = (threadId: string, since: number) => `${this.baseUrl}/api/v1/threads/${threadId}/stream?since=${since}`;
 }

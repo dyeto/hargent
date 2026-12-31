@@ -1,0 +1,29 @@
+# Postgres and Redis for the tests and local development, on localhost only and without volumes.
+#   docker compose -f deploy/compose.test.yml up -d
+#   HARGENT_TEST_DATABASE_URL=postgresql://hargent:hargent@127.0.0.1:55432/hargent \
+#   HARGENT_TEST_REDIS_URL=redis://127.0.0.1:56379/0 uv run pytest
+#   docker compose -f deploy/compose.test.yml down
+
+name: hargent-test
+
+services:
+  postgres:
+    image: postgres:17
+    environment: {POSTGRES_USER: hargent, POSTGRES_PASSWORD: hargent, POSTGRES_DB: hargent}
+    ports: ["127.0.0.1:55432:5432"]
+    tmpfs: [/var/lib/postgresql/data]
+    command: ["postgres", "-c", "fsync=off", "-c", "max_connections=500"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hargent -d hargent"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7
+    ports: ["127.0.0.1:56379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30

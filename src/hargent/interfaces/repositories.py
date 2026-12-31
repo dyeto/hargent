@@ -18,6 +18,8 @@ from hargent.domain.models import (
     IdentityToken,
     InboxItem,
     Run,
+    Schedule,
+    ScheduleRun,
     ShareLink,
     StoredAgent,
     StoredAgentAdditions,
@@ -35,6 +37,10 @@ from hargent.domain.skills import Skill
 
 class ActiveRunExists(Exception):
     """The thread already has a pending or running run."""
+
+
+class NameTaken(Exception):
+    """Another record already uses this name."""
 
 
 class UserRepo(Protocol):
@@ -82,6 +88,7 @@ class ThreadRepo(Protocol):
         owner_id: str,
         title: str,
         model_override: str | None = None,
+        schedule_id: str | None = None,
     ) -> Thread: ...
     async def get(self, thread_id: str, *, for_update: bool = False) -> Thread | None: ...
     async def list(self, where: QueryFilter, *, archived: bool = False, limit: int = 100) -> list[Thread]: ...
@@ -110,10 +117,39 @@ class RunRepo(Protocol):
         """Set `to_status` only if the run is in one of `from_statuses`; returns whether it changed."""
         ...
 
+    # Worker executor (each update is conditional, so two workers never act on the same run).
+    async def claim(self, run_id: str, worker: str, lease_until: datetime) -> Run | None:
+        """`pending → running` for `worker`, counting the attempt; None when the run is not pending."""
+        ...
+
+    async def renew(self, run_id: str, worker: str, lease_until: datetime) -> Run | None:
+        """Extend the lease of a run `worker` holds; None when it no longer holds it."""
+        ...
+
+    async def release(self, run_id: str, worker: str) -> bool:
+        """`running → pending` without counting the attempt (the worker is shutting down)."""
+        ...
+
+    async def expired(self, now: datetime, limit: int = 100) -> list[Run]:
+        """Running runs whose lease ended before `now` (their worker stopped)."""
+        ...
+
+    async def requeue_expired(self, run_id: str, now: datetime) -> bool:
+        """`running → pending` if its lease still ended before `now`."""
+        ...
+
+    async def unclaimed(self, before: datetime, limit: int = 100) -> list[Run]:
+        """Pending runs last changed before `before` (their queue entry may be lost)."""
+        ...
+
 
 class EventRepo(Protocol):
     async def append(self, event: Event) -> None: ...
     async def list_after(self, thread_id: str, after_seq: int, limit: int = 5000) -> list[Event]: ...
+
+    async def prune(self, keep_runs: int) -> int:
+        """Delete each thread's events older than its last `keep_runs` runs; returns how many."""
+        ...
 
 
 class InboxRepo(Protocol):
@@ -122,6 +158,11 @@ class InboxRepo(Protocol):
     async def list_for_run(self, run_id: str) -> list[InboxItem]: ...
     async def list_pending(self, where: QueryFilter, *, thread_id: str | None = None) -> list[InboxItem]: ...
     async def update(self, item_id: str, **fields: Any) -> None: ...
+
+    async def settle(self, item_id: str, status: str, **fields: Any) -> bool:
+        """Move a pending item to `status`; returns whether this call did it (one process wins)."""
+        ...
+
     async def list_expired(self, now: datetime) -> list[InboxItem]:
         """Pending items whose `expires_at` has passed."""
         ...
@@ -336,6 +377,64 @@ class IdentityTokenRepo(Protocol):
         ...
 
 
+class SystemValueRepo(Protocol):
+    """Values every process shares (`system_values`)."""
+
+    async def get(self, key: str) -> str | None: ...
+    async def put(self, key: str, value: str) -> None: ...
+
+    async def put_if_absent(self, key: str, value: str) -> str:
+        """Store `value` unless the key exists; returns the stored value."""
+        ...
+
+    async def increment(self, key: str) -> int:
+        """Add one to an integer value (0 when absent) and return it."""
+        ...
+
+    async def delete(self, key: str) -> bool:
+        """Remove the key; returns whether it was there (one caller wins)."""
+        ...
+
+
+class ScheduleRepo(Protocol):
+    """Users' schedules and their times. A name is unique per owner, ignoring case."""
+
+    async def create(self, **fields: Any) -> Schedule:
+        """Raises `NameTaken` when the owner has a schedule with this name."""
+        ...
+
+    async def get(self, schedule_id: str) -> Schedule | None: ...
+    async def get_by_name(self, owner_id: str, name: str) -> Schedule | None: ...
+    async def list(self, owner_id: str | None = None) -> list[Schedule]: ...
+    async def count_for_owner(self, owner_id: str) -> int: ...
+
+    async def update(self, schedule_id: str, **fields: Any) -> None:
+        """Raises `NameTaken` when a new name is used by another of the owner's schedules."""
+        ...
+
+    async def delete(self, schedule_id: str) -> None: ...
+
+    async def plan(self, schedule_id: str, at: datetime | None) -> None:
+        """Replace the schedule's pending time by `at` (None: no pending time)."""
+        ...
+
+    async def due(self, now: datetime, limit: int = 100) -> list[ScheduleRun]:
+        """Pending times at or before `now`, oldest first."""
+        ...
+
+    async def settle(self, time_id: str, status: str, **fields: Any) -> bool:
+        """`pending → status` for one time; False when it is no longer pending (another process did it)."""
+        ...
+
+    async def record(self, schedule_id: str, at: datetime, status: str, **fields: Any) -> ScheduleRun:
+        """Add a settled time (*Run now*)."""
+        ...
+
+    async def times(self, schedule_id: str, limit: int = 20) -> list[ScheduleRun]:
+        """The schedule's settled times, newest first."""
+        ...
+
+
 class Repositories(Protocol):
     users: UserRepo
     sessions: SessionRepo
@@ -358,6 +457,8 @@ class Repositories(Protocol):
     acl: AclRepo
     shares: ShareRepo
     identity_tokens: IdentityTokenRepo
+    system: SystemValueRepo
+    schedules: ScheduleRepo
 
     def transaction(self) -> AbstractAsyncContextManager[None]: ...
     async def migrate(self) -> None: ...

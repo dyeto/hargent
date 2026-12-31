@@ -2,7 +2,7 @@ import { Upload } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { go } from "../lib/router";
 import { admin, type FoundSkill, type Skill, type SkillDetail, type SkillSource } from "./api";
-import { AddButton, Badge, danger, ErrorText, Field, input, List, message, Modal, PageHeader, primary, Row, secondary, Section, Tabs, Toggle } from "./ui";
+import { AddButton, Badge, danger, ErrorText, Field, input, List, message, Modal, PageHeader, primary, Row, secondary, Section, select, Tabs, Toggle } from "./ui";
 
 const TEMPLATE = `---
 name: my-skill
@@ -554,7 +554,14 @@ function Source({ skill, onSynced }: { skill: SkillDetail; onSynced: (s: SkillDe
           <dd>{ref.path || "/"}</dd>
           <dt className="text-zinc-500">Commit</dt>
           <dd className="font-mono text-xs">{ref.sha.slice(0, 12)}</dd>
+          {skill.last_synced_at && (
+            <>
+              <dt className="text-zinc-500">Last sync</dt>
+              <dd>{new Date(skill.last_synced_at).toLocaleString()}</dd>
+            </>
+          )}
         </dl>
+        {skill.last_sync_error && <ErrorText error={`The last automatic sync failed: ${skill.last_sync_error}`} />}
         {skill.stored && (
           <div className="flex items-center gap-3">
             <button className={secondary} disabled={busy} onClick={sync}>
@@ -562,6 +569,28 @@ function Source({ skill, onSynced }: { skill: SkillDetail; onSynced: (s: SkillDe
             </button>
             {status && <span className="text-sm text-zinc-600" role="status">{status}</span>}
           </div>
+        )}
+        {skill.stored && (
+          <Field label="Sync automatically" hint="Fetch the ref again on a schedule; a failed sync keeps the skill as it is.">
+            <select
+              className={`${select} max-w-48`}
+              value={skill.sync_interval ?? ""}
+              disabled={busy}
+              onChange={async (e) => {
+                setError(null);
+                try {
+                  const value = e.target.value === "" ? null : (e.target.value as "hourly" | "daily");
+                  onSynced(await admin.setSkillSyncInterval(skill.name, value));
+                } catch (err) {
+                  setError(message(err));
+                }
+              }}
+            >
+              <option value="">Off</option>
+              <option value="hourly">Every hour</option>
+              <option value="daily">Every day</option>
+            </select>
+          </Field>
         )}
         <ErrorText error={error} />
         </>

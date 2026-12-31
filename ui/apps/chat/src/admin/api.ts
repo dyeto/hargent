@@ -1,4 +1,4 @@
-import { HargentApiError } from "@hargent/react";
+import { HargentApiError, type Schedule } from "@hargent/react";
 import { client } from "../client";
 
 export type Source = "code" | "file" | "admin" | "plugin";
@@ -43,7 +43,7 @@ export type McpServer = {
 export type McpToolInfo = { name: string; title: string; description: string; tags: string[] };
 
 export type McpRef = { server: string; include: string[]; exclude: string[]; approval: string[] | null };
-export type BuiltinTools = { todos: boolean | string[]; files: boolean | string[] };
+export type BuiltinTools = { todos: boolean | string[]; files: boolean | string[]; schedules?: boolean | string[] };
 export type ContextSpec = { large_result_tokens: number | null };
 export type LimitsSpec = { max_steps: number | null; timeout_s: number | null };
 export type AgentSpec = {
@@ -76,6 +76,11 @@ export type Skill = {
   version: number;
   updated_at: string | null;
   used_by: string[];
+  /** Git skills: synced automatically (null: only with Sync). */
+  sync_interval: "hourly" | "daily" | null;
+  /** The last sync (automatic or not) and why the last automatic one failed. */
+  last_synced_at: string | null;
+  last_sync_error: string | null;
 };
 export type SkillFileInfo = { path: string; size: number; is_binary: boolean };
 export type SkillDetail = Skill & { files: SkillFileInfo[] };
@@ -215,7 +220,13 @@ async function zipRequest<T>(path: string, file: Blob): Promise<T> {
   return json as T;
 }
 
+export type AdminSchedule = Schedule & { owner: Person };
+
 export const admin = {
+  schedules: async () => (await r<{ schedules: AdminSchedule[] }>("GET", "/api/admin/schedules")).schedules,
+  /** Pause or resume anyone's schedule. */
+  setScheduleActive: (id: string, active: boolean) => r("PATCH", `/api/admin/schedules/${enc(id)}`, { active }),
+
   loginMethods: async () => (await r<{ methods: LoginMethodInfo[] }>("GET", "/api/admin/login-methods")).methods,
   providers: async () => (await r<{ providers: Provider[] }>("GET", "/api/admin/models")).providers,
   modelChoices: async () => (await r<{ models: ModelChoice[] }>("GET", "/api/admin/models/choices")).models,
@@ -271,6 +282,8 @@ export const admin = {
   /** The skills `skills` at `path` in a Git repository, from the commit `sha` a preview read. */
   importSkills: async (body: GitSource & { skills: string[]; sha: string }) =>
     (await r<{ skills: SkillDetail[] }>("POST", "/api/admin/skills/import/git", body)).skills,
+  setSkillSyncInterval: async (name: string, interval: "hourly" | "daily" | null) =>
+    (await r<{ skill: SkillDetail }>("PUT", `/api/admin/skills/${enc(name)}/sync-interval`, { interval })).skill,
   syncSkill: (name: string) => r<{ skill: SkillDetail; changed: boolean }>("POST", `/api/admin/skills/${enc(name)}/sync`),
   skillFile: async (name: string, path: string) => {
     const res = await fetch(`/api/admin/skills/${enc(name)}/files/${path.split("/").map(enc).join("/")}`, { credentials: "same-origin" });

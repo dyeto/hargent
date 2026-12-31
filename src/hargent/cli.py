@@ -7,6 +7,7 @@ import asyncio
 import importlib
 import logging
 import os
+import signal
 import sys
 
 import uvicorn
@@ -21,6 +22,38 @@ def _load_app(target: str):
     from hargent import Hargent
 
     return obj.app if isinstance(obj, Hargent) else obj
+
+
+def _load_harness(target: str | None):
+    """The `Hargent` of `module:attribute` (a Hargent, or its FastAPI app), or one from hargent.yaml."""
+    from hargent import Hargent
+
+    if target is None:
+        return Hargent()
+    module_name, _, attr = target.partition(":")
+    sys.path.insert(0, os.getcwd())
+    obj = getattr(importlib.import_module(module_name), attr or "app")
+    if isinstance(obj, Hargent):
+        return obj
+    harness = getattr(getattr(obj, "state", None), "harness", None)
+    if harness is None:
+        raise SystemExit(f"{target} is not a Hargent instance or the app of one")
+    return harness
+
+
+async def _work(harness, *, schedule: bool = False) -> None:
+    """Run runs (or, with `schedule`, the scheduler) until SIGTERM or Ctrl-C; a worker then hands unfinished
+    runs back to the queue."""
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, stop.set)
+    await harness.start(serve=False, work=not schedule, schedule=schedule)
+    try:
+        await stop.wait()
+        log.info("Stopping" if schedule else "Stopping: waiting for the runs in progress")
+    finally:
+        await harness.stop()
 
 
 def _default_app(demo_mcp_url: str | None):
@@ -51,6 +84,23 @@ def _admin_command(args: argparse.Namespace) -> str:
     return asyncio.run(commands.create_user(settings, args.email, args.name, password, args.admin))
 
 
+def _health(config: str | None) -> str | None:
+    from hargent import commands
+    from hargent.config.loader import load_config
+    from hargent.config.settings import Settings
+
+    settings = Settings()
+    executor = settings.executor
+    path = (
+        config
+        or os.environ.get("HARGENT_CONFIG")
+        or ("hargent.yaml" if os.path.exists("hargent.yaml") else None)
+    )
+    if executor is None and path:
+        executor = load_config(path).executor.provider
+    return asyncio.run(commands.health(settings, executor or "local"))
+
+
 async def _serve(app, host: str, port: int, demo_port: int | None) -> None:
     servers = [uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="info"))]
     if demo_port:
@@ -74,7 +124,25 @@ def main(argv: list[str] | None = None) -> None:
         if name == "dev":
             p.add_argument("--demo-mcp", action="store_true", help="Start the demo MCP server and use it")
             p.add_argument("--demo-mcp-port", type=int, default=9100)
+    worker = sub.add_parser("worker", help="Run runs taken from the queue (HARGENT_EXECUTOR=worker)")
+    worker.add_argument("--app", help="module:attribute of the Hargent instance (or its FastAPI app)")
+    worker.add_argument(
+        "--config", help="hargent.yaml to load (default: HARGENT_CONFIG, then ./hargent.yaml)"
+    )
+    worker.add_argument("--concurrency", type=int, help="runs at once (default: HARGENT_WORKER_CONCURRENCY)")
+    scheduler = sub.add_parser(
+        "scheduler", help="Start schedules' runs at their times (HARGENT_EXECUTOR=worker)"
+    )
+    scheduler.add_argument("--app", help="module:attribute of the Hargent instance (or its FastAPI app)")
+    scheduler.add_argument(
+        "--config", help="hargent.yaml to load (default: HARGENT_CONFIG, then ./hargent.yaml)"
+    )
     sub.add_parser("init", help="Write hargent.yaml and .env (with a secret key) in this folder")
+    health = sub.add_parser(
+        "health",
+        help="Exit 0 when the database (and Redis with HARGENT_EXECUTOR=worker) answers, 1 otherwise",
+    )
+    health.add_argument("--config", help="hargent.yaml to read the executor from (default: ./hargent.yaml)")
     db = sub.add_parser("db", help="Database").add_subparsers(dest="db_command", required=True)
     db.add_parser("upgrade", help="Apply database migrations")
     admin = sub.add_parser("admin", help="Administration").add_subparsers(dest="admin_command", required=True)
@@ -103,6 +171,11 @@ def main(argv: list[str] | None = None) -> None:
     if args.command in ("init", "db", "admin"):
         print(_admin_command(args))
         return
+    if args.command == "health":
+        if problem := _health(args.config):
+            print(f"hargent health: {problem}", file=sys.stderr)
+            raise SystemExit(1)
+        return
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     if args.command == "demo-idp":
         from hargent.testing.idp import demo_idp_app
@@ -126,6 +199,18 @@ def main(argv: list[str] | None = None) -> None:
         else:
             app = demo_sse_app(args.host) if args.transport == "sse" else demo_app(args.host)
             uvicorn.run(app, host=args.host, port=args.port)
+        return
+    if args.command in ("worker", "scheduler"):
+        if getattr(args, "concurrency", None):
+            os.environ["HARGENT_WORKER_CONCURRENCY"] = str(args.concurrency)
+        if args.config:
+            os.environ["HARGENT_CONFIG"] = args.config
+        elif "HARGENT_CONFIG" not in os.environ and os.path.exists("hargent.yaml"):
+            os.environ["HARGENT_CONFIG"] = "hargent.yaml"
+        try:
+            asyncio.run(_work(_load_harness(args.app), schedule=args.command == "scheduler"))
+        except RuntimeError as exc:
+            raise SystemExit(f"hargent {args.command}: {exc}") from None
         return
     demo_port = args.demo_mcp_port if getattr(args, "demo_mcp", False) else None
     if args.config:

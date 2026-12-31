@@ -1,6 +1,6 @@
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
 import { useAuiState } from "@assistant-ui/react";
-import { HargentApiError, pendingFor, type ThreadState } from "@hargent/react";
+import { HargentApiError, type InboxItem, pendingFor, type ThreadState } from "@hargent/react";
 import { Bot, Check, ChevronRight, Loader2, Pencil, BookOpenText, Wrench, X } from "lucide-react";
 import { createContext, type PropsWithChildren, useContext, useState } from "react";
 import { skillRead, toolLabel, ToolsContext, useToolLabel } from "../lib/tools";
@@ -168,7 +168,9 @@ function ToolRow({ toolCallId, toolName, args, result, isError, visible }: RowPr
           )}
         </div>
       )}
-      {item && <Approval itemId={item.item_id} args={args} allowed={item.allowed_decisions} title={label.title} />}
+      {item && (
+        <Approval itemId={item.item_id} args={args} allowed={item.allowed_decisions} title={label.title} summary={summaryOf(item)} />
+      )}
     </div>
   );
 }
@@ -185,15 +187,31 @@ export function LooseApprovals() {
   return (
     <>
       {loose.map((i) => (
-        <LooseApproval key={i.item_id} name={i.action?.name ?? ""} itemId={i.item_id} args={i.action?.args ?? {}} allowed={i.allowed_decisions} />
+        <LooseApproval
+          key={i.item_id}
+          name={i.action?.name ?? ""}
+          itemId={i.item_id}
+          args={i.action?.args ?? {}}
+          allowed={i.allowed_decisions}
+          summary={summaryOf(i)}
+        />
       ))}
     </>
   );
 }
 
-function LooseApproval(props: { name: string; itemId: string; args: unknown; allowed: string[] }) {
+function LooseApproval(props: { name: string; itemId: string; args: unknown; allowed: string[]; summary: string | null }) {
   const label = useToolLabel(props.name);
-  return <Approval itemId={props.itemId} args={props.args} allowed={props.allowed} title={label.title} />;
+  return <Approval itemId={props.itemId} args={props.args} allowed={props.allowed} title={label.title} summary={props.summary} />;
+}
+
+/** What the tool says it will do, in words (the schedule tools), when it says more than its name. */
+function summaryOf(item: InboxItem): string | null {
+  const name = item.action?.name ?? "";
+  const meta = item.metadata ?? {};
+  const server = typeof meta.server === "string" ? meta.server : "";
+  const generic = [name, `Run ${name}?`, server ? `${server}: ${String(meta.tool ?? "")}` : ""];
+  return item.message && !generic.includes(item.message) ? item.message : null;
 }
 
 function StatusMark({ status }: { status: Status }) {
@@ -204,7 +222,7 @@ function StatusMark({ status }: { status: Status }) {
   return <span className="text-xs text-zinc-400">Not run</span>;
 }
 
-function Approval(props: { itemId: string; args: unknown; allowed: string[]; title: string }) {
+function Approval(props: { itemId: string; args: unknown; allowed: string[]; title: string; summary?: string | null }) {
   const { answer } = useThread();
   const [mode, setMode] = useState<"buttons" | "edit" | "respond">("buttons");
   const [draft, setDraft] = useState(JSON.stringify(props.args, null, 2));
@@ -237,9 +255,12 @@ function Approval(props: { itemId: string; args: unknown; allowed: string[]; tit
       <p className="mb-2 text-xs text-amber-900">
         Allow <strong>{props.title}</strong> to run?
       </p>
-      {mode === "buttons" && (
-        <CodeView value={props.args} className="mb-2 max-h-40 rounded-lg bg-white/70 p-2 text-xs" />
-      )}
+      {mode === "buttons" &&
+        (props.summary ? (
+          <p className="mb-2 rounded-lg bg-white/70 p-2 text-sm text-zinc-800">{props.summary}</p>
+        ) : (
+          <CodeView value={props.args} className="mb-2 max-h-40 rounded-lg bg-white/70 p-2 text-xs" />
+        ))}
       {mode === "edit" && (
         <textarea
           className="mb-2 h-28 w-full rounded-lg border border-zinc-300 bg-white p-2 font-mono text-xs"

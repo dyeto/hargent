@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import getpass
 import secrets
 import sys
@@ -52,7 +53,11 @@ def init(directory: Path) -> list[str]:
             "HARGENT_ENV=development\n"
             "HARGENT_PUBLIC_URL=http://localhost:8000\n"
             f"HARGENT_SECRET_KEY={secrets.token_urlsafe(48)}\n"
-            "# HARGENT_DATABASE_URL=postgresql+asyncpg://hargent:...@localhost:5432/hargent\n"
+            "# Postgres + Redis + workers (docker compose --profile standard up):\n"
+            f"POSTGRES_PASSWORD={secrets.token_urlsafe(24)}\n"
+            "# HARGENT_DATABASE_URL=postgresql://hargent:<POSTGRES_PASSWORD>@localhost:5432/hargent\n"
+            "# HARGENT_REDIS_URL=redis://localhost:6379/0\n"
+            "# HARGENT_EXECUTOR=worker\n"
             "# OPENROUTER_API_KEY=\n"
         ),
     }
@@ -93,6 +98,40 @@ async def create_user(settings: Settings, email: str, name: str, password: str, 
     finally:
         await repos.close()
     return f"Created {'admin' if admin else 'user'} {email}"
+
+
+HEALTH_TIMEOUT_S = 5
+
+
+async def health(settings: Settings, executor: str) -> str | None:
+    """None when the database answers, and Redis too with the `worker` executor; otherwise what failed (the
+    exec probe of workers and the scheduler, `hargent health`)."""
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from hargent.events.redis import redis_client
+
+    engine = create_async_engine(settings.resolved_database_url)
+    try:
+        async with asyncio.timeout(HEALTH_TIMEOUT_S), engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+    except Exception as exc:
+        return f"database: {exc or type(exc).__name__}"
+    finally:
+        await engine.dispose()
+    if executor != "worker":
+        return None
+    if not settings.redis_url:
+        return "redis: HARGENT_REDIS_URL is not set"
+    redis = redis_client(settings.redis_url)
+    try:
+        async with asyncio.timeout(HEALTH_TIMEOUT_S):
+            await redis.ping()
+    except Exception as exc:
+        return f"redis: {exc or type(exc).__name__}"
+    finally:
+        await redis.aclose()
+    return None
 
 
 def read_password(from_stdin: bool) -> str:

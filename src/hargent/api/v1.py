@@ -32,6 +32,7 @@ class CreateThread(BaseModel):
     message: str | None = None
     model: str | None = None  # one of the agent's `allowed_models`; None → its default model
     skills: list[str] = Field(default_factory=list)  # chosen with `/`, added before the message
+    timezone: str | None = Field(default=None, max_length=64)  # the browser's IANA time zone
 
 
 class UpdateThread(BaseModel):
@@ -45,6 +46,7 @@ class CreateRun(BaseModel):
     multitask: Literal["reject"] = "reject"
     client_capabilities: list[str] = Field(default_factory=list)
     skills: list[str] = Field(default_factory=list)  # chosen with `/`, added before the message
+    timezone: str | None = Field(default=None, max_length=64)  # the browser's IANA time zone (schedule tools)
 
 
 class SetFeedback(BaseModel):
@@ -86,7 +88,8 @@ def _item(i: InboxItem) -> dict[str, Any]:
 @router.get("/config")
 async def config(request: Request, p: CurrentPrincipal) -> dict[str, Any]:
     """Chat settings for the UI."""
-    return {"chat": services(request).chat.model_dump()}
+    svc = services(request)
+    return {"chat": svc.chat.model_dump(), "schedules": {"enabled": svc.schedules.enabled}}
 
 
 class ChangePassword(BaseModel):
@@ -121,6 +124,15 @@ async def agents(request: Request, p: CurrentPrincipal) -> dict[str, Any]:
     def choice(ref: str) -> dict[str, str]:
         return {"ref": ref, "title": titles.get(ref, ref)}
 
+    def schedules(a: Any) -> bool:
+        """The agent can create schedules (*Describe it* opens a chat with it)."""
+        builtin = a.spec.builtin_tools
+        return (
+            svc.schedules.enabled
+            and builtin is not None
+            and "create_schedule" in builtin.enabled_in("schedules")
+        )
+
     return {
         "agents": [
             {
@@ -132,6 +144,7 @@ async def agents(request: Request, p: CurrentPrincipal) -> dict[str, Any]:
                 "starters": a.starters,
                 "model": choice(svc.runs.default_model_of(a)),
                 "allowed_models": [choice(ref) for ref in a.allowed_models],
+                "schedules": schedules(a),
             }
             for a in svc.agents.visible(await svc.policy.filter(p, "agent", "use"))
         ]
@@ -173,7 +186,9 @@ async def create_thread(body: CreateThread, request: Request, p: CurrentPrincipa
     thread = await svc.runs.create_thread(p, body.agent, body.title, body.model)
     out: dict[str, Any] = {"thread": _thread(thread)}
     if body.message:
-        out["run"] = _run(await svc.runs.start_run(p, thread.id, body.message, skills=body.skills))
+        out["run"] = _run(
+            await svc.runs.start_run(p, thread.id, body.message, skills=body.skills, timezone=body.timezone)
+        )
     return out
 
 
@@ -222,6 +237,7 @@ async def delete_thread(thread_id: str, request: Request, p: CurrentPrincipal) -
         raise HargentError("Cancel the active run first", code="thread_busy")
     await svc.repos.threads.delete(thread.id)
     await svc.checkpoints.checkpointer().adelete_thread(thread.id)
+    await svc.events.to_owner(thread, "thread.deleted")
 
 
 @router.post("/threads/{thread_id}/upgrade")
@@ -385,7 +401,7 @@ async def create_run(
     thread_id: str, body: CreateRun, request: Request, p: CurrentPrincipal
 ) -> dict[str, Any]:
     run = await services(request).runs.start_run(
-        p, thread_id, body.message, body.client_capabilities, body.skills
+        p, thread_id, body.message, body.client_capabilities, body.skills, timezone=body.timezone
     )
     return {"run": _run(run)}
 
@@ -436,6 +452,23 @@ async def stream(
             if await request.is_disconnected():
                 break
             yield ServerSentEvent(id=event.cursor, data=json.dumps(event.model_dump(mode="json")))
+
+    return EventSourceResponse(events(), ping=HEARTBEAT_S, send_timeout=30)
+
+
+@router.get("/me/stream")
+async def my_stream(request: Request, p: CurrentPrincipal) -> EventSourceResponse:
+    """The signed-in user's list events (SSE), without replay: `ready` once subscribed (load the thread list
+    and the inbox then), then `thread.created`, `thread.updated`, `thread.deleted` (with `thread`) and
+    `inbox.created`, `inbox.resolved`, `inbox.expired` (with `thread` and `item`). It ends when events may
+    have been missed; connect again and reload."""
+    svc = services(request)
+
+    async def events():
+        async for event in svc.bus.subscribe_user(p.id):
+            if await request.is_disconnected():
+                break
+            yield ServerSentEvent(data=json.dumps(event))
 
     return EventSourceResponse(events(), ping=HEARTBEAT_S, send_timeout=30)
 
