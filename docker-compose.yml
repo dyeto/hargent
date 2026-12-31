@@ -1,7 +1,7 @@
 # docker compose --profile lite up
 #   lite: one container (API + UI + in-process executor + SQLite), with the demo MCP server.
 # docker compose --profile standard up
-#   standard: the API, two workers, Postgres and Redis, with the demo MCP server. Needs HARGENT_SECRET_KEY
+#   standard: the API, two workers, the scheduler, Postgres and Redis, with the demo MCP server. Needs HARGENT_SECRET_KEY
 #   and POSTGRES_PASSWORD in .env (`hargent init` writes both).
 # Secrets and deployment values come from .env (optional for lite); the configuration from HARGENT_YAML
 # (default deploy/hargent.yaml).
@@ -52,9 +52,22 @@ services:
     volumes:
       - ${HARGENT_YAML:-./deploy/hargent.yaml}:/app/hargent.yaml:ro
     depends_on: *standard-deps
-    healthcheck: {disable: true}
+    healthcheck: &backends-check      # the database and Redis answer
+      test: ["CMD", "hargent", "health"]
+      interval: 30s
+      timeout: 15s
     deploy: {replicas: 2}
     stop_grace_period: 45s            # longer than HARGENT_WORKER_DRAIN_S (30 s): runs end or go back to the queue
+
+  scheduler:                          # starts the schedules' runs and the timed jobs; one is enough
+    <<: *hargent
+    profiles: [standard]
+    command: ["hargent", "scheduler"]
+    environment: *standard-env
+    volumes:
+      - ${HARGENT_YAML:-./deploy/hargent.yaml}:/app/hargent.yaml:ro
+    depends_on: *standard-deps
+    healthcheck: *backends-check
 
   postgres:
     image: postgres:17

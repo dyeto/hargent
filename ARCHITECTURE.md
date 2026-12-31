@@ -948,8 +948,12 @@ Deployment values and secrets come from environment variables at run time.
 | Mode | Components |
 |---|---|
 | **Local** (`hargent dev` or compose profile `lite`) | 1 container: API + UI + in-process executor + SQLite; optional Docker sandbox |
-| **Standard** (compose profile `standard`) | `api` (API + UI), `worker` (2 replicas), `postgres`, `redis`; optional `sandbox-runner`, `litellm` and an OTLP backend |
-| **Kubernetes** (Helm) | API (HPA), workers (HPA on queue depth), scheduler (1 replica), external Postgres/Redis, sandboxes as Kubernetes pods (`kubernetes` sandbox provider) |
+| **Standard** (compose profile `standard`) | `api` (API + UI), `worker` (2 replicas), `scheduler`, `postgres`, `redis`; optional `sandbox-runner`, `litellm` and an OTLP backend |
+| **Kubernetes** (Helm, `deploy/helm/hargent`) | API (HPA on CPU), workers (HPA on CPU, or KEDA on the Redis queue length), scheduler (1 replica), external Postgres/Redis, sandboxes as Kubernetes pods (`kubernetes` sandbox provider) |
+
+**Helm chart**: Deployments `api`, `worker` and `scheduler` (`scheduler.enabled=false` sets `HARGENT_SCHEDULER_IN_API=true` on the API instead); a `hargent db upgrade` Job as a pre-install and pre-upgrade hook, with pods on `HARGENT_AUTO_MIGRATE=false`; `existingSecret` given to every pod as environment variables (`HARGENT_SECRET_KEY`, `HARGENT_DATABASE_URL`, `HARGENT_REDIS_URL`, provider keys); `hargent.yaml` as a ConfigMap (`config`, or `existingConfigMap`); Service and Ingress; `HARGENT_ENV=production`. Probes: `/healthz` for the API, `hargent health` as an exec probe for workers and the scheduler. Worker pods get `terminationGracePeriodSeconds` 45, longer than `HARGENT_WORKER_DRAIN_S`. The KEDA `ScaledObject` scales workers on `{prefix}:runs`, reading the Redis address from the Secret. Pods run as uid 1000 without privilege escalation.
+
+**`hargent health`**: exits 0 when the database answers, and Redis too with `worker`; 1 otherwise, with the reason on stderr. Compose and Helm use it to check workers and the scheduler.
 
 **Sandbox runner**: a separate service owns the Docker socket and exposes a small authenticated API (create, exec, upload, download, destroy) to workers. Workers never mount the Docker socket. Sandboxes run with no network by default, resource limits, a read-only root filesystem and a per-thread workspace volume. The runner can use a hardened runtime (gVisor) when available.
 
@@ -972,7 +976,7 @@ Rules, checked at startup:
 - `hargent worker` needs `worker`: with `local` there is no queue to take runs from.
 - **`HARGENT_SCHEDULER_IN_API`**: with `local` the scheduler always runs in the API process (`false` is refused, and so is `hargent scheduler`); with `worker` it runs in `hargent scheduler` unless set to `true`. The leader lock lets one process at a time run it (8.4).
 
-**Processes**: `hargent serve --app main:app` serves the API and UI; with `worker` it submits runs to Redis and runs none itself (unless `HARGENT_WORKER_IN_API=true`). `hargent worker --app main:app [--concurrency N]` builds the same `Hargent(...)` (same code agents and graphs) and runs runs without serving HTTP; `SIGTERM` drains it (8.3). In compose, workers get a `stop_grace_period` longer than `HARGENT_WORKER_DRAIN_S`. `hargent scheduler --app main:app` builds it too and runs the scheduler (8.4).
+**Processes**: `hargent serve --app main:app` serves the API and UI; with `worker` it submits runs to Redis and runs none itself (unless `HARGENT_WORKER_IN_API=true`). `hargent worker --app main:app [--concurrency N]` builds the same `Hargent(...)` (same code agents and graphs) and runs runs without serving HTTP; `SIGTERM` drains it (8.3). In compose, workers get a `stop_grace_period` longer than `HARGENT_WORKER_DRAIN_S`. `hargent scheduler --app main:app` builds it too and runs the scheduler (8.4); compose `standard` and the `workers-docker` example run it as the `scheduler` service.
 
 **Admin changes reach every process.** Agents, MCP servers, model providers, skills, plugins and agent additions live in each process's memory. After each successful admin change, the process that made it increments `config_version` (`system_values`) and publishes it on `{prefix}:config`; every process that sees a newer version reloads that configuration from the database (removed entries disappear). Workers check the version before each run and every process checks it after reconnecting to Redis, so a missed message never leaves a process on an old configuration.
 

@@ -67,3 +67,27 @@ def test_short_password_is_refused(folder, monkeypatch):
     monkeypatch.setattr("sys.stdin", io.StringIO("short\n"))
     with pytest.raises(SystemExit, match="at least"):
         main(["admin", "create-user", "--email", "a@example.com", "--password-stdin"])
+
+
+def test_health(folder, monkeypatch, capsys):
+    main(["health"])  # SQLite in the data folder answers
+    monkeypatch.setenv("HARGENT_DATABASE_URL", "postgresql://hargent:x@127.0.0.1:1/none")
+    with pytest.raises(SystemExit) as exc:
+        main(["health"])
+    assert exc.value.code == 1 and "hargent health: database:" in capsys.readouterr().err
+
+    monkeypatch.delenv("HARGENT_DATABASE_URL")
+    monkeypatch.setenv("HARGENT_EXECUTOR", "worker")
+    monkeypatch.setenv("HARGENT_REDIS_URL", "redis://127.0.0.1:1/0")
+    with pytest.raises(SystemExit) as exc:
+        main(["health"])
+    assert exc.value.code == 1 and "hargent health: redis:" in capsys.readouterr().err
+
+
+def test_health_with_postgres_and_redis(folder, monkeypatch, backends):
+    if backends is None:
+        pytest.skip("needs Postgres and Redis")
+    monkeypatch.setenv("HARGENT_DATABASE_URL", backends.database_url)
+    monkeypatch.setenv("HARGENT_EXECUTOR", "worker")
+    monkeypatch.setenv("HARGENT_REDIS_URL", backends.redis_url)
+    main(["health"])

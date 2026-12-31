@@ -1,0 +1,81 @@
+{{- $part := dict "root" . "component" "worker" -}}
+{{- $w := .Values.worker -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "hargent.fullname" . }}-worker
+  labels:
+    {{- include "hargent.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+spec:
+  {{- if not (or $w.autoscaling.enabled $w.keda.enabled) }}
+  replicas: {{ $w.replicas }}
+  {{- end }}
+  selector:
+    matchLabels: {{- include "hargent.selector" $part | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "hargent.selector" $part | nindent 8 }}
+      annotations:
+        checksum/config: {{ .Values.config | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      terminationGracePeriodSeconds: {{ $w.terminationGracePeriodSeconds }}
+      {{- include "hargent.pod" (dict "root" . "part" $w) | trim | nindent 6 }}
+      containers:
+        - name: worker
+          {{- include "hargent.container" . | nindent 10 }}
+          args: [hargent, worker]
+          env:
+            {{- include "hargent.env" . | nindent 12 }}
+          livenessProbe:
+            {{- include "hargent.healthProbe" . | nindent 12 }}
+          {{- with $w.resources }}
+          resources: {{- toYaml . | nindent 12 }}
+          {{- end }}
+{{- if and $w.autoscaling.enabled (not $w.keda.enabled) }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ include "hargent.fullname" . }}-worker
+  labels: {{- include "hargent.labels" . | nindent 4 }}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: {{ include "hargent.fullname" . }}-worker}
+  minReplicas: {{ $w.autoscaling.minReplicas }}
+  maxReplicas: {{ $w.autoscaling.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: {type: Utilization, averageUtilization: {{ $w.autoscaling.targetCPUUtilizationPercentage }}}
+{{- end }}
+{{- if $w.keda.enabled }}
+---
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: {{ include "hargent.fullname" . }}-redis
+  labels: {{- include "hargent.labels" . | nindent 4 }}
+spec:
+  secretTargetRef:
+    - {parameter: address, name: {{ include "hargent.secret" . }}, key: HARGENT_REDIS_URL}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: {{ include "hargent.fullname" . }}-worker
+  labels: {{- include "hargent.labels" . | nindent 4 }}
+spec:
+  scaleTargetRef: {name: {{ include "hargent.fullname" . }}-worker}
+  minReplicaCount: {{ $w.keda.minReplicas }}
+  maxReplicaCount: {{ $w.keda.maxReplicas }}
+  triggers:
+    - type: redis
+      metadata:
+        listName: {{ printf "%s:runs" (.Values.env.HARGENT_REDIS_PREFIX | default "hargent") }}
+        listLength: {{ $w.keda.runsPerWorker | quote }}
+      authenticationRef: {name: {{ include "hargent.fullname" . }}-redis}
+{{- end }}

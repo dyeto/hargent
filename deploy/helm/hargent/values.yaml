@@ -1,0 +1,101 @@
+# Hargent: the API (and chat UI), workers that run the runs, and the scheduler. Postgres and Redis are
+# external: their URLs and the secret key come from `existingSecret`.
+
+# The image built from deploy/Dockerfile, pushed to a registry your cluster pulls from.
+image:
+  repository: ""
+  tag: ""                       # default: the chart's appVersion
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# A Secret you create, given to every pod as environment variables. Keys:
+#   HARGENT_SECRET_KEY    encrypts stored credentials and signs sessions (`hargent init` prints one)
+#   HARGENT_DATABASE_URL  postgresql://user:password@host:5432/hargent
+#   HARGENT_REDIS_URL     redis://host:6379/0
+# and any other secret setting (OPENROUTER_API_KEY, GOOGLE_CLIENT_SECRET, ...).
+existingSecret: ""
+
+# The public address of the API (sign-in redirects, links). Usually the Ingress host.
+publicUrl: https://hargent.example.com
+
+# Other settings, as environment variables (HARGENT_WORKER_CONCURRENCY, OPENROUTER_MODEL, ...).
+env: {}
+
+# hargent.yaml (agents, MCP servers, models), mounted at /app/hargent.yaml. Empty: none.
+config: ""
+# hargent.yaml from a ConfigMap you manage (key `hargent.yaml`), instead of `config`.
+existingConfigMap: ""
+
+api:
+  replicas: 2
+  resources: {}
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 70
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+worker:
+  replicas: 2
+  resources: {}
+  # Longer than HARGENT_WORKER_DRAIN_S (30 s): a stopping worker ends its runs or hands them back first.
+  terminationGracePeriodSeconds: 45
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 70
+  # KEDA (installed in the cluster): scales workers on the number of runs waiting in the Redis queue, instead of
+  # `autoscaling`. The Redis address is read from `existingSecret`.
+  keda:
+    enabled: false
+    minReplicas: 1
+    maxReplicas: 10
+    runsPerWorker: 10           # waiting runs per worker (HARGENT_WORKER_CONCURRENCY)
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# Starts the schedules' runs and the timed jobs (skill sync, event retention). One replica; a second one would
+# wait for the first one's lock. Disabled: the API pods run it.
+scheduler:
+  enabled: true
+  resources: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# `hargent db upgrade` before each install and upgrade; pods start with HARGENT_AUTO_MIGRATE=false.
+migrations:
+  enabled: true
+  resources: {}
+
+service:
+  type: ClusterIP
+  port: 80
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}               # the chat streams answers: turn off response buffering on your controller
+  host: hargent.example.com
+  tls: []                       # - secretName: hargent-tls
+                                #   hosts: [hargent.example.com]
+
+podAnnotations: {}
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  fsGroup: 1000
+securityContext:
+  allowPrivilegeEscalation: false
+  capabilities: {drop: [ALL]}
+
+# Checks: /healthz for the API; `hargent health` (database and Redis answer) for workers and the scheduler.
+probes:
+  periodSeconds: 30
+  timeoutSeconds: 15
+  failureThreshold: 3

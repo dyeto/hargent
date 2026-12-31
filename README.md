@@ -41,7 +41,9 @@ hargent init                                       # .env with HARGENT_SECRET_KE
 docker compose --profile standard up --build -d    # http://localhost:8000
 ```
 
-`standard` runs `api` (API and UI), two `worker` containers that run the runs, Postgres 17 and Redis 7.
+`standard` runs `api` (API and UI), two `worker` containers that run the runs, the `scheduler` (schedules
+and timed jobs), Postgres 17 and Redis 7. Workers and the scheduler check with `hargent health` that Postgres
+and Redis answer.
 Scale the workers with `docker compose --profile standard up -d --scale worker=4`. A stopped worker waits up
 to `HARGENT_WORKER_DRAIN_S` (30 s) for its runs to end, then hands the rest to another worker; a worker that
 dies has its runs taken over by another one, continuing from the last checkpoint.
@@ -63,6 +65,27 @@ dies has its runs taken over by another one, continuing from the last checkpoint
 - Postgres or `worker` need `HARGENT_SECRET_KEY` (the same in every process).
 - `hargent.yaml` can set the executor too: `executor: {provider: worker, concurrency: 10, in_api: false}`.
 - Outside Docker, install the extras: `pip install "hargent[postgres,redis]"`.
+
+### Kubernetes (Helm)
+
+`deploy/helm/hargent` runs the image built from `deploy/Dockerfile` (pushed to your registry) on an external
+Postgres and Redis:
+
+```bash
+kubectl create secret generic hargent \
+  --from-literal=HARGENT_SECRET_KEY=... \
+  --from-literal=HARGENT_DATABASE_URL=postgresql://hargent:...@postgres:5432/hargent \
+  --from-literal=HARGENT_REDIS_URL=redis://redis:6379/0
+helm install hargent deploy/helm/hargent \
+  --set image.repository=registry.example.com/hargent --set existingSecret=hargent \
+  --set publicUrl=https://chat.example.com --set ingress.enabled=true --set ingress.host=chat.example.com \
+  --set-file config=hargent.yaml
+```
+
+The chart runs the API (with an optional HPA), workers (an HPA on CPU, or KEDA on the Redis queue with
+`worker.keda.enabled`), one scheduler (`scheduler.enabled=false` runs it in the API pods), and `hargent db
+upgrade` as a hook before each install and upgrade. Workers get 45 s to stop, longer than
+`HARGENT_WORKER_DRAIN_S`. Other settings go in `env`; secret ones in the Secret. `values.yaml` lists the rest.
 
 To run the image on its own, build it once with `docker build -f deploy/Dockerfile -t hargent:dev .`;
 [examples/mcp-docker](examples/mcp-docker) runs it with a `hargent.yaml` and an MCP server on your machine.
@@ -486,6 +509,7 @@ hargent serve                   # loads ./hargent.yaml; the first start prints a
 hargent worker --app main:app   # runs runs (HARGENT_EXECUTOR=worker); --concurrency N
 hargent scheduler --app main:app   # starts schedules' runs at their times (HARGENT_EXECUTOR=worker)
 hargent db upgrade              # apply database migrations
+hargent health                  # exit 0 when the database (and Redis with worker) answers, 1 otherwise
 hargent admin create-user --email ops@example.com --admin   # asks for the password
 hargent demo-mcp --auth oauth   # demo MCP server (--auth none | oauth | api_key | obo --issuer URL)
 hargent demo-idp                # fake OpenID Connect provider on port 9200

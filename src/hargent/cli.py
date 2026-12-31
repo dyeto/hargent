@@ -84,6 +84,23 @@ def _admin_command(args: argparse.Namespace) -> str:
     return asyncio.run(commands.create_user(settings, args.email, args.name, password, args.admin))
 
 
+def _health(config: str | None) -> str | None:
+    from hargent import commands
+    from hargent.config.loader import load_config
+    from hargent.config.settings import Settings
+
+    settings = Settings()
+    executor = settings.executor
+    path = (
+        config
+        or os.environ.get("HARGENT_CONFIG")
+        or ("hargent.yaml" if os.path.exists("hargent.yaml") else None)
+    )
+    if executor is None and path:
+        executor = load_config(path).executor.provider
+    return asyncio.run(commands.health(settings, executor or "local"))
+
+
 async def _serve(app, host: str, port: int, demo_port: int | None) -> None:
     servers = [uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="info"))]
     if demo_port:
@@ -121,6 +138,11 @@ def main(argv: list[str] | None = None) -> None:
         "--config", help="hargent.yaml to load (default: HARGENT_CONFIG, then ./hargent.yaml)"
     )
     sub.add_parser("init", help="Write hargent.yaml and .env (with a secret key) in this folder")
+    health = sub.add_parser(
+        "health",
+        help="Exit 0 when the database (and Redis with HARGENT_EXECUTOR=worker) answers, 1 otherwise",
+    )
+    health.add_argument("--config", help="hargent.yaml to read the executor from (default: ./hargent.yaml)")
     db = sub.add_parser("db", help="Database").add_subparsers(dest="db_command", required=True)
     db.add_parser("upgrade", help="Apply database migrations")
     admin = sub.add_parser("admin", help="Administration").add_subparsers(dest="admin_command", required=True)
@@ -148,6 +170,11 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.command in ("init", "db", "admin"):
         print(_admin_command(args))
+        return
+    if args.command == "health":
+        if problem := _health(args.config):
+            print(f"hargent health: {problem}", file=sys.stderr)
+            raise SystemExit(1)
         return
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     if args.command == "demo-idp":

@@ -1,4 +1,4 @@
-# Hargent on Postgres and Redis: one API process and two workers that run the runs.
+# Hargent on Postgres and Redis: one API process, two workers that run the runs and the scheduler.
 # Uses the image hargent:dev (from the repository root: docker build -f deploy/Dockerfile -t hargent:dev .).
 # Values come from .env (cp .env.example .env).
 
@@ -30,9 +30,17 @@ services:
   worker:                             # runs the runs; scale with --scale worker=N
     <<: *hargent
     command: ["hargent", "worker"]
-    healthcheck: {disable: true}
+    healthcheck: &backends-check      # the database and Redis answer
+      test: ["CMD", "hargent", "health"]
+      interval: 30s
+      timeout: 15s
     deploy: {replicas: 2}
     stop_grace_period: 45s            # longer than HARGENT_WORKER_DRAIN_S (30 s): runs end or go back to the queue
+
+  scheduler:                          # starts the schedules' runs and the timed jobs; one is enough
+    <<: *hargent
+    command: ["hargent", "scheduler"]
+    healthcheck: *backends-check
 
   postgres:
     image: postgres:17
