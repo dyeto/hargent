@@ -474,6 +474,49 @@ chat as it is. *Update link* adds the newer messages; *Delete link* stops access
 open a link; with `HARGENT_PUBLIC_SHARE=true`, anyone who has it. Each user finds their links in
 **Settings → Shared links**.
 
+## Telemetry
+
+Hargent sends traces of its runs over OpenTelemetry (OTLP/HTTP) when `OTEL_EXPORTER_OTLP_ENDPOINT` is set:
+each run is a trace of its graph steps, model calls (messages, token counts) and tool calls (arguments,
+results), and the runs of a chat are one session. Spans follow OpenInference, read natively by
+[Symod](https://github.com/dyeto/symod), Phoenix or Langfuse; any OTLP backend stores them.
+
+```bash
+pip install "hargent[otel]"            # included in the Docker image
+docker run -d -p 127.0.0.1:8338:8338 -v symod-data:/data ghcr.io/dyeto/symod:latest
+
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:8338          # spans go to <endpoint>/v1/traces
+export OTEL_SERVICE_NAME=hargent                                  # the project in Symod
+# export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <key>"  # when the backend asks for a key
+hargent serve
+```
+
+Every process traces what it runs: the API, `hargent worker` and `hargent scheduler`. With Docker Compose the
+variables go in `.env`, with Helm in `env`. The other standard
+`OTEL_*` variables apply (`OTEL_TRACES_SAMPLER`, `OTEL_RESOURCE_ATTRIBUTES`...), and OpenInference's
+`OPENINFERENCE_HIDE_INPUTS` / `OPENINFERENCE_HIDE_OUTPUTS` leave messages and tool data out of the spans.
+
+Other OpenInference instrumentors installed next to Hargent are turned on too:
+`pip install openinference-instrumentation-openai` adds the provider's own span under each model call, with
+what the provider received and returned. Symod handles the two spans of one call; other backends may count
+the call twice.
+
+In your own app, a tracer provider you set before `start()` is kept (Hargent turns the instrumentors on for
+it), or pass your own setup as `telemetry`: an object with `register()` (called at start, in every process) and
+`flush()` (called at stop):
+
+```python
+import symod
+
+class SymodTelemetry:
+    def register(self) -> None:
+        symod.register(project="hargent")
+    def flush(self) -> None:
+        symod.flush()
+
+app = Hargent(agents=[...], telemetry=SymodTelemetry()).app
+```
+
 ## Admin console
 
 **Settings** opens from the user menu (`/settings`). Every user has **Connections** there (their own

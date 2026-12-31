@@ -36,7 +36,7 @@ Design rules:
 | Queue / pub-sub | Redis with the worker executor; in-process with the local executor |
 | Sandbox | Docker (default) behind `SandboxProvider`; stronger isolation (gVisor, Firecracker) as built-ins with optional extras |
 | File storage | Local disk (default) or S3-compatible, for attachments and skill files |
-| Observability | OpenTelemetry (traces, metrics, logs) exported over OTLP to any compatible backend; structlog |
+| Observability | OpenTelemetry traces of runs (OpenInference instrumentors) exported over OTLP to any compatible backend |
 | UI | React 19, TypeScript, **assistant-ui**, Tailwind v4, shadcn/ui, TanStack Query/Router |
 | UI ↔ server | Hargent event stream (SSE) + REST; AG-UI adapter endpoint |
 
@@ -98,7 +98,7 @@ The chat app (admin console included) is built into static assets served by the 
 ├──────────────────────┴──────────────────────────┴─────────────────────────────────────┤
 │ Interfaces: LoginMethod · PolicyProvider · Repositories · CheckpointStore ·          │
 │ ToolProvider · McpConnectionPool · SkillProvider · SandboxProvider ·                  │
-│ ModelProvider · SecretBox · AuditSink · Executor · EventBus                           │
+│ ModelProvider · SecretBox · AuditSink · Executor · EventBus · Telemetry               │
 ├───────────────────────────────────────────────────────────────────────────────────────┤
 │ Defaults: Postgres/SQLite · Redis/in-process · Docker sandbox · OIDC/JWT/API keys ·   │
 │ LiteLLM/OpenAI-compatible · Git/DB skills · OpenTelemetry (OTLP)                      │
@@ -374,6 +374,10 @@ class SecretBox(Protocol):
 
 class AuditSink(Protocol):
     async def record(self, entry: AuditRecord) -> None: ...
+
+class Telemetry(Protocol):                          # Hargent(telemetry=...); default OtlpTelemetry (19.1)
+    def register(self) -> None: ...                 # in Hargent.start(), in every process
+    def flush(self) -> None: ...                    # in Hargent.stop(): sends the spans still buffered
 ```
 
 ### 6.3 Agent runtime
@@ -831,8 +835,7 @@ HARGENT_REDIS_URL=redis://redis:6379/0
 HARGENT_EXECUTOR=worker                    # runs in `hargent worker` processes (18)
 HARGENT_SECRET_KEY=***                     # required with Postgres or workers (13.2)
 HARGENT_LOG_LEVEL=info
-OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://localhost:8338/v1/traces   # any OTLP backend
-OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf
+OTEL_EXPORTER_OTLP_ENDPOINT=http://symod:8338    # traces of runs, to any OTLP backend (19.1)
 OIDC_CLIENT_SECRET=***
 LITELLM_API_KEY=***
 ```
@@ -857,12 +860,6 @@ mcp_servers:
 skill_folders: [./skills]                 # folders of skills loaded at start (read-only in the admin console)
 plugins: {catalogs: [https://github.com/example/hargent-plugins]}
 chat: {show_usage: [tokens, cost], mermaid: true}   # usage shown on hover (default []); agents told about diagrams
-observability:
-  exporters:                              # OTLP destinations, in addition to OTEL_* variables
-    - {protocol: otlp_http, endpoint: http://localhost:8338/v1/traces}
-    - {protocol: otlp_http, endpoint: https://cloud.langfuse.com/api/public/otel/v1/traces,
-       headers: {Authorization: "Basic ${LANGFUSE_AUTH}"}}
-  capture_content: false                  # include prompts / tool args in spans (redacted by policy)
 ```
 
 `chat` sets what users see in the chat: `show_usage` lists what each answer shows on hover (`tokens`, `cost`;
@@ -1002,12 +999,28 @@ Rules, checked at startup:
 ## 19. Cross-cutting
 
 ### 19.1 Observability
-- OpenTelemetry spans: request → run → graph node → model call → tool call (trace id stored on `Run`).
-- Metrics: runs by status, run duration, queue depth, tokens and cost by model/agent/user, MCP connection health, inbox wait time.
-- Spans follow the OpenTelemetry GenAI semantic conventions (model, tokens, tool name), so LLM-focused backends display them natively.
-- Export over **OTLP** (HTTP/protobuf or gRPC) to any compatible backend: OpenTelemetry Collector, Langfuse, Phoenix, Jaeger, Grafana Tempo, Datadog, or a self-hosted tool. Configured with the standard `OTEL_EXPORTER_OTLP_*` variables or the `observability.exporters` list (several destinations at once).
-- Prompt and tool-argument content in spans is off by default (`capture_content`), redacted by policy when enabled.
-- Metrics also exposed on Prometheus `/metrics`.
+- **Traces of runs**: each run is a trace of its graph steps, model calls (model, messages, token counts) and
+  tool calls (name, arguments, result), MCP tools included, from OpenInference's LangChain instrumentor
+  (`openinference-instrumentation-langchain`) on the standard OpenTelemetry SDK. Backends that read OpenInference
+  show them natively: Symod, Phoenix, Langfuse; any OTLP backend stores them.
+- **Sessions**: LangGraph gives tracers the run's `thread_id` (the chat's id) as metadata, recorded as
+  `session.id`: a chat's runs are one session.
+- **`Telemetry`** (6.2): `Hargent(telemetry=...)` takes an implementation; `Hargent.start()` calls its
+  `register()` in every process (API, worker, scheduler), `Hargent.stop()` its `flush()`. An app can pass its
+  own, for example one calling `symod.register()`.
+- **Default, `OtlpTelemetry`** (`hargent/telemetry.py`, extra `hargent[otel]`, in the Docker image): with
+  `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`) set, a tracer provider with a batch
+  OTLP/HTTP exporter, made the global one, then every installed OpenInference instrumentor (its
+  `openinference_instrumentor` entry point). A global tracer provider the app already set is kept, with the
+  instrumentors turned on for it. Set up once per process; configured with the standard `OTEL_*` variables
+  (`OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_SERVICE_NAME`, `OTEL_TRACES_SAMPLER`...).
+- Provider instrumentors (`openinference-instrumentation-openai`, `-anthropic`) installed next to it add the
+  provider's own span under each model call; Symod handles the two spans of one call, other backends may count
+  it twice.
+- **Content**: messages, arguments and results are in the spans; OpenInference's `OPENINFERENCE_HIDE_INPUTS`,
+  `OPENINFERENCE_HIDE_OUTPUTS` and related variables leave them out.
+- FastAPI's own request spans are off (`FastAPI(telemetry={"tracing": False})`): a trace is a run, the same with
+  the local executor and workers.
 
 ### 19.2 Audit
 - `AuditMiddleware` + admin services write `AuditRecord`s (who, what, which resource, outcome).

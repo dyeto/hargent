@@ -58,6 +58,7 @@ from hargent.interfaces.login_method import LoginMethod
 from hargent.interfaces.model_provider import ModelProvider
 from hargent.interfaces.policy_provider import PolicyProvider
 from hargent.interfaces.repositories import Repositories
+from hargent.interfaces.telemetry import Telemetry
 from hargent.mcp.connections import Connections
 from hargent.mcp.pool import SessionPool
 from hargent.mcp.provider import McpToolProvider
@@ -72,6 +73,7 @@ from hargent.skills.library import SkillLibrary, load_folders
 from hargent.skills.service import SkillAdmin
 from hargent.storage.checkpoints import PostgresCheckpointStore, SqliteCheckpointStore
 from hargent.storage.sql import SqlRepositories
+from hargent.telemetry import OtlpTelemetry
 
 log = logging.getLogger("hargent")
 
@@ -118,7 +120,8 @@ class Hargent:
     from code and `hargent.yaml` are merged; a name defined in both fails at startup. `skill_folders`
     (code and `hargent.yaml`) are folders of skills, loaded at start and read-only in the admin console.
     `plugin_catalogs` (code, `HARGENT_PLUGIN_CATALOGS` and `hargent.yaml`) are folders or Git URLs of plugin
-    catalogs.
+    catalogs. `telemetry` sets up tracing in each process; the default, `OtlpTelemetry`, sends traces over
+    OTLP when `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
     """
 
     def __init__(
@@ -140,8 +143,10 @@ class Hargent:
         plugin_catalogs: list[str | Path] | None = None,
         worker_timings: WorkerTimings | None = None,
         scheduler_timings: SchedulerTimings | None = None,
+        telemetry: Telemetry | None = None,
     ) -> None:
         self.settings = settings or Settings()
+        self.telemetry: Telemetry = telemetry or OtlpTelemetry()
         s = self.settings
         config = config if config is not None else s.config
         file = load_config(config) if config is not None else HargentConfig()
@@ -366,6 +371,7 @@ class Hargent:
     async def start(self, *, serve: bool = True, work: bool = False, schedule: bool = False) -> None:
         """Start the services: `serve` for an API process, `work` for a worker (`hargent worker`), `schedule`
         for the scheduler (`hargent scheduler`)."""
+        self.telemetry.register()
         svc = self.services
         if work:
             if not isinstance(svc.executor, WorkerExecutor):
@@ -408,6 +414,7 @@ class Hargent:
         await svc.repos.close()
         if self._redis is not None:
             await self._redis.aclose()
+        self.telemetry.flush()
 
     def _build_app(self) -> FastAPI:
         svc = self.services
@@ -420,7 +427,8 @@ class Hargent:
             finally:
                 await self.stop()
 
-        app = FastAPI(title="Hargent", lifespan=lifespan)
+        # Traces are the runs' (see telemetry); FastAPI's own request spans are off.
+        app = FastAPI(title="Hargent", lifespan=lifespan, telemetry={"tracing": False})
         app.add_middleware(NoStoreApi)
         app.add_middleware(ConfigChanges, sync=svc.sync)
         app.state.hargent = svc
