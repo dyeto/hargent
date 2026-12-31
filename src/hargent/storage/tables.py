@@ -127,6 +127,47 @@ class Thread(Record, Base):
     archived: Mapped[bool] = mapped_column(default=False)
     # "Allow for this thread": tool name → the version of its source when the user allowed it
     allowed_tools: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    # The schedule that started it (kept when the schedule is deleted, so the chat still shows it).
+    schedule_id: Mapped[str | None] = mapped_column(String(36), default=None, index=True)
+
+
+class Schedule(Record, Base):
+    """A task an agent runs at set times for its owner. `name_key`: the lowercased name, unique per owner."""
+
+    __tablename__ = "schedules"
+    __table_args__ = (Index("uq_schedules_owner_name", "tenant_id", "owner_id", "name_key", unique=True),)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(100))
+    name_key: Mapped[str] = mapped_column(String(100))
+    agent: Mapped[str] = mapped_column(String(100))
+    task: Mapped[str] = mapped_column(Text)
+    cron: Mapped[str] = mapped_column(String(100))
+    timezone: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(20), default="active")
+    paused_reason: Mapped[str | None] = mapped_column(Text, default=None)
+    last_run_at: Mapped[datetime | None] = mapped_column(default=None)
+    next_run_at: Mapped[datetime | None] = mapped_column(default=None)
+
+
+class ScheduleRun(Record, Base):
+    """One time of a schedule; one `pending` row per schedule (its next time)."""
+
+    __tablename__ = "schedule_runs"
+    __table_args__ = (
+        Index("ix_schedule_runs_status_time", "status", "scheduled_for"),
+        Index(
+            "uq_schedule_runs_pending",
+            "schedule_id",
+            unique=True,
+            sqlite_where=text("status = 'pending'"),
+            postgresql_where=text("status = 'pending'"),
+        ),
+    )
+    schedule_id: Mapped[str] = mapped_column(ForeignKey("schedules.id", ondelete="CASCADE"), index=True)
+    scheduled_for: Mapped[datetime]
+    status: Mapped[str] = mapped_column(String(20), default="pending")
+    thread_id: Mapped[str | None] = mapped_column(String(36), default=None)
+    error: Mapped[str | None] = mapped_column(Text, default=None)
 
 
 ACTIVE_RUN_STATUSES = ("pending", "running")

@@ -1,5 +1,6 @@
-import { ArrowLeft, Bot, CircleUser, Cpu, Gauge, KeyRound, Link2, Package, Plug, Share2, BookOpenText, UsersRound, Users as UsersIcon } from "lucide-react";
-import { useEffect } from "react";
+import { ArrowLeft, Bot, CircleUser, Clock, Cpu, Gauge, KeyRound, Link2, Package, Plug, Share2, BookOpenText, UsersRound, Users as UsersIcon } from "lucide-react";
+import { useEffect, useState } from "react";
+import { client } from "../client";
 import { go } from "../lib/router";
 import { Account } from "./Account";
 import { AgentForm, AgentList } from "./Agents";
@@ -9,6 +10,7 @@ import { Groups } from "./Groups";
 import { ProviderForm, ProviderList } from "./Models";
 import { SharedLinks } from "./SharedLinks";
 import { Plugins } from "./Plugins";
+import { AdminSchedules } from "./Schedules";
 import { SignIn } from "./SignIn";
 import { SkillList, SkillPage } from "./Skills";
 import { Usage } from "./Usage";
@@ -25,20 +27,26 @@ const SECTIONS = [
   { path: "/settings/models", label: "Models", icon: Cpu },
   { path: "/settings/users", label: "Users", icon: UsersIcon },
   { path: "/settings/groups", label: "Groups", icon: UsersRound },
+  { path: "/settings/schedules", label: "Schedules", icon: Clock },
   { path: "/settings/sign-in", label: "Sign-in", icon: KeyRound },
   { path: "/settings/usage", label: "Usage", icon: Gauge },
 ];
 
 /** Settings: `/settings/<section>`, `/settings/<section>/new`, `/settings/<section>/<name>`. Everyone has
- * Account, Connections and Shared links; admins also manage agents, skills, MCP servers, plugins, models, users, groups, sign-in and
- * usage. */
+ * Account, Connections and Shared links; admins also manage agents, skills, MCP servers, plugins, models, users, groups, schedules,
+ * sign-in and usage. */
 export function Settings({ path, isAdmin }: { path: string; isAdmin: boolean }) {
   const [, , section, item] = path.split("/").map(decodeURIComponent);
-  const sections = SECTIONS.filter((s) => isAdmin || s.everyone);
+  const [schedules, setSchedules] = useState<boolean | null>(null); // schedules are on (null: not known yet)
+  useEffect(() => {
+    void client.appConfig().then((c) => setSchedules(c.schedules.enabled));
+  }, []);
+  const sections = SECTIONS.filter((s) => (isAdmin || s.everyone) && (s.path !== "/settings/schedules" || schedules !== false));
 
   useEffect(() => {
+    if (schedules === null && section === "schedules") return;
     if (!sections.some((s) => s.path === `/settings/${section}`)) go(isAdmin ? "/settings/agents" : "/settings/connections");
-  }, [section, isAdmin]);
+  }, [section, isAdmin, schedules]);
 
   const content = () => {
     const name = item === "new" ? undefined : item;
@@ -61,6 +69,8 @@ export function Settings({ path, isAdmin }: { path: string; isAdmin: boolean }) 
         return <Users />;
       case "groups":
         return <Groups />;
+      case "schedules":
+        return <AdminSchedules />;
       case "sign-in":
         return <SignIn />;
       case "usage":

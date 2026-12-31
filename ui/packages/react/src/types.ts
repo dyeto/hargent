@@ -30,6 +30,7 @@ export type MessageUsage = {
 };
 
 export type ChatConfig = { show_usage: ("tokens" | "cost")[] };
+export type AppConfig = { chat: ChatConfig; schedules: { enabled: boolean } };
 
 export type ApiMessage = {
   id: string;
@@ -96,8 +97,42 @@ export type Thread = {
   model_override: string | null;
   last_seq: number;
   archived: boolean;
+  /** The schedule that started it. */
+  schedule_id?: string | null;
   created_at: string;
   updated_at: string;
+};
+
+/** A task an agent runs at set times for its owner; each time starts a new chat. */
+export type Schedule = {
+  id: string;
+  owner_id: string;
+  name: string;
+  agent: string;
+  task: string;
+  /** 5-field cron, read in `timezone`. */
+  cron: string;
+  timezone: string;
+  /** The cron in words ("Weekdays at 08:00"). */
+  when: string;
+  status: "active" | "paused";
+  paused_reason: string | null;
+  last_run_at: string | null;
+  next_run_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type ScheduleInput = { name: string; agent: string; task: string; cron: string; timezone: string; active: boolean };
+
+/** One time of a schedule: its chat when triggered, the reason when skipped or failed. */
+export type ScheduleTime = {
+  id: string;
+  scheduled_for: string;
+  status: "triggered" | "skipped" | "failed";
+  thread_id: string | null;
+  thread_title: string | null;
+  error: string | null;
 };
 
 export type Run = { id: string; thread_id: string; status: string; parent_run_id: string | null };

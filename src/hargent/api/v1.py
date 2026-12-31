@@ -86,7 +86,8 @@ def _item(i: InboxItem) -> dict[str, Any]:
 @router.get("/config")
 async def config(request: Request, p: CurrentPrincipal) -> dict[str, Any]:
     """Chat settings for the UI."""
-    return {"chat": services(request).chat.model_dump()}
+    svc = services(request)
+    return {"chat": svc.chat.model_dump(), "schedules": {"enabled": svc.schedules.enabled}}
 
 
 class ChangePassword(BaseModel):

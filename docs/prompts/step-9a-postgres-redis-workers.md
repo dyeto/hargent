@@ -231,4 +231,4 @@ Custom implementations can run the same suites in their own tests.
 
 ## Changes to PLAN.md
 
-- Step 9 in two parts: 9a (this plan) and 9b (scheduler, queued messages, live lists, retention, Helm).
+- Step 9 in two parts: 9a (this plan) and 9b (scheduler, live lists, retention, Helm).

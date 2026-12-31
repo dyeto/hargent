@@ -19,7 +19,7 @@ from hargent.domain import models as d
 from hargent.domain.ids import DEFAULT_TENANT, as_utc, utcnow
 from hargent.domain.policy import QueryFilter
 from hargent.domain.skills import Skill
-from hargent.interfaces.repositories import ActiveRunExists
+from hargent.interfaces.repositories import ActiveRunExists, NameTaken
 from hargent.storage import tables as t
 
 MIGRATIONS_DIR = Path(__file__).parent / "migrations"
@@ -204,6 +204,7 @@ class SqlThreadRepo(_Repo):
         owner_id: str,
         title: str,
         model_override: str | None = None,
+        schedule_id: str | None = None,
     ) -> d.Thread:
         async with self.uow.session() as s:
             row = t.Thread(
@@ -213,6 +214,7 @@ class SqlThreadRepo(_Repo):
                 owner_id=owner_id,
                 title=title,
                 model_override=model_override,
+                schedule_id=schedule_id,
             )
             s.add(row)
             await s.flush()
@@ -1242,6 +1244,167 @@ class SqlIdentityTokenRepo(_Repo):
             return list(dict.fromkeys(rows))
 
 
+class SqlScheduleRepo(_Repo):
+    async def create(self, **fields: Any) -> d.Schedule:
+        async with self.uow.session() as s:
+            row = t.Schedule(tenant_id=self.tenant_id, name_key=fields["name"].strip().lower(), **fields)
+            try:
+                async with s.begin_nested():
+                    s.add(row)
+                    await s.flush()
+            except IntegrityError as exc:
+                raise NameTaken(fields["name"]) from exc
+            return d.Schedule.model_validate(row)
+
+    async def get(self, schedule_id: str) -> d.Schedule | None:
+        async with self.uow.session() as s:
+            row = await s.get(t.Schedule, schedule_id)
+            return d.Schedule.model_validate(row) if row and row.tenant_id == self.tenant_id else None
+
+    async def get_by_name(self, owner_id: str, name: str) -> d.Schedule | None:
+        async with self.uow.session() as s:
+            row = await s.scalar(
+                select(t.Schedule).where(
+                    t.Schedule.tenant_id == self.tenant_id,
+                    t.Schedule.owner_id == owner_id,
+                    t.Schedule.name_key == name.strip().lower(),
+                )
+            )
+            return d.Schedule.model_validate(row) if row else None
+
+    async def list(self, owner_id: str | None = None) -> list[d.Schedule]:
+        async with self.uow.session() as s:
+            stmt = select(t.Schedule).where(t.Schedule.tenant_id == self.tenant_id)
+            if owner_id is not None:
+                stmt = stmt.where(t.Schedule.owner_id == owner_id)
+            rows = await s.scalars(stmt.order_by(t.Schedule.name_key))
+            return [d.Schedule.model_validate(r) for r in rows]
+
+    async def count_for_owner(self, owner_id: str) -> int:
+        async with self.uow.session() as s:
+            stmt = select(func.count()).where(
+                t.Schedule.tenant_id == self.tenant_id, t.Schedule.owner_id == owner_id
+            )
+            return await s.scalar(stmt) or 0
+
+    async def update(self, schedule_id: str, **fields: Any) -> None:
+        if "name" in fields:
+            fields["name_key"] = fields["name"].strip().lower()
+        async with self.uow.session() as s:
+            try:
+                async with s.begin_nested():
+                    await s.execute(
+                        update(t.Schedule)
+                        .where(t.Schedule.id == schedule_id)
+                        .values(updated_at=utcnow(), **fields)
+                    )
+            except IntegrityError as exc:
+                raise NameTaken(fields.get("name", "")) from exc
+
+    async def delete(self, schedule_id: str) -> None:
+        async with self.uow.session() as s:
+            await s.execute(delete(t.ScheduleRun).where(t.ScheduleRun.schedule_id == schedule_id))
+            await s.execute(delete(t.Schedule).where(t.Schedule.id == schedule_id))
+
+    async def plan(self, schedule_id: str, at: datetime | None) -> None:
+        async with self.uow.session() as s:
+            await s.execute(
+                delete(t.ScheduleRun).where(
+                    t.ScheduleRun.schedule_id == schedule_id, t.ScheduleRun.status == "pending"
+                )
+            )
+            if at is not None:
+                s.add(
+                    t.ScheduleRun(
+                        tenant_id=self.tenant_id, schedule_id=schedule_id, scheduled_for=at, status="pending"
+                    )
+                )
+            await s.execute(update(t.Schedule).where(t.Schedule.id == schedule_id).values(next_run_at=at))
+
+    async def due(self, now: datetime, limit: int = 100) -> list[d.ScheduleRun]:
+        async with self.uow.session() as s:
+            rows = await s.scalars(
+                select(t.ScheduleRun)
+                .where(
+                    t.ScheduleRun.tenant_id == self.tenant_id,
+                    t.ScheduleRun.status == "pending",
+                    t.ScheduleRun.scheduled_for <= now,
+                )
+                .order_by(t.ScheduleRun.scheduled_for)
+                .limit(limit)
+            )
+            return [d.ScheduleRun.model_validate(r) for r in rows]
+
+    async def settle(self, time_id: str, status: str, **fields: Any) -> bool:
+        async with self.uow.session() as s:
+            result = await s.execute(
+                update(t.ScheduleRun)
+                .where(t.ScheduleRun.id == time_id, t.ScheduleRun.status == "pending")
+                .values(status=status, updated_at=utcnow(), **fields)
+            )
+            return bool(result.rowcount)  # type: ignore[attr-defined]
+
+    async def record(self, schedule_id: str, at: datetime, status: str, **fields: Any) -> d.ScheduleRun:
+        async with self.uow.session() as s:
+            row = t.ScheduleRun(
+                tenant_id=self.tenant_id, schedule_id=schedule_id, scheduled_for=at, status=status, **fields
+            )
+            s.add(row)
+            await s.flush()
+            return d.ScheduleRun.model_validate(row)
+
+    async def times(self, schedule_id: str, limit: int = 20) -> list[d.ScheduleRun]:
+        async with self.uow.session() as s:
+            rows = await s.scalars(
+                select(t.ScheduleRun)
+                .where(t.ScheduleRun.schedule_id == schedule_id, t.ScheduleRun.status != "pending")
+                .order_by(t.ScheduleRun.scheduled_for.desc())
+                .limit(limit)
+            )
+            return [d.ScheduleRun.model_validate(r) for r in rows]
+
+
+class LeaderLock:
+    """Held by one process at a time (the scheduler): a Postgres advisory lock kept on its own connection, so
+    it is released when the process stops or loses the database. Always held on SQLite (one process)."""
+
+    def __init__(self, engine: Any, key: int) -> None:
+        self.engine = engine
+        self.key = key
+        self._conn: Any = None
+
+    async def held(self) -> bool:
+        """Whether this process holds the lock, taking it when free."""
+        if self.engine.dialect.name != "postgresql":
+            return True
+        try:
+            if self._conn is not None:
+                await self._conn.scalar(text("SELECT 1"))  # still connected, so still held
+                await self._conn.commit()
+                return True
+            conn = await self.engine.connect()
+            if await conn.scalar(text("SELECT pg_try_advisory_lock(:k)"), {"k": self.key}):
+                await conn.commit()
+                self._conn = conn
+                return True
+            await conn.close()
+            return False
+        except Exception:
+            await self.release()
+            raise
+
+    async def release(self) -> None:
+        conn, self._conn = self._conn, None
+        if conn is not None:
+            try:
+                await conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": self.key})
+                await conn.commit()
+            except Exception:
+                pass  # the connection is gone, and the lock with it
+            finally:
+                await conn.close()
+
+
 class SqlRepositories:
     """`Repositories` backed by SQLAlchemy async: SQLite (development) or PostgreSQL."""
 
@@ -1270,6 +1433,7 @@ class SqlRepositories:
         self.shares = SqlShareRepo(self._uow, tenant_id)
         self.identity_tokens = SqlIdentityTokenRepo(self._uow, tenant_id)
         self.system = SqlSystemValueRepo(self._uow, tenant_id)
+        self.schedules = SqlScheduleRepo(self._uow, tenant_id)
 
     def transaction(self):  # -> AbstractAsyncContextManager[None]
         return self._uow.transaction()
@@ -1304,6 +1468,9 @@ class SqlRepositories:
             finally:
                 await conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": STARTUP_LOCK})
                 await conn.commit()
+
+    def leader_lock(self, key: int) -> LeaderLock:
+        return LeaderLock(self._uow.engine, key)
 
     async def pending_migrations(self) -> bool:
         """True when the database is behind the code's latest migration."""

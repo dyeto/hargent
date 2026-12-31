@@ -18,6 +18,8 @@ from hargent.domain.models import (
     IdentityToken,
     InboxItem,
     Run,
+    Schedule,
+    ScheduleRun,
     ShareLink,
     StoredAgent,
     StoredAgentAdditions,
@@ -35,6 +37,10 @@ from hargent.domain.skills import Skill
 
 class ActiveRunExists(Exception):
     """The thread already has a pending or running run."""
+
+
+class NameTaken(Exception):
+    """Another record already uses this name."""
 
 
 class UserRepo(Protocol):
@@ -82,6 +88,7 @@ class ThreadRepo(Protocol):
         owner_id: str,
         title: str,
         model_override: str | None = None,
+        schedule_id: str | None = None,
     ) -> Thread: ...
     async def get(self, thread_id: str, *, for_update: bool = False) -> Thread | None: ...
     async def list(self, where: QueryFilter, *, archived: bool = False, limit: int = 100) -> list[Thread]: ...
@@ -385,6 +392,45 @@ class SystemValueRepo(Protocol):
         ...
 
 
+class ScheduleRepo(Protocol):
+    """Users' schedules and their times. A name is unique per owner, ignoring case."""
+
+    async def create(self, **fields: Any) -> Schedule:
+        """Raises `NameTaken` when the owner has a schedule with this name."""
+        ...
+
+    async def get(self, schedule_id: str) -> Schedule | None: ...
+    async def get_by_name(self, owner_id: str, name: str) -> Schedule | None: ...
+    async def list(self, owner_id: str | None = None) -> list[Schedule]: ...
+    async def count_for_owner(self, owner_id: str) -> int: ...
+
+    async def update(self, schedule_id: str, **fields: Any) -> None:
+        """Raises `NameTaken` when a new name is used by another of the owner's schedules."""
+        ...
+
+    async def delete(self, schedule_id: str) -> None: ...
+
+    async def plan(self, schedule_id: str, at: datetime | None) -> None:
+        """Replace the schedule's pending time by `at` (None: no pending time)."""
+        ...
+
+    async def due(self, now: datetime, limit: int = 100) -> list[ScheduleRun]:
+        """Pending times at or before `now`, oldest first."""
+        ...
+
+    async def settle(self, time_id: str, status: str, **fields: Any) -> bool:
+        """`pending → status` for one time; False when it is no longer pending (another process did it)."""
+        ...
+
+    async def record(self, schedule_id: str, at: datetime, status: str, **fields: Any) -> ScheduleRun:
+        """Add a settled time (*Run now*)."""
+        ...
+
+    async def times(self, schedule_id: str, limit: int = 20) -> list[ScheduleRun]:
+        """The schedule's settled times, newest first."""
+        ...
+
+
 class Repositories(Protocol):
     users: UserRepo
     sessions: SessionRepo
@@ -408,6 +454,7 @@ class Repositories(Protocol):
     shares: ShareRepo
     identity_tokens: IdentityTokenRepo
     system: SystemValueRepo
+    schedules: ScheduleRepo
 
     def transaction(self) -> AbstractAsyncContextManager[None]: ...
     async def migrate(self) -> None: ...

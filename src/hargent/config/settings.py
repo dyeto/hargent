@@ -57,6 +57,13 @@ class Settings(BaseSettings):
     worker_concurrency: int | None = None  # runs one worker executes at once (default 10)
     worker_in_api: bool | None = None  # with `worker`: the API process also runs a worker
     worker_drain_s: float = 30  # on shutdown, how long a worker waits for its runs before handing them back
+    # Schedules: users' tasks run by an agent at set times.
+    schedules_enabled: bool | None = None  # None: `schedules.enabled` in hargent.yaml, then on
+    schedules_per_user: int = 20
+    schedules_min_interval_s: float = 300  # a cron firing more often is refused
+    # With `worker`: the API process also runs the scheduler (default: `hargent scheduler` does). With
+    # `local` it always runs in the API process.
+    scheduler_in_api: bool | None = None
 
     @property
     def chat_show_usage_list(self) -> list[str] | None:

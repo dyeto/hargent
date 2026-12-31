@@ -2,8 +2,9 @@ import type { AgentInfo, Me, Thread } from "@hargent/react";
 import { PanelLeft, Share, SquarePen } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { client } from "../client";
-import { useThreadRoute } from "../lib/router";
+import { go, usePath, useThreadRoute } from "../lib/router";
 import { focusMessageBox, HINTS, useShortcuts } from "../lib/shortcuts";
+import { Schedules } from "./Schedules";
 import { ShareDialog } from "./Share";
 import { Sidebar } from "./Sidebar";
 import { ThreadView } from "./ThreadView";
@@ -20,6 +21,9 @@ export function Chat({ onSignOut }: { onSignOut: () => void }) {
   const [pending, setPending] = useState<string[]>([]);
   const [sidebar, setSidebar] = useState(() => !isNarrow());
   const [sharing, setSharing] = useState<string | null>(null); // thread whose Share dialog is open
+  const [schedulesEnabled, setSchedulesEnabled] = useState(false);
+  const path = usePath();
+  const onSchedules = schedulesEnabled && (path === "/schedules" || path.startsWith("/schedules/"));
 
   const reload = useCallback(async () => setThreads(await client.threads(showArchived)), [showArchived]);
   const reloadInbox = useCallback(async () => {
@@ -33,6 +37,7 @@ export function Chat({ onSignOut }: { onSignOut: () => void }) {
       setAgent((a) => a || list[0]?.name || "");
     });
     void client.me().then(setMe);
+    void client.appConfig().then((c) => setSchedulesEnabled(c.schedules.enabled));
     void reloadInbox();
   }, [reloadInbox]);
 
@@ -99,6 +104,12 @@ export function Chat({ onSignOut }: { onSignOut: () => void }) {
               pending={pending.length}
               onSelect={select}
               onOpenPending={() => pending[0] && select(pending[0])}
+              schedules={schedulesEnabled}
+              onSchedules={onSchedules}
+              onOpenSchedules={() => {
+                go("/schedules");
+                if (isNarrow()) setSidebar(false);
+              }}
               onShare={setSharing}
               onRename={async (id, title) => {
                 await client.renameThread(id, title);
@@ -151,15 +162,26 @@ export function Chat({ onSignOut }: { onSignOut: () => void }) {
           />
         )}
         <div className="min-h-0 flex-1">
-          <ThreadView
-            key={current ?? "new"}
-            threadId={current}
-            agents={agents}
-            agent={agent}
-            onAgentChange={setAgent}
-            onCreated={created}
-            onThreadChange={changed}
-          />
+          {onSchedules ? (
+            <Schedules
+              path={path}
+              agents={agents}
+              onOpenChat={(id) => {
+                void reload();
+                select(id);
+              }}
+            />
+          ) : (
+            <ThreadView
+              key={current ?? "new"}
+              threadId={current}
+              agents={agents}
+              agent={agent}
+              onAgentChange={setAgent}
+              onCreated={created}
+              onThreadChange={changed}
+            />
+          )}
         </div>
       </main>
     </div>

@@ -41,16 +41,17 @@ def _load_harness(target: str | None):
     return harness
 
 
-async def _work(harness) -> None:
-    """Run runs until SIGTERM or Ctrl-C, then hand unfinished runs back to the queue."""
+async def _work(harness, *, schedule: bool = False) -> None:
+    """Run runs (or, with `schedule`, the scheduler) until SIGTERM or Ctrl-C; a worker then hands unfinished
+    runs back to the queue."""
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
-    await harness.start(serve=False, work=True)
+    await harness.start(serve=False, work=not schedule, schedule=schedule)
     try:
         await stop.wait()
-        log.info("Stopping: waiting for the runs in progress")
+        log.info("Stopping" if schedule else "Stopping: waiting for the runs in progress")
     finally:
         await harness.stop()
 
@@ -112,6 +113,13 @@ def main(argv: list[str] | None = None) -> None:
         "--config", help="hargent.yaml to load (default: HARGENT_CONFIG, then ./hargent.yaml)"
     )
     worker.add_argument("--concurrency", type=int, help="runs at once (default: HARGENT_WORKER_CONCURRENCY)")
+    scheduler = sub.add_parser(
+        "scheduler", help="Start schedules' runs at their times (HARGENT_EXECUTOR=worker)"
+    )
+    scheduler.add_argument("--app", help="module:attribute of the Hargent instance (or its FastAPI app)")
+    scheduler.add_argument(
+        "--config", help="hargent.yaml to load (default: HARGENT_CONFIG, then ./hargent.yaml)"
+    )
     sub.add_parser("init", help="Write hargent.yaml and .env (with a secret key) in this folder")
     db = sub.add_parser("db", help="Database").add_subparsers(dest="db_command", required=True)
     db.add_parser("upgrade", help="Apply database migrations")
@@ -165,17 +173,17 @@ def main(argv: list[str] | None = None) -> None:
             app = demo_sse_app(args.host) if args.transport == "sse" else demo_app(args.host)
             uvicorn.run(app, host=args.host, port=args.port)
         return
-    if args.command == "worker":
-        if args.concurrency:
+    if args.command in ("worker", "scheduler"):
+        if getattr(args, "concurrency", None):
             os.environ["HARGENT_WORKER_CONCURRENCY"] = str(args.concurrency)
         if args.config:
             os.environ["HARGENT_CONFIG"] = args.config
         elif "HARGENT_CONFIG" not in os.environ and os.path.exists("hargent.yaml"):
             os.environ["HARGENT_CONFIG"] = "hargent.yaml"
         try:
-            asyncio.run(_work(_load_harness(args.app)))
+            asyncio.run(_work(_load_harness(args.app), schedule=args.command == "scheduler"))
         except RuntimeError as exc:
-            raise SystemExit(f"hargent worker: {exc}") from None
+            raise SystemExit(f"hargent {args.command}: {exc}") from None
         return
     demo_port = args.demo_mcp_port if getattr(args, "demo_mcp", False) else None
     if args.config:

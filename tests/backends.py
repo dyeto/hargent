@@ -51,6 +51,7 @@ class Backends:
                 "redis_prefix": prefix,
                 "executor": "worker",
                 "worker_in_api": True,
+                "scheduler_in_api": True,
                 "worker_drain_s": 0.5,
                 "secret_key": base.secret_key or SECRET_KEY,
             }

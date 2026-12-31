@@ -55,6 +55,7 @@ dies has its runs taken over by another one, continuing from the last checkpoint
 | `HARGENT_WORKER_CONCURRENCY` | runs one worker process executes at once | `10` |
 | `HARGENT_WORKER_IN_API` | with `worker`: the API process also runs a worker | `false` |
 | `HARGENT_WORKER_DRAIN_S` | on shutdown, how long a worker waits for its runs before handing them back | `30` |
+| `HARGENT_SCHEDULER_IN_API` | with `worker`: the API processes run the scheduler instead of `hargent scheduler` | unset |
 
 - `local` runs the runs inside the one API process, on SQLite or Postgres. Run a single API process with it.
 - `worker` needs Postgres and Redis; any number of API processes and workers share the runs.
@@ -394,6 +395,23 @@ when the provider says it checked the email. `hargent demo-idp` runs a fake prov
 (`HARGENT_OIDC_ISSUER=http://127.0.0.1:9200`, any client id). `HARGENT_NO_LOGIN=true` turns sign-in off
 for development on localhost: every request is the admin `dev@localhost`.
 
+## Schedules
+
+*Scheduled* in the sidebar lists your schedules: a task an agent runs for you at set times (every day,
+weekdays, every week, every hour, or a cron), in your time zone. Each run starts a new chat, marked with a
+clock; you can follow up in it like in any chat. *Run now* starts one at once. A time comes while the last
+run still waits for an approval: it is skipped. A schedule whose agent you can no longer use pauses, with the
+reason. Admins see every schedule in Settings → Schedules and can pause them.
+
+| Setting | Values | Default |
+|---|---|---|
+| `HARGENT_SCHEDULES_ENABLED` | users' schedules (`schedules: {enabled: false}` in `hargent.yaml`) | `true` |
+| `HARGENT_SCHEDULES_PER_USER` | schedules one user can have | `20` |
+| `HARGENT_SCHEDULES_MIN_INTERVAL_S` | a cron firing more often is refused | `300` |
+
+With `local` the scheduler runs in the API process. With `worker`, run one `hargent scheduler` (or set
+`HARGENT_SCHEDULER_IN_API=true`); a lock lets one process at a time start the runs.
+
 ## Shared chats
 
 **Share** (top right of an open chat, or in a chat's "…" menu) creates a link to a read-only copy of the
@@ -458,6 +476,7 @@ operations are available under `/api/admin`.
 hargent init                    # hargent.yaml and .env (with a new secret key) in this folder
 hargent serve                   # loads ./hargent.yaml; the first start prints a setup token
 hargent worker --app main:app   # runs runs (HARGENT_EXECUTOR=worker); --concurrency N
+hargent scheduler --app main:app   # starts schedules' runs at their times (HARGENT_EXECUTOR=worker)
 hargent db upgrade              # apply database migrations
 hargent admin create-user --email ops@example.com --admin   # asks for the password
 hargent demo-mcp --auth oauth   # demo MCP server (--auth none | oauth | api_key | obo --issuer URL)

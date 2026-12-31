@@ -417,6 +417,38 @@ class RunService:
         await self.events.append(thread.id, "run.created", data, run_id=run.id)
         return run
 
+    async def create_scheduled(
+        self, owner: Principal, agent_name: str, task: str, title: str, schedule_id: str
+    ) -> tuple[Run, dict[str, Any]]:
+        """The new chat and pending run of a schedule's time, written in the caller's transaction; `announce`
+        them once it is committed."""
+        agent = self.agents.get(agent_name)
+        thread = await self.repos.threads.create(
+            agent_id=agent.name,
+            agent_version=agent.version,
+            owner_id=owner.id,
+            title=title,
+            schedule_id=schedule_id,
+        )
+        message = user_message(task, [])
+        run = await self.repos.runs.create(
+            thread_id=thread.id,
+            agent_version=thread.agent_version,
+            model=self.default_model_of(agent),
+            status="pending",
+            input={"message": message, "skills": [], "client_capabilities": []},
+            source="schedule",
+        )
+        await self.repos.threads.update(thread.id, status="busy")
+        return run, message
+
+    async def announce(self, run: Run, message: dict[str, Any]) -> None:
+        """Tell the chat about a run made by `create_scheduled`, and submit it."""
+        data = {"run_id": run.id, "parent_run_id": None}
+        await self.events.append(run.thread_id, "run.created", data, run_id=run.id)
+        await self.events.append(run.thread_id, "message.completed", {"message": message}, run_id=run.id)
+        await self._submit(run)
+
     async def end_abandoned(self, run: Run, error: str) -> None:
         """A run whose worker kept stopping ended `failed` (set by the reaper); tell the thread and chat."""
         await self.repos.threads.update(run.thread_id, status="error")

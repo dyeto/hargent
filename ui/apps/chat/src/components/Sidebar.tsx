@@ -2,6 +2,7 @@ import type { Me, Thread } from "@hargent/react";
 import {
   Archive,
   ArchiveRestore,
+  Clock,
   LogOut,
   MoreHorizontal,
   Share,
@@ -24,6 +25,10 @@ type Props = {
   pending: number;
   onSelect: (id: string | null) => void;
   onOpenPending: () => void;
+  /** Schedules are on: the *Scheduled* entry shows. */
+  schedules: boolean;
+  onSchedules: boolean;
+  onOpenSchedules: () => void;
   onRename: (id: string, title: string) => void;
   onShare: (id: string) => void;
   onArchive: (id: string, archived: boolean) => void;
@@ -86,6 +91,14 @@ export function Sidebar(props: Props) {
           />
           <Kbd keys={HINTS.search} />
         </label>
+        {props.schedules && (
+          <button
+            className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-sm ${props.onSchedules ? "bg-zinc-200" : "hover:bg-zinc-100"}`}
+            onClick={props.onOpenSchedules}
+          >
+            <Clock className="size-4 shrink-0" /> Scheduled
+          </button>
+        )}
         {props.pending > 0 && (
           <button
             className="mt-1 flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-sm text-amber-900 hover:bg-amber-50"
@@ -172,6 +185,7 @@ function ThreadRow(props: Props & { thread: Thread; active: boolean; archived: b
       ref={menuRef}
     >
       <button className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left text-sm" onClick={() => props.onSelect(t.id)}>
+        {t.schedule_id && <Clock className="size-3.5 shrink-0 text-zinc-400" aria-label="Scheduled" />}
         <span className="truncate">{t.title}</span>
         {t.status === "interrupted" && <span className="size-2 shrink-0 rounded-full bg-amber-500" title="Needs approval" />}
       </button>

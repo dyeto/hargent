@@ -25,6 +25,7 @@ from hargent.api.auth import build_auth_router
 from hargent.api.connections import router as connections_router
 from hargent.api.deps import DEV_USER
 from hargent.api.plugins import router as plugins_router
+from hargent.api.schedules import router as schedules_router
 from hargent.api.skills import router as skills_router
 from hargent.api.v1 import router as v1_router
 from hargent.auth.identity_tokens import IdentityTokens
@@ -64,6 +65,8 @@ from hargent.plugins.service import PluginAdmin
 from hargent.runtime.models import DefaultModelProvider
 from hargent.runtime.registry import AgentRegistry
 from hargent.runtime.tools import DefaultToolProvider
+from hargent.schedules.scheduler import SCHEDULER_LOCK, AlwaysHeld, Scheduler, SchedulerTimings
+from hargent.schedules.service import ScheduleService
 from hargent.skills.library import SkillLibrary, load_folders
 from hargent.skills.service import SkillAdmin
 from hargent.storage.checkpoints import PostgresCheckpointStore, SqliteCheckpointStore
@@ -101,6 +104,8 @@ class Services:
     admin: AdminService
     skill_admin: SkillAdmin
     plugins: PluginAdmin
+    schedules: ScheduleService
+    scheduler: Scheduler
 
 
 class Hargent:
@@ -133,6 +138,7 @@ class Hargent:
         skill_folders: list[str | Path] | None = None,
         plugin_catalogs: list[str | Path] | None = None,
         worker_timings: WorkerTimings | None = None,
+        scheduler_timings: SchedulerTimings | None = None,
     ) -> None:
         self.settings = settings or Settings()
         s = self.settings
@@ -159,6 +165,7 @@ class Hargent:
         concurrency = s.worker_concurrency or file.executor.concurrency
         in_api = s.worker_in_api if s.worker_in_api is not None else file.executor.in_api
         _check_combination(s, self.executor_kind, in_api)
+        schedules_enabled = s.schedules_enabled if s.schedules_enabled is not None else file.schedules.enabled
 
         repos = repositories or SqlRepositories(s.resolved_database_url)
         redis = redis_client(s.redis_url) if self.executor_kind == "worker" else None
@@ -286,6 +293,20 @@ class Hargent:
         else:
             executor = LocalExecutor(runner, max_concurrency=concurrency)
         runs.executor = executor
+        schedules = ScheduleService(
+            repos,
+            runs,
+            enabled=schedules_enabled,
+            per_user=s.schedules_per_user,
+            min_interval_s=s.schedules_min_interval_s,
+        )
+        leader = getattr(repos, "leader_lock", None)
+        scheduler = Scheduler(
+            schedules,
+            leader(SCHEDULER_LOCK) if leader else AlwaysHeld(),
+            timings=scheduler_timings,
+            before_tick=sync.check,
+        )
 
         self.services = Services(
             settings=s,
@@ -320,8 +341,11 @@ class Hargent:
                 [str(c) for c in plugin_catalogs or []] + s.plugin_catalog_list + file.plugins.catalogs,
                 allow_local_git=s.env != "production",
             ),
+            schedules=schedules,
+            scheduler=scheduler,
         )
         self._app: FastAPI | None = None
+        self.schedules_here = False
 
     @property
     def app(self) -> FastAPI:
@@ -336,8 +360,9 @@ class Hargent:
         executor = self.services.executor
         return not isinstance(executor, WorkerExecutor) or executor.run_workers
 
-    async def start(self, *, serve: bool = True, work: bool = False) -> None:
-        """Start the services: `serve` for an API process, `work` for a worker (`hargent worker`)."""
+    async def start(self, *, serve: bool = True, work: bool = False, schedule: bool = False) -> None:
+        """Start the services: `serve` for an API process, `work` for a worker (`hargent worker`), `schedule`
+        for the scheduler (`hargent scheduler`)."""
         svc = self.services
         if work:
             if not isinstance(svc.executor, WorkerExecutor):
@@ -345,6 +370,13 @@ class Hargent:
                     "it needs HARGENT_EXECUTOR=worker (with `local`, the API process runs the runs)"
                 )
             svc.executor.run_workers = True
+        if schedule and self.executor_kind != "worker":
+            raise RuntimeError(
+                "it needs HARGENT_EXECUTOR=worker (with `local`, the API process runs the scheduler)"
+            )
+        self.schedules_here = schedule or (
+            serve and (self.executor_kind == "local" or bool(self.settings.scheduler_in_api))
+        )
         await _startup_checks(svc)
         await svc.checkpoints.open()
         if not isinstance(svc.executor, WorkerExecutor):
@@ -356,11 +388,14 @@ class Hargent:
         self._tasks = []
         if self.runs_here and self.settings.inbox_expiry_s:
             self._tasks.append(asyncio.create_task(_expire_inbox(svc), name="hargent:inbox-expiry"))
+        if self.schedules_here:
+            await svc.scheduler.start()
 
     async def stop(self) -> None:
         svc = self.services
         for task in getattr(self, "_tasks", []):
             task.cancel()
+        await svc.scheduler.stop()
         await svc.executor.stop(drain=isinstance(svc.executor, WorkerExecutor))
         await svc.signals.stop()
         if isinstance(svc.bus, RedisEventBus):
@@ -394,6 +429,7 @@ class Hargent:
         app.include_router(skills_router)
         app.include_router(plugins_router)
         app.include_router(connections_router)
+        app.include_router(schedules_router)
 
         @app.get("/healthz", include_in_schema=False)
         async def healthz() -> dict[str, str]:
@@ -469,6 +505,11 @@ def _check_combination(s: Settings, executor: str, in_api: bool) -> None:
     else:
         if in_api:
             raise RuntimeError("HARGENT_WORKER_IN_API needs HARGENT_EXECUTOR=worker")
+        if s.scheduler_in_api is False:
+            raise RuntimeError(
+                "HARGENT_SCHEDULER_IN_API=false needs HARGENT_EXECUTOR=worker: with `local` the scheduler "
+                "runs in the API process"
+            )
         if s.redis_url:
             log.warning("HARGENT_REDIS_URL is set but not used: Redis is used with HARGENT_EXECUTOR=worker")
     if (s.uses_postgres or executor == "worker") and not s.secret_key:

@@ -1,4 +1,4 @@
-import { HargentApiError } from "@hargent/react";
+import { HargentApiError, type Schedule } from "@hargent/react";
 import { client } from "../client";
 
 export type Source = "code" | "file" | "admin" | "plugin";
@@ -215,7 +215,13 @@ async function zipRequest<T>(path: string, file: Blob): Promise<T> {
   return json as T;
 }
 
+export type AdminSchedule = Schedule & { owner: Person };
+
 export const admin = {
+  schedules: async () => (await r<{ schedules: AdminSchedule[] }>("GET", "/api/admin/schedules")).schedules,
+  /** Pause or resume anyone's schedule. */
+  setScheduleActive: (id: string, active: boolean) => r("PATCH", `/api/admin/schedules/${enc(id)}`, { active }),
+
   loginMethods: async () => (await r<{ methods: LoginMethodInfo[] }>("GET", "/api/admin/login-methods")).methods,
   providers: async () => (await r<{ providers: Provider[] }>("GET", "/api/admin/models")).providers,
   modelChoices: async () => (await r<{ models: ModelChoice[] }>("GET", "/api/admin/models/choices")).models,

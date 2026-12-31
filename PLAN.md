@@ -143,15 +143,14 @@ Built so far: local login + setup (CSRF, setup token), threads and runs (one act
 - Compose profile `standard`; contract suites in `hargent.testing` shared by memory and Redis/Postgres
 - Scheduler + schedules (8.4), event retention (9.3), Helm chart (18)
 - Scheduled Git sync of skills (with the scheduler)
-- Multitask `enqueue`: a message sent during a run is queued and starts when the active run ends
 - Per-user push stream for list-level events (new thread, title, status, new inbox item) so background and
   scheduled runs update the sidebar and inbox; add it to ARCHITECTURE.md 14.1 first
 - Done when: the same e2e suite passes on Postgres + Redis with two workers, and a scheduled run shows in the sidebar
 - In two parts, each with its own plan and pull request:
   - 9a: Postgres, Redis EventBus, `WorkerExecutor`, contract suites, compose profile `standard`; plan:
     docs/prompts/step-9a-postgres-redis-workers.md
-  - 9b: scheduler and schedules, scheduled Git sync, queued messages (`enqueue`), the per-user stream, event
-    retention, Helm chart; plan: docs/prompts/step-9b-scheduler-queue-live-lists.md
+  - 9b: scheduler and schedules, scheduled Git sync, the per-user stream, event retention, Helm chart; plan:
+    docs/prompts/step-9b-scheduler-live-lists.md
 
 ## 10. Then
 - OTLP telemetry (19.1)
@@ -179,6 +178,16 @@ Built so far: local login + setup (CSRF, setup token), threads and runs (one act
   message, *Cancel*, a red button named for the action), for every delete, uninstall, stop sharing and edit of
   an older message
 
+## Next version
+- Queued messages (multitask `enqueue`, 8.2): during a run the message box stays usable; a message sent then
+  shows as *Queued* under the answer (with a button to remove it) and starts when the run ends. One queued
+  message per thread; it waits while the thread waits for an approval.
+- Schedules with *Same chat for every run*: each time posts the task in the schedule's one chat, with the
+  earlier runs as context, instead of a new chat. Needs queued messages (a time that comes during a follow-up
+  waits for it); a new chat starts when the chat gets too long.
+
 ## Each step
 - Follow the layout and signatures in ARCHITECTURE.md; flag any deviation first and update the doc
-- E2E tests over HTTP, lint and typecheck green, browser check for UI changes, one commit per step
+- E2E tests over HTTP, lint and typecheck green, browser check for UI changes
+- One pull request per step; a large step is done in parts, one commit each, every commit with tests and
+  lint green

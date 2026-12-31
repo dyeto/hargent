@@ -103,6 +103,10 @@ class ExecutorConfig(_Strict):
     in_api: bool = False  # with `worker`: the API process also runs a worker
 
 
+class SchedulesConfig(_Strict):
+    enabled: bool = True  # users' schedules; off: none run and the chat hides them
+
+
 class HargentConfig(_Strict):
     default_model: str | None = None
     models: list[ModelProviderConfig] = Field(default_factory=list)
@@ -114,6 +118,7 @@ class HargentConfig(_Strict):
     skill_folders: list[str] = Field(default_factory=list)  # folders of skills, relative to this file
     plugins: PluginsConfig = Field(default_factory=PluginsConfig)
     executor: ExecutorConfig = Field(default_factory=ExecutorConfig)
+    schedules: SchedulesConfig = Field(default_factory=SchedulesConfig)
 
     def build_agents(self) -> list[Agent]:
         return [a.to_agent() for a in self.agents]
