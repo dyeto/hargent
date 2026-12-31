@@ -76,6 +76,11 @@ export type Skill = {
   version: number;
   updated_at: string | null;
   used_by: string[];
+  /** Git skills: synced automatically (null: only with Sync). */
+  sync_interval: "hourly" | "daily" | null;
+  /** The last sync (automatic or not) and why the last automatic one failed. */
+  last_synced_at: string | null;
+  last_sync_error: string | null;
 };
 export type SkillFileInfo = { path: string; size: number; is_binary: boolean };
 export type SkillDetail = Skill & { files: SkillFileInfo[] };
@@ -277,6 +282,8 @@ export const admin = {
   /** The skills `skills` at `path` in a Git repository, from the commit `sha` a preview read. */
   importSkills: async (body: GitSource & { skills: string[]; sha: string }) =>
     (await r<{ skills: SkillDetail[] }>("POST", "/api/admin/skills/import/git", body)).skills,
+  setSkillSyncInterval: async (name: string, interval: "hourly" | "daily" | null) =>
+    (await r<{ skill: SkillDetail }>("PUT", `/api/admin/skills/${enc(name)}/sync-interval`, { interval })).skill,
   syncSkill: (name: string) => r<{ skill: SkillDetail; changed: boolean }>("POST", `/api/admin/skills/${enc(name)}/sync`),
   skillFile: async (name: string, path: string) => {
     const res = await fetch(`/api/admin/skills/${enc(name)}/files/${path.split("/").map(enc).join("/")}`, { credentials: "same-origin" });

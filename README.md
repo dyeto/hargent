@@ -56,6 +56,7 @@ dies has its runs taken over by another one, continuing from the last checkpoint
 | `HARGENT_WORKER_IN_API` | with `worker`: the API process also runs a worker | `false` |
 | `HARGENT_WORKER_DRAIN_S` | on shutdown, how long a worker waits for its runs before handing them back | `30` |
 | `HARGENT_SCHEDULER_IN_API` | with `worker`: the API processes run the scheduler instead of `hargent scheduler` | unset |
+| `HARGENT_EVENT_RETENTION_RUNS` | each thread keeps the events of its last runs; older ones are deleted daily (the history stays) | `20` |
 
 - `local` runs the runs inside the one API process, on SQLite or Postgres. Run a single API process with it.
 - `worker` needs Postgres and Redis; any number of API processes and workers share the runs.
@@ -217,7 +218,8 @@ Hargent(
 ```
 
 Admins also write skills in **Settings → Skills**, upload them as a zip file, or import them from a Git
-repository (URL, ref, path, and an access token for a private one) and *Sync* them later; *Find skills* lists
+repository (URL, ref, path, and an access token for a private one) and *Sync* them later, or have them synced
+every hour or every day (*Sync automatically*; a failed sync keeps the skill and shows the error); *Find skills* lists
 what the zip or the repository holds, to check the ones to import. Skills and MCP servers can be added to an
 agent declared in code from its page; the code's own stay as they are. Agents cannot change their skills. Frontmatter `disable-model-invocation: true` keeps a skill out of the
 model's list. Git imports need the `git` command on the server and use `https` only in production.

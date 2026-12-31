@@ -17,7 +17,7 @@ from hargent.domain.agent import (
 )
 from hargent.domain.mcp import ApiKeySettings, OAuthSettings, OboSettings
 from hargent.domain.model_provider import ModelEntry, ProviderType
-from hargent.domain.skills import SkillRef
+from hargent.domain.skills import SkillRef, SyncInterval
 
 NAME = r"^[a-z0-9][a-z0-9_-]*$"
 
@@ -113,6 +113,10 @@ class SkillGitImport(SkillGitSource):
 
 class SkillEnabled(_Input):
     enabled: bool
+
+
+class SkillSyncInterval(_Input):
+    interval: SyncInterval | None  # None: only with Sync
 
 
 class AgentAdditionsInput(_Input):

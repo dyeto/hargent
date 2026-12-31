@@ -65,6 +65,7 @@ from hargent.plugins.service import PluginAdmin
 from hargent.runtime.models import DefaultModelProvider
 from hargent.runtime.registry import AgentRegistry
 from hargent.runtime.tools import DefaultToolProvider
+from hargent.schedules.jobs import TimedJobs
 from hargent.schedules.scheduler import SCHEDULER_LOCK, AlwaysHeld, Scheduler, SchedulerTimings
 from hargent.schedules.service import ScheduleService
 from hargent.skills.library import SkillLibrary, load_folders
@@ -307,6 +308,7 @@ class Hargent:
             leader(SCHEDULER_LOCK) if leader else AlwaysHeld(),
             timings=scheduler_timings,
             before_tick=sync.check,
+            jobs=TimedJobs(repos, skill_admin, sync.changed, retention_runs=s.event_retention_runs),
         )
 
         self.services = Services(

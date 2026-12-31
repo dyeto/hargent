@@ -354,6 +354,10 @@ class SkillRecord(Record, Base):
     user_invocable: Mapped[bool] = mapped_column(default=True)
     enabled: Mapped[bool] = mapped_column(default=True)
     version: Mapped[int] = mapped_column(default=1)
+    # Git skills: synced every hour or day (None: only with Sync); the last attempt and its error.
+    sync_interval: Mapped[str | None] = mapped_column(String(16), default=None)
+    last_synced_at: Mapped[datetime | None] = mapped_column(default=None)
+    last_sync_error: Mapped[str | None] = mapped_column(Text, default=None)
 
 
 class SkillFileRecord(Record, Base):

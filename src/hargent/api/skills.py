@@ -6,7 +6,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Query, Request, Response
 
-from hargent.admin.schemas import SkillEnabled, SkillGitImport, SkillGitSource, SkillInput
+from hargent.admin.schemas import SkillEnabled, SkillGitImport, SkillGitSource, SkillInput, SkillSyncInterval
 from hargent.api.admin import Admin
 from hargent.api.deps import services
 from hargent.skills.archive import MAX_ZIP_BYTES
@@ -73,6 +73,12 @@ async def sync_skill(name: str, request: Request, _: Admin) -> dict[str, Any]:
     result = await skills(request).sync(name)
     changed = result.pop("changed")
     return {"skill": result, "changed": changed}
+
+
+@router.put("/{name}/sync-interval")
+async def set_sync_interval(name: str, data: SkillSyncInterval, request: Request, _: Admin) -> dict[str, Any]:
+    """*Sync automatically* for a Git skill: `hourly`, `daily` or null (only with Sync)."""
+    return {"skill": await skills(request).set_sync_interval(name, data.interval)}
 
 
 @router.get("/{name}")

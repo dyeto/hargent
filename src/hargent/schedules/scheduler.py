@@ -10,6 +10,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from hargent.schedules.jobs import TimedJobs
 from hargent.schedules.service import ScheduleService
 
 log = logging.getLogger(__name__)
@@ -47,11 +48,13 @@ class Scheduler:
         *,
         timings: SchedulerTimings | None = None,
         before_tick: Callable[[], Awaitable[Any]] | None = None,
+        jobs: TimedJobs | None = None,
     ) -> None:
         self.schedules = schedules
         self.lock = lock
         self.timings = timings or SchedulerTimings()
         self.before_tick = before_tick
+        self.jobs = jobs
         self._task: asyncio.Task[None] | None = None
 
     async def start(self) -> None:
@@ -78,9 +81,11 @@ class Scheduler:
             await asyncio.sleep(self.timings.interval_s)
 
     async def tick(self) -> None:
-        """One check: admin changes first (agent access is current), then the due times."""
+        """One check: admin changes first (agent access is current), the timed jobs, then the due times."""
         if self.before_tick is not None:
             await self.before_tick()
+        if self.jobs is not None:
+            await self.jobs.run(self.schedules.clock())
         if not self.schedules.enabled:
             return
         for time in await self.schedules.repos.schedules.due(self.schedules.clock()):

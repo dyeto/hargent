@@ -64,6 +64,9 @@ class Settings(BaseSettings):
     # With `worker`: the API process also runs the scheduler (default: `hargent scheduler` does). With
     # `local` it always runs in the API process.
     scheduler_in_api: bool | None = None
+    # Events of each thread's last runs are kept (the history itself is read from checkpoints); older ones are
+    # deleted once a day.
+    event_retention_runs: int = 20
 
     @property
     def chat_show_usage_list(self) -> list[str] | None:

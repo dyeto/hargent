@@ -488,6 +488,8 @@ A schedule runs a task with an agent at the times of its cron, read in its time 
 
 One loop checks for due times every 30 s (`SchedulerTimings`, so tests use a short interval and a fake clock), in the one process holding the **leader lock**: a Postgres advisory lock held on its own connection, always held on SQLite. When that process stops, another takes over at its next check. Before each check the loop applies admin changes (`config_version`), so agent access is current.
 
+Each check also runs the **timed jobs**, schedules turned on or off: the Git skills due for *Sync automatically* (12), and once a day event retention (9.3).
+
 Each due `ScheduleRun` is handled with conditional updates (`pending → …`), so two processes never act twice on it:
 - **Triggered**: in one transaction, the thread and its pending run are created, the time is marked `triggered` with its `thread_id`, and the next pending time is planned; the run is submitted after the commit. A lost submission is recovered like any run (the worker reaper pushes unclaimed runs again; with `local`, runs left behind fail at the next start).
 - **Skipped** ("previous run still in progress"): the run the schedule last started, with the runs resuming it after approvals, is still pending, running or waiting for an answer. It ends when the approval is answered or the run is stopped (or when the inbox item expires, `HARGENT_INBOX_EXPIRY_S`). *Run now* is refused meanwhile.
@@ -549,7 +551,7 @@ Approval interrupts come from LangChain's `HumanInTheLoopMiddleware`: **one inte
 2. `seq` is assigned atomically by the database for every writer (executor, API for inbox and cancel events): `UPDATE threads SET last_seq = last_seq + 1 ... RETURNING last_seq` in the same transaction as the event insert.
 3. **Durable events** (lifecycle, tools, inbox, completed messages, state, usage) are stored in the database. **Token deltas** (`message.delta`, `reasoning.delta`, `tool.args.delta`) are batched (e.g. every 50 ms) and kept only in the EventBus replay buffer (Redis Streams with TTL, or memory); they carry the `seq` of the last durable event plus a `sub` index (cursor `seq.sub`), and `message.completed` carries the full text. A client reconnecting after the buffer expired rebuilds the message from `message.completed`.
 4. `GET /api/v1/threads/{id}/stream?since=<cursor>&channels=...` (SSE, `id: <cursor>` where the cursor is `seq` or `seq.sub`, event type inside the JSON data, heartbeat comments every 15 s). Reconnect with `Last-Event-ID`; the server merges stored events with the replay buffer in cursor order, then streams live events.
-5. Replay: durable events of the last N runs per thread are kept (configurable retention); older history is read from checkpoints.
+5. Retention: the durable events of each thread's last `HARGENT_EVENT_RETENTION_RUNS` runs (20) are kept; once a day the scheduler deletes the older ones. The history is read from checkpoints, so it stays complete. A stream asked from an older cursor goes on from what is kept (and from what the replay buffer still holds); the chat loads the messages on connect.
 6. EventBus implementations: in-process (fan-out to every subscriber) and Redis. Both pass the same contract suite.
 7. Redis: one stream per thread (`{prefix}:events:{thread_id}`) is the replay buffer and holds every event, token deltas included: at most 5,000 entries, kept one hour after the thread's last event. One reading connection per process does a blocking read over the threads it watches and fans the entries out to its subscribers, whatever the number of open SSE connections. A slow subscriber is dropped as in memory; the client reconnects and replays.
 8. **The user's stream** (`GET /api/v1/me/stream`, SSE) keeps the thread list and the inbox current when runs happen elsewhere (schedules, another tab, another device). `EventLog` turns the thread events that change the list (`thread.updated`, `run.*` lifecycle) into `thread.updated` with the thread as it is now, and forwards `inbox.created`, `inbox.resolved`, `inbox.expired` (with the thread and the item); creating and deleting a thread send `thread.created` and `thread.deleted`. They go to the owner only, through `publish_user`: in memory a fan-out; on Redis a pub/sub channel per user (`{prefix}:user:{user_id}`), which each process with user streams receives through one pattern subscription. There is no replay: the stream says `ready` once subscribed and the chat loads its lists then, on every (re)connection. A slow reader's stream ends, and when a process loses its Redis subscription it ends its user streams: the browsers connect again and reload, so a missed event is never silently lost.
@@ -638,7 +640,7 @@ Tools bound into a cached graph must not hold a session. Hargent therefore creat
 
 A skill is a folder in the Agent Skills format: `SKILL.md` (frontmatter `name` and `description`, then instructions) and supporting files.
 
-- Sources: editor in the admin console, zip upload, Git import (`repo`, `ref`, `path`, optional token; *Sync* fetches the ref again), `skill_folders` in `hargent.yaml` or code (read-only), plugins.
+- Sources: editor in the admin console, zip upload, Git import (`repo`, `ref`, `path`, optional token; *Sync* fetches the ref again; *Sync automatically*: off, every hour or every day, run by the scheduler with the same code, the skill keeping `last_synced_at` and the `last_sync_error` of a failed attempt, which leaves it as it was until the next time), `skill_folders` in `hargent.yaml` or code (read-only), plugins.
 - Validation: `name` (lowercase letters, digits, `-`; at most 64; the folder name) and `description` (at most 1,024) required; frontmatter `disable-model-invocation: true` (only the user chooses it) and `user-invocable: false` (not in the `/` list) are used, other fields are kept and ignored; normalized paths (no absolute paths, `..` or links); at most 200 files, 1 MB per file, 10 MB per skill.
 - Git: `git clone --depth 1` on the server into a temporary folder, deleted after the import; `https://` only in production, other Git protocols off; no submodules, no LFS, links refused; 60 s and 50 MB per clone; no password prompt; the token is passed outside the URL and never logged. Repository content is only read.
 - Storage: `Skill` + `SkillFile` (every file, in the database). A change bumps `version` and rebuilds the agents using the skill.
@@ -760,7 +762,7 @@ Base path `/api`. OpenAPI generated by FastAPI; TypeScript and Python clients ge
 
 ### 14.2 Admin API (`/api/admin`)
 
-CRUD + test endpoints for: `agents` (+ versions, publish, `additions` for agents declared in code), `mcp-servers` (+ `test`, `tools`), `skills` (+ `import/git`, `import/zip`, each with `preview`; `sync`, `files`), `plugins` (+ `catalog`, `install`, `update`, `enabled`), `models` (+ `test`), `users`, `groups`, `acl` (agent access), `api-keys`, `schedules` (everyone's; `PATCH` pauses or resumes), `audit` (query), `settings`, `usage` (per user/agent/model).
+CRUD + test endpoints for: `agents` (+ versions, publish, `additions` for agents declared in code), `mcp-servers` (+ `test`, `tools`), `skills` (+ `import/git`, `import/zip`, each with `preview`; `sync`, `sync-interval`, `files`), `plugins` (+ `catalog`, `install`, `update`, `enabled`), `models` (+ `test`), `users`, `groups`, `acl` (agent access), `api-keys`, `schedules` (everyone's; `PATCH` pauses or resumes), `audit` (query), `settings`, `usage` (per user/agent/model).
 
 ### 14.3 Other surfaces
 
@@ -877,6 +879,7 @@ Storage and execution settings:
 | `HARGENT_SCHEDULES_ENABLED` | users' schedules (`schedules.enabled` in `hargent.yaml`) | `true` |
 | `HARGENT_SCHEDULES_PER_USER` | schedules one user can have | `20` |
 | `HARGENT_SCHEDULES_MIN_INTERVAL_S` | a cron firing more often is refused | `300` |
+| `HARGENT_EVENT_RETENTION_RUNS` | each thread keeps the events of its last runs (older ones are deleted daily; the history stays) | `20` |
 
 `postgresql://`, `postgres://` and `postgresql+psycopg://` are accepted; another driver (`postgresql+asyncpg://`)
 stops startup with the URL to use. Optional extras: `hargent[postgres]` (psycopg, psycopg-pool,

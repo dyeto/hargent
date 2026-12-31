@@ -458,6 +458,33 @@ class SqlEventRepo(_Repo):
             )
             await s.flush()
 
+    async def prune(self, keep_runs: int) -> int:
+        deleted = 0
+        async with self.uow.session() as s:
+            threads = await s.scalars(
+                select(t.Run.thread_id)
+                .where(t.Run.tenant_id == self.tenant_id)
+                .group_by(t.Run.thread_id)
+                .having(func.count() > keep_runs)
+            )
+            for thread_id in list(threads):
+                kept = (
+                    select(t.Run.id)
+                    .where(t.Run.thread_id == thread_id)
+                    .order_by(t.Run.created_at.desc())
+                    .limit(keep_runs)
+                    .scalar_subquery()
+                )
+                in_kept = (t.Event.thread_id == thread_id, t.Event.run_id.in_(kept))
+                oldest = await s.scalar(select(func.min(t.Event.seq)).where(*in_kept))
+                if oldest is None:
+                    continue
+                result = await s.execute(
+                    delete(t.Event).where(t.Event.thread_id == thread_id, t.Event.seq < oldest)
+                )
+                deleted += result.rowcount or 0  # type: ignore[attr-defined]
+        return deleted
+
     async def list_after(self, thread_id: str, after_seq: int, limit: int = 5000) -> list[d.Event]:
         async with self.uow.session() as s:
             rows = await s.scalars(
