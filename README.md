@@ -114,7 +114,8 @@ uv run hargent serve --app main:app
   approval only when listed in `approval=[...]`.
 - `builtin_tools` turns built-in tools on or off: `todos` (todo list) and `files` (`ls`, `read_file`,
   `write_file`, `edit_file`, `delete`, `glob`, `grep`), each `True` (default), or a list of tool names.
-  `read_file` is always kept: large tool results are stored as files.
+  `read_file` is always kept: large tool results are stored as files. `schedules` (off by default):
+  users make, list and pause their schedules by asking the agent; creating and pausing ask for approval.
 
 ### Per-user MCP servers
 
@@ -402,6 +403,11 @@ weekdays, every week, every hour, or a cron), in your time zone. Each run starts
 clock; you can follow up in it like in any chat. *Run now* starts one at once. A time comes while the last
 run still waits for an approval: it is skipped. A schedule whose agent you can no longer use pauses, with the
 reason. Admins see every schedule in Settings → Schedules and can pause them.
+
+An agent with the `schedules` built-in tools (`builtin_tools: {schedules: true}`, or the *Schedules* toggle in
+Settings → Agents) makes one from a description: "every Monday at 9, summarise my tickets". It asks for what
+is missing, then shows the schedule in words for your approval. *Describe it*, next to *New schedule*, opens
+a chat with such an agent.
 
 | Setting | Values | Default |
 |---|---|---|

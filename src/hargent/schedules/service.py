@@ -42,18 +42,18 @@ class ScheduleService:
     # --- the user's schedules ----------------------------------------------------------------------
 
     async def list(self, principal: Principal) -> list[Schedule]:
-        self._check_enabled()
+        self.check_enabled()
         return await self.repos.schedules.list(principal.id)
 
     async def get(self, principal: Principal, schedule_id: str) -> Schedule:
-        self._check_enabled()
+        self.check_enabled()
         schedule = await self.repos.schedules.get(schedule_id)
         if schedule is None or schedule.owner_id != principal.id:
             raise NotFound("Schedule not found", code="schedule_not_found")
         return schedule
 
     async def get_by_name(self, principal: Principal, name: str) -> Schedule:
-        self._check_enabled()
+        self.check_enabled()
         schedule = await self.repos.schedules.get_by_name(principal.id, name)
         if schedule is None:
             raise NotFound(f"You have no schedule named '{name}'", code="schedule_not_found")
@@ -70,12 +70,11 @@ class ScheduleService:
         timezone: str,
         active: bool = True,
     ) -> Schedule:
-        self._check_enabled()
-        name = self._check_text(name, task)
+        self.check_enabled()
+        name = self.check_text(name, task)
         cron.check(cron_expr, timezone, self.min_interval_s)
-        await self._check_agent(principal, agent)
-        if await self.repos.schedules.count_for_owner(principal.id) >= self.per_user:
-            raise Conflict(f"You can have at most {self.per_user} schedules", code="schedule_limit")
+        await self.check_agent(principal, agent)
+        await self.check_room(principal, name)
         async with self.repos.transaction():
             try:
                 schedule = await self.repos.schedules.create(
@@ -99,15 +98,15 @@ class ScheduleService:
         schedule = await self.get(principal, schedule_id)
         fields = {k: v for k, v in changes.items() if v is not None and k != "active"}
         merged = schedule.model_copy(update=fields)
-        self._check_text(merged.name, merged.task)
+        self.check_text(merged.name, merged.task)
         if "cron" in fields or "timezone" in fields:
             cron.check(merged.cron, merged.timezone, self.min_interval_s)
         if "agent" in fields:
-            await self._check_agent(principal, merged.agent)
+            await self.check_agent(principal, merged.agent)
         active = changes.get("active")
         resumed = active is True and schedule.status == "paused"
         if resumed:
-            await self._check_agent(principal, merged.agent)
+            await self.check_agent(principal, merged.agent)
         if active is not None:
             fields["status"] = "active" if active else "paused"
             fields["paused_reason"] = None
@@ -164,12 +163,12 @@ class ScheduleService:
     # --- admins --------------------------------------------------------------------------------------
 
     async def all(self) -> list[Schedule]:
-        self._check_enabled()
+        self.check_enabled()
         return await self.repos.schedules.list()
 
     async def set_active(self, schedule_id: str, active: bool) -> Schedule:
         """Pause or resume anyone's schedule (admins)."""
-        self._check_enabled()
+        self.check_enabled()
         schedule = await self.repos.schedules.get(schedule_id)
         if schedule is None:
             raise NotFound("Schedule not found", code="schedule_not_found")
@@ -265,14 +264,21 @@ class ScheduleService:
             raise NotFound("The schedule's owner is gone", code="user_not_found")
         return owner.to_principal(await self.repos.groups.of_user(owner.id))
 
-    async def _check_agent(self, principal: Principal, agent: str) -> None:
+    async def check_agent(self, principal: Principal, agent: str) -> None:
         registry = self.runs.agents
         registry.get(agent)  # unknown: not found
         if agent in registry.disabled:
             raise Forbidden("This agent is disabled", code="agent_disabled")
         await self.runs.check_use(principal, agent)
 
-    def _check_text(self, name: str, task: str) -> str:
+    async def check_room(self, principal: Principal, name: str) -> None:
+        """The user has room for one more schedule, and none named `name`."""
+        if await self.repos.schedules.get_by_name(principal.id, name) is not None:
+            raise _name_taken(name)
+        if await self.repos.schedules.count_for_owner(principal.id) >= self.per_user:
+            raise Conflict(f"You can have at most {self.per_user} schedules", code="schedule_limit")
+
+    def check_text(self, name: str, task: str) -> str:
         name = name.strip()
         if not name or len(name) > NAME_LENGTH:
             raise HargentError(
@@ -282,7 +288,7 @@ class ScheduleService:
             raise HargentError("A schedule needs a task (the message sent to the agent)", code="invalid_task")
         return name
 
-    def _check_enabled(self) -> None:
+    def check_enabled(self) -> None:
         if not self.enabled:
             raise Forbidden("Schedules are turned off on this server", code="schedules_disabled")
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import aclosing
 from datetime import UTC, datetime, timedelta
 
@@ -10,6 +11,7 @@ import pytest
 
 from hargent import Agent, Hargent, HumanInTheLoop, McpServer
 from hargent.config.settings import Settings
+from hargent.domain.agent import BuiltinTools
 from hargent.schedules import cron
 from hargent.schedules.scheduler import SchedulerTimings
 from hargent.tools import mcp_tools
@@ -348,3 +350,103 @@ async def test_where_the_scheduler_runs_with_workers(make_app, tmp_path, backend
     finally:
         for h in reversed(started):
             await h.stop()
+
+
+# --- schedules from the chat ------------------------------------------------------------------------
+
+
+def scheduling_agents() -> list[Agent]:
+    return [Agent(name="a", builtin_tools=BuiltinTools(schedules=True)), Agent(name="plain")]
+
+
+async def ask(api, text: str) -> tuple[str, list[dict]]:
+    """Send `text` to agent `a` in a new chat (the browser's time zone is Europe/Paris); the run's events."""
+    r = await api.post("/api/v1/threads", {"agent": "a", "message": text, "timezone": "Europe/Paris"})
+    assert r.status_code == 201, r.text
+    thread_id = r.json()["thread"]["id"]
+    return thread_id, await api.events(thread_id, run_ended)
+
+
+def tool_result(events: list[dict]) -> str:
+    result = next(e for e in events if e["type"] in ("tool.completed", "tool.failed"))
+    return result["data"]["message"]["content"]
+
+
+async def answer(api, thread_id: str, events: list[dict], decision: str) -> list[dict]:
+    item = next(e for e in events if e["type"] == "inbox.created")["data"]
+    r = await api.post(
+        f"/api/v1/threads/{thread_id}/inbox", {"answers": [{"item_id": item["item_id"], "type": decision}]}
+    )
+    assert r.status_code == 200, r.text
+    return await api.events(thread_id, run_ended, since=str(events[-1]["seq"]))
+
+
+async def test_an_agent_creates_lists_and_pauses_schedules_after_approval(make_app):
+    async with running(make_app(scheduling_agents())) as (api, _):
+        agents = {a["name"]: a["schedules"] for a in (await api.get("/api/v1/agents")).json()["agents"]}
+        assert agents == {"a": True, "plain": False}
+        tools = {t["name"] for t in (await api.get("/api/v1/agents/a/tools")).json()["tools"]}
+        assert {"create_schedule", "list_schedules", "pause_schedule"} <= tools
+        tools = {t["name"] for t in (await api.get("/api/v1/agents/plain/tools")).json()["tools"]}
+        assert not tools & {"create_schedule", "list_schedules", "pause_schedule"}
+
+        create = {"name": "Weekly summary", "task": "Summarize my tickets", "cron": "0 9 * * 1"}
+        thread_id, events = await ask(api, f"/tool create_schedule {json.dumps(create)}")
+        assert events[-1]["type"] == "run.interrupted"
+        item = next(e for e in events if e["type"] == "inbox.created")["data"]
+        assert item["message"].startswith("Weekly summary · Mondays at 09:00, Europe/Paris · next: Mon ")
+        assert (await api.get("/api/v1/schedules")).json()["schedules"] == []  # nothing before approval
+
+        events = await answer(api, thread_id, events, "approve")
+        assert events[-1]["type"] == "run.completed"
+        assert tool_result(events).startswith("Created the schedule 'Weekly summary': Mondays at 09:00")
+        [schedule] = (await api.get("/api/v1/schedules")).json()["schedules"]
+        assert (schedule["agent"], schedule["timezone"], schedule["task"]) == (
+            "a",
+            "Europe/Paris",
+            create["task"],
+        )
+
+        # Invalid ones come back as errors the agent explains; nothing is asked.
+        for args, error_text in [
+            ({**create, "name": "weekly SUMMARY"}, "You already have a schedule named 'weekly SUMMARY'"),
+            ({**create, "name": "Spam", "cron": "* * * * *"}, "runs more often than once every 5 minutes"),
+            ({**create, "name": "Bad", "cron": "every monday"}, "is not a cron expression"),
+            ({**create, "name": "Other", "agent": "nobody"}, "Agent 'nobody' not found"),
+        ]:
+            _, events = await ask(api, f"/tool create_schedule {json.dumps(args)}")
+            assert events[-1]["type"] == "run.completed"
+            assert error_text in tool_result(events)
+
+        # Only the user's own schedules are listed.
+        bob, _ = await signed_in(api, "bob@example.com", PASSWORD)
+        async with aclosing(bob.client):
+            assert (await bob.post("/api/v1/schedules", body(name="Bob's"))).status_code == 201
+        _, events = await ask(api, "/tool list_schedules {}")
+        listed = tool_result(events)
+        assert "Weekly summary: Mondays at 09:00 (Europe/Paris)" in listed and "Bob's" not in listed
+
+        thread_id, events = await ask(api, '/tool pause_schedule {"name": "weekly summary"}')
+        item = next(e for e in events if e["type"] == "inbox.created")["data"]
+        assert item["message"] == "Pause 'Weekly summary' · Mondays at 09:00, Europe/Paris"
+        events = await answer(api, thread_id, events, "reject")
+        assert tool_result(events) == "The user did not pause the schedule."
+        thread_id, events = await ask(api, '/tool pause_schedule {"name": "weekly summary"}')
+        events = await answer(api, thread_id, events, "approve")
+        assert tool_result(events).startswith("Paused the schedule 'Weekly summary'")
+        [schedule] = (await api.get("/api/v1/schedules")).json()["schedules"]
+        assert schedule["status"] == "paused"
+
+
+async def test_no_schedule_tools_while_schedules_are_off(make_app, tmp_path):
+    settings = Settings(
+        data_dir=tmp_path / "data", default_model="fake", schedules_enabled=False, _env_file=None
+    )
+    async with running(make_app(scheduling_agents(), settings=settings)) as (api, _):
+        [a] = [a for a in (await api.get("/api/v1/agents")).json()["agents"] if a["name"] == "a"]
+        assert a["schedules"] is False
+        tools = {t["name"] for t in (await api.get("/api/v1/agents/a/tools")).json()["tools"]}
+        assert not tools & {"create_schedule", "list_schedules", "pause_schedule"}
+        _, events = await ask(api, "/tools")
+        text = "".join(e["data"]["delta"] for e in events if e["type"] == "message.delta")
+        assert "create_schedule" not in text

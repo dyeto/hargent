@@ -12,7 +12,10 @@ ToolSource = Literal["mcp", "code", "builtin"]
 BUILTIN_TOOLS: dict[str, list[str]] = {
     "todos": ["write_todos"],
     "files": ["ls", "read_file", "write_file", "edit_file", "delete", "glob", "grep"],
+    "schedules": ["create_schedule", "list_schedules", "pause_schedule"],
 }
+# Built-in tools Hargent binds into the graph itself (the agent framework provides the others).
+HARGENT_BUILTIN = {"schedules"}
 # Required by the file tools: large tool results are stored as files and read back.
 REQUIRED_BUILTIN = {"files": ["read_file"]}
 # Tools the agent framework adds, hidden unless the feature is on: `task` (subagents), `execute` (sandbox).

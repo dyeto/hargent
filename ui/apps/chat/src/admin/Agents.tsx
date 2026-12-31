@@ -282,6 +282,13 @@ export function AgentForm({ name }: { name?: string }) {
               disabled={readOnly}
               onChange={(on) => update({ builtin_tools: { ...form.builtin_tools, files: on ? true : ["read_file"] } })}
             />
+            <Toggle
+              label="Schedules"
+              hint="create_schedule, list_schedules, pause_schedule: users make and pause their schedules by asking this agent. Creating and pausing ask for approval."
+              checked={form.builtin_tools.schedules === true || (Array.isArray(form.builtin_tools.schedules) && form.builtin_tools.schedules.length > 0)}
+              disabled={readOnly}
+              onChange={(on) => update({ builtin_tools: { ...form.builtin_tools, schedules: on } })}
+            />
           </div>
           <Field
             label="Large tool results"

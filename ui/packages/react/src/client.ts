@@ -31,6 +31,9 @@ export class HargentApiError extends Error {
   }
 }
 
+/** The browser's IANA time zone, sent with each message (schedule tools use it). */
+const timezone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+
 function readCookie(name: string): string | undefined {
   if (typeof document === "undefined") return undefined;
   const match = document.cookie.split("; ").find((c) => c.startsWith(`${name}=`));
@@ -103,7 +106,7 @@ export class HargentClient {
     );
   /** `skills`: chosen with `/`, added to the chat before the message. */
   createThread = (agent: string, message?: string, model?: string | null, skills: string[] = []) =>
-    this.request<{ thread: Thread; run?: Run }>("POST", "/api/v1/threads", { agent, message, model, skills });
+    this.request<{ thread: Thread; run?: Run }>("POST", "/api/v1/threads", { agent, message, model, skills, timezone: timezone() });
   /** Model of the thread's next runs; null → the agent's default. */
   /** Move the thread to its agent's latest version. */
   upgradeThread = async (id: string) =>
@@ -132,7 +135,7 @@ export class HargentClient {
 
   // runs and inbox
   send = (threadId: string, message: string, skills: string[] = []) =>
-    this.request<{ run: Run }>("POST", `/api/v1/threads/${threadId}/runs`, { message, skills });
+    this.request<{ run: Run }>("POST", `/api/v1/threads/${threadId}/runs`, { message, skills, timezone: timezone() });
   editMessage = (threadId: string, messageId: string, content: string) =>
     this.request<{ run: Run }>("POST", `/api/v1/threads/${threadId}/messages/${messageId}/edit`, { content });
   regenerate = (threadId: string) => this.request<{ run: Run }>("POST", `/api/v1/threads/${threadId}/regenerate`, {});

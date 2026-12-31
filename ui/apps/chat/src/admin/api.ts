@@ -43,7 +43,7 @@ export type McpServer = {
 export type McpToolInfo = { name: string; title: string; description: string; tags: string[] };
 
 export type McpRef = { server: string; include: string[]; exclude: string[]; approval: string[] | null };
-export type BuiltinTools = { todos: boolean | string[]; files: boolean | string[] };
+export type BuiltinTools = { todos: boolean | string[]; files: boolean | string[]; schedules?: boolean | string[] };
 export type ContextSpec = { large_result_tokens: number | null };
 export type LimitsSpec = { max_steps: number | null; timeout_s: number | null };
 export type AgentSpec = {

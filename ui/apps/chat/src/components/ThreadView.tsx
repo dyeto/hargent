@@ -36,7 +36,7 @@ import {
 import { createContext, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { client } from "../client";
 import { formatCost, formatCount } from "../lib/format";
-import { useShortcuts } from "../lib/shortcuts";
+import { focusMessageBox, useShortcuts } from "../lib/shortcuts";
 import { ToolsContext } from "../lib/tools";
 import { ConnectCard } from "./Connect";
 import { MarkdownText } from "./Markdown";
@@ -57,9 +57,11 @@ type Props = {
   onCreated: (id: string) => void;
   /** Title or status of the open thread changed (pushed by its event stream). */
   onThreadChange: (thread: Thread) => void;
+  /** Text put in the message box of a new chat, not sent. */
+  draft?: string | null;
 };
 
-export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, onThreadChange }: Props) {
+export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, onThreadChange, draft }: Props) {
   const thread = useHargentThread(client, threadId);
   const current = thread.state.thread;
   const agentName = current?.agent_id ?? agent;
@@ -144,6 +146,7 @@ export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, 
                 agentInfo={agentInfo}
                 sendError={sendError}
                 skillMenu={skillMenu}
+                draft={draft}
                 pickers={
                   <>
                     {agents.length > 1 && (
@@ -281,7 +284,19 @@ export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, 
   );
 }
 
-function Welcome(props: { agentInfo: AgentInfo | undefined; sendError: string | null; pickers: ReactNode; skillMenu: SkillMenuProps }) {
+function Welcome(props: {
+  agentInfo: AgentInfo | undefined;
+  sendError: string | null;
+  pickers: ReactNode;
+  skillMenu: SkillMenuProps;
+  draft?: string | null;
+}) {
+  const aui = useAui();
+  useEffect(() => {
+    if (!props.draft) return;
+    aui.composer.setText(props.draft);
+    focusMessageBox();
+  }, [props.draft]);
   return (
     <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-4">
       <div className="w-full max-w-3xl">

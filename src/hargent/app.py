@@ -300,6 +300,7 @@ class Hargent:
             per_user=s.schedules_per_user,
             min_interval_s=s.schedules_min_interval_s,
         )
+        tool_provider.schedules = schedules
         leader = getattr(repos, "leader_lock", None)
         scheduler = Scheduler(
             schedules,

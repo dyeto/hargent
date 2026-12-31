@@ -32,6 +32,7 @@ class CreateThread(BaseModel):
     message: str | None = None
     model: str | None = None  # one of the agent's `allowed_models`; None → its default model
     skills: list[str] = Field(default_factory=list)  # chosen with `/`, added before the message
+    timezone: str | None = Field(default=None, max_length=64)  # the browser's IANA time zone
 
 
 class UpdateThread(BaseModel):
@@ -45,6 +46,7 @@ class CreateRun(BaseModel):
     multitask: Literal["reject"] = "reject"
     client_capabilities: list[str] = Field(default_factory=list)
     skills: list[str] = Field(default_factory=list)  # chosen with `/`, added before the message
+    timezone: str | None = Field(default=None, max_length=64)  # the browser's IANA time zone (schedule tools)
 
 
 class SetFeedback(BaseModel):
@@ -122,6 +124,15 @@ async def agents(request: Request, p: CurrentPrincipal) -> dict[str, Any]:
     def choice(ref: str) -> dict[str, str]:
         return {"ref": ref, "title": titles.get(ref, ref)}
 
+    def schedules(a: Any) -> bool:
+        """The agent can create schedules (*Describe it* opens a chat with it)."""
+        builtin = a.spec.builtin_tools
+        return (
+            svc.schedules.enabled
+            and builtin is not None
+            and "create_schedule" in builtin.enabled_in("schedules")
+        )
+
     return {
         "agents": [
             {
@@ -133,6 +144,7 @@ async def agents(request: Request, p: CurrentPrincipal) -> dict[str, Any]:
                 "starters": a.starters,
                 "model": choice(svc.runs.default_model_of(a)),
                 "allowed_models": [choice(ref) for ref in a.allowed_models],
+                "schedules": schedules(a),
             }
             for a in svc.agents.visible(await svc.policy.filter(p, "agent", "use"))
         ]
@@ -174,7 +186,9 @@ async def create_thread(body: CreateThread, request: Request, p: CurrentPrincipa
     thread = await svc.runs.create_thread(p, body.agent, body.title, body.model)
     out: dict[str, Any] = {"thread": _thread(thread)}
     if body.message:
-        out["run"] = _run(await svc.runs.start_run(p, thread.id, body.message, skills=body.skills))
+        out["run"] = _run(
+            await svc.runs.start_run(p, thread.id, body.message, skills=body.skills, timezone=body.timezone)
+        )
     return out
 
 
@@ -386,7 +400,7 @@ async def create_run(
     thread_id: str, body: CreateRun, request: Request, p: CurrentPrincipal
 ) -> dict[str, Any]:
     run = await services(request).runs.start_run(
-        p, thread_id, body.message, body.client_capabilities, body.skills
+        p, thread_id, body.message, body.client_capabilities, body.skills, timezone=body.timezone
     )
     return {"run": _run(run)}
 

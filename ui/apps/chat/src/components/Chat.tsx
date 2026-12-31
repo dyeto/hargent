@@ -22,6 +22,7 @@ export function Chat({ onSignOut }: { onSignOut: () => void }) {
   const [sidebar, setSidebar] = useState(() => !isNarrow());
   const [sharing, setSharing] = useState<string | null>(null); // thread whose Share dialog is open
   const [schedulesEnabled, setSchedulesEnabled] = useState(false);
+  const [draft, setDraft] = useState<string | null>(null); // message box text of the next new chat
   const path = usePath();
   const onSchedules = schedulesEnabled && (path === "/schedules" || path.startsWith("/schedules/"));
 
@@ -46,6 +47,7 @@ export function Chat({ onSignOut }: { onSignOut: () => void }) {
   }, [reload]);
 
   const select = (id: string | null) => {
+    setDraft(null);
     navigate(id);
     if (isNarrow()) setSidebar(false);
   };
@@ -61,6 +63,7 @@ export function Chat({ onSignOut }: { onSignOut: () => void }) {
     "focus-message": focusMessageBox,
   });
   const created = (id: string) => {
+    setDraft(null);
     navigate(id);
     void reload();
   };
@@ -170,6 +173,11 @@ export function Chat({ onSignOut }: { onSignOut: () => void }) {
                 void reload();
                 select(id);
               }}
+              onDescribe={(name) => {
+                setAgent(name);
+                setDraft("Create a schedule: ");
+                navigate(null);
+              }}
             />
           ) : (
             <ThreadView
@@ -180,6 +188,7 @@ export function Chat({ onSignOut }: { onSignOut: () => void }) {
               onAgentChange={setAgent}
               onCreated={created}
               onThreadChange={changed}
+              draft={current ? null : draft}
             />
           )}
         </div>

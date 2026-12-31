@@ -148,6 +148,8 @@ export type AgentInfo = {
   model: ModelChoice;
   /** Models users may pick per thread; empty → no model picker. */
   allowed_models: ModelChoice[];
+  /** The agent can create schedules for the user (the `schedules` built-in tools). */
+  schedules?: boolean;
 };
 
 /** A model as users see it: its reference and its title. */

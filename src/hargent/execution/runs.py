@@ -148,19 +148,24 @@ class RunService:
         text: str,
         client_capabilities: list[str] | None = None,
         skills: list[str] | None = None,
+        timezone: str | None = None,
     ) -> Run:
         """`skills`: skills the user chose with `/`. Each one not yet in the conversation the model sees
-        is added before the message; the message lists them all."""
+        is added before the message; the message lists them all. `timezone`: the user's, for the tools."""
         thread = await self.thread_for(principal, thread_id, "update")
         if thread.status == "interrupted":
             raise Conflict("Answer or cancel the pending inbox items first", code="thread_interrupted")
         await self.check_use(principal, thread.agent_id)
         chosen, added = await self._chosen_skills(thread, skills or [])
         message = user_message(text, chosen)
-        run = await self._create_run(
-            thread,
-            input={"message": message, "skills": added, "client_capabilities": client_capabilities or []},
-        )
+        run_input: dict[str, Any] = {
+            "message": message,
+            "skills": added,
+            "client_capabilities": client_capabilities or [],
+        }
+        if timezone:
+            run_input["timezone"] = timezone
+        run = await self._create_run(thread, input=run_input)
         for skill in added:
             await self.events.append(thread.id, "message.completed", {"message": skill}, run_id=run.id)
         await self.events.append(thread.id, "message.completed", {"message": message}, run_id=run.id)
@@ -554,6 +559,20 @@ class RunRunner:
             return self.max_steps, self.timeout_s
         return limits.max_steps or self.max_steps, limits.timeout_s or self.timeout_s
 
+    async def _timezone(self, run: Run) -> str | None:
+        """The time zone the chat sent with the message this run answers (a resumed run looks at the run it
+        resumes)."""
+        current: Run | None = run
+        for _ in range(20):
+            if current is None:
+                return None
+            if tz := (current.input or {}).get("timezone"):
+                return str(tz)
+            if current.parent_run_id is None:
+                return None
+            current = await self.repos.runs.get(current.parent_run_id)
+        return None
+
     async def _execute(
         self,
         run: Run,
@@ -575,6 +594,7 @@ class RunRunner:
             agent=thread.agent_id,
             model=run.model or "",
             client_capabilities=frozenset(capabilities),
+            timezone=await self._timezone(run),
         )
         config = {
             "configurable": {"thread_id": thread.id},

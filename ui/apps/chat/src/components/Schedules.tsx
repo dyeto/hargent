@@ -1,5 +1,5 @@
 import { HargentApiError, type AgentInfo, type Schedule, type ScheduleInput, type ScheduleTime } from "@hargent/react";
-import { Clock, Pause, Pencil, Play, Plus, Trash2 } from "lucide-react";
+import { Clock, MessageSquarePlus, Pause, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Badge, ErrorText, Field, input, List, message, PageHeader, primary, secondary, select, Toggle } from "../admin/ui";
 import { client } from "../client";
@@ -24,13 +24,20 @@ export function formatTime(iso: string | null, zone: string): string {
 }
 
 /** Scheduled: `/schedules`, `/schedules/new`, `/schedules/<id>`, `/schedules/<id>/edit`. */
-export function Schedules({ path, agents, onOpenChat }: { path: string; agents: AgentInfo[]; onOpenChat: (id: string) => void }) {
+export function Schedules(props: {
+  path: string;
+  agents: AgentInfo[];
+  onOpenChat: (id: string) => void;
+  /** *Describe it*: a new chat with this agent, "Create a schedule: " in its message box. */
+  onDescribe: (agent: string) => void;
+}) {
+  const { path, agents, onOpenChat } = props;
   const [, , id, action] = path.split("/").map(decodeURIComponent);
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto w-full max-w-3xl px-6 pt-14 pb-8">
         {!id ? (
-          <ScheduleList agents={agents} onOpenChat={onOpenChat} />
+          <ScheduleList agents={agents} onOpenChat={onOpenChat} onDescribe={props.onDescribe} />
         ) : id === "new" ? (
           <ScheduleForm agents={agents} />
         ) : action === "edit" ? (
@@ -80,7 +87,9 @@ function useActions(onOpenChat: (id: string) => void, reload: () => unknown, set
   };
 }
 
-function ScheduleList({ agents, onOpenChat }: { agents: AgentInfo[]; onOpenChat: (id: string) => void }) {
+function ScheduleList(props: { agents: AgentInfo[]; onOpenChat: (id: string) => void; onDescribe: (agent: string) => void }) {
+  const { agents, onOpenChat } = props;
+  const describer = agents.find((a) => a.schedules);
   const [schedules, setSchedules] = useState<Schedule[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const reload = useCallback(() => client.schedules().then(setSchedules, (e) => setError(message(e))), []);
@@ -94,9 +103,20 @@ function ScheduleList({ agents, onOpenChat }: { agents: AgentInfo[]; onOpenChat:
       <PageHeader
         title="Scheduled"
         action={
-          <button className={`${primary} flex items-center gap-1`} onClick={() => go("/schedules/new")}>
-            <Plus className="size-4" /> New schedule
-          </button>
+          <div className="flex gap-2">
+            {describer && (
+              <button
+                className={`${secondary} flex items-center gap-1`}
+                title={`Describe the schedule to ${describer.title || describer.name} in a new chat`}
+                onClick={() => props.onDescribe(describer.name)}
+              >
+                <MessageSquarePlus className="size-4" /> Describe it
+              </button>
+            )}
+            <button className={`${primary} flex items-center gap-1`} onClick={() => go("/schedules/new")}>
+              <Plus className="size-4" /> New schedule
+            </button>
+          </div>
         }
       >
         <p className="mt-1 text-sm text-zinc-500">Tasks an agent runs for you at set times. Each run starts a new chat.</p>
