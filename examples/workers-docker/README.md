@@ -60,6 +60,11 @@ the run and continues from the last checkpoint: the chat drops the unfinished an
 *Scheduled* in the chat (or *Describe it*) set to *Every day at* the next minute: within about 30 s of that
 time its chat appears in the sidebar with the clock icon, and a worker runs it.
 
+**Traces**: set `OTEL_EXPORTER_OTLP_ENDPOINT` (Symod's URL, or any OTLP backend) and
+`OTEL_EXPORTER_OTLP_HEADERS` (`Authorization=Bearer <api key>`) in `.env`, then `docker compose up -d`. Each run
+is a trace, sent by the worker that ran it, and a chat's runs are one session (project `OTEL_SERVICE_NAME`,
+default `hargent`). The image must be built after step 11 (it includes `hargent[otel]`).
+
 Workers check with `hargent health` that Postgres and Redis answer (`docker compose ps`).
 
 Data lives in the `postgres-data` and `redis-data` volumes; `docker compose down -v` removes them.

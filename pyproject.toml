@@ -38,6 +38,11 @@ postgres = [
 redis = [
     "redis>=8.2",
 ]
+otel = [
+    "openinference-instrumentation-langchain>=0.1.94",
+    "opentelemetry-exporter-otlp-proto-http>=1.46.2",
+    "opentelemetry-sdk>=1.46.2",
+]
 
 [build-system]
 requires = ["hatchling"]
@@ -67,6 +72,9 @@ markers = [
 [dependency-groups]
 dev = [
     "langgraph-checkpoint-postgres>=3.3",
+    "openinference-instrumentation-langchain>=0.1.94",
+    "opentelemetry-exporter-otlp-proto-http>=1.46.2",
+    "opentelemetry-sdk>=1.46.2",
     "psycopg-pool>=3.3",
     "psycopg[binary]>=3.3",
     "pytest>=9.2.0",

@@ -170,8 +170,20 @@ Built so far: local login + setup (CSRF, setup token), threads and runs (one act
   prompt holding only the toolsets list; Gmail's tools work right after connecting, without a restart
 - Plan: docs/prompts/step-10-toolsets.md
 
-## 11. Then
-- OTLP telemetry (19.1)
+## 11. Telemetry: traces of runs over OpenTelemetry (19.1)
+- With `OTEL_EXPORTER_OTLP_ENDPOINT` set, each run is a trace of its graph steps, model calls and tool calls,
+  from OpenInference's LangChain instrumentor on the OpenTelemetry SDK; a chat's runs are one session
+- Optional extra `hargent[otel]` (in the Docker image); other installed OpenInference instrumentors are turned on
+  too; an app's own tracer provider is kept
+- `Telemetry` interface (`register()`, `flush()`) passed as `Hargent(telemetry=...)`, for example one calling
+  `symod.register()`; the OTLP setup above is the default
+- Done when: a chat with a tool call shows in Symod as a trace, and its runs as one session
+- Plan: docs/prompts/step-11-telemetry.md
+
+## 12. Then
+- Infrastructure spans (FastAPI's own request spans, off in step 11; httpx, SQLAlchemy, Redis instrumentors) and
+  metrics (19.1)
+- Trace context passed through the worker queue: a run started by a request continues the request's trace
 - LDAP and SAML login (13.1)
 - API keys + JWT sessions, `ServiceTokenVerifier` for external service tokens (13.1), sandbox runner (7.2, 18), AG-UI and LangGraph compat (14.3)
 - Audit sinks + AuditMiddleware (19.2); CORS, rate limits, SSRF-safe HTTP client (19.3); `/metrics`, `/readyz`

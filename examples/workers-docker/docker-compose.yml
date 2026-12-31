@@ -16,6 +16,9 @@ x-hargent: &hargent
     OPENROUTER_MODEL: ${OPENROUTER_MODEL:-openrouter/free}
     GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
     GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+    OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}   # traces of runs (empty: off)
+    OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
+    OTEL_SERVICE_NAME: ${OTEL_SERVICE_NAME:-hargent}
   volumes:
     - ./hargent.yaml:/app/hargent.yaml:ro
   depends_on:
