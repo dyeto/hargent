@@ -155,7 +155,7 @@ Built so far: local login + setup (CSRF, setup token), threads and runs (one act
 ## 10. Toolsets: tools loaded when needed (5.2, 6.1, 11)
 - First, compare this design with how other platforms give agents many tools (ChatGPT apps and connectors,
   Claude's tool search, LangChain tool selection, others) and adjust it before the plan
-- An agent with many tools (MCP tool definitions above `HARGENT_TOOLSETS_THRESHOLD_TOKENS`, 10000) gets a
+- An agent with many tools (MCP tool definitions above `HARGENT_TOOLSETS_THRESHOLD_TOKENS`, 5000) gets a
   *Toolsets* list in its prompt instead of every tool: one line per MCP server (name and description), and the
   built-in tools; `toolsets: auto | on | off` per agent; `always_load` pins a few tools
 - `load_toolset(toolset, tools?, page?)`: loads a small toolset whole; lists a large one by page (names and

@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
 from typing import Any
 
 from deepagents import create_deep_agent
 from deepagents.middleware.filesystem import FilesystemMiddleware
-from langchain.agents.middleware import InterruptOnConfig, TodoListMiddleware
+from langchain.agents.middleware import TodoListMiddleware
 from langgraph.graph.state import CompiledStateGraph
 
 from hargent.domain.agent import AgentSpec, AgentVersion, CodeTools, SubagentSpec
@@ -26,6 +25,7 @@ class BuiltinRuntime:
         model_ref = spec.model or deps.default_model
         # MCP tools are added at each model call (ToolsetMiddleware), as their servers list them then.
         tools = await deps.tools.tools_for(spec, agent.code, mcp=False)
+        toolsets = ToolsetMiddleware(deps.tools, spec, deps.toolsets_threshold_tokens)
         catalog = await deps.tools.catalog_for(spec, agent.code, mcp=False)
         large_results = large_result_limit(spec, deps)
         subagents = [
@@ -44,8 +44,8 @@ class BuiltinRuntime:
                 *builtin_middleware(spec, large_results, task=bool(subagents), backend=backend),
                 ModelSelectMiddleware(deps.models, model_ref),
                 *([AgentSkillsMiddleware(backend, skills)] if skills and backend else []),
-                ToolsetMiddleware(deps.tools, spec, deps.toolsets_threshold_tokens),
-                ApprovalMiddleware(deps.policy.interrupt_on(catalog), mcp_approvals(spec, deps)),
+                toolsets,
+                ApprovalMiddleware(deps.policy.interrupt_on(catalog), toolsets.approvals(deps.policy)),
             ],
             context_schema=RunContext,
             checkpointer=deps.checkpoints.checkpointer(),
@@ -76,17 +76,6 @@ class BuiltinRuntime:
                 ModelSelectMiddleware(deps.models, ref, fixed=sub.model is not None),
             ],
         }
-
-
-def mcp_approvals(
-    spec: AgentSpec, deps: RuntimeDeps
-) -> Callable[[], Awaitable[dict[str, InterruptOnConfig]]]:
-    """The approval rules of the agent's MCP tools, as their servers list them now."""
-
-    async def rules() -> dict[str, InterruptOnConfig]:
-        return deps.policy.interrupt_on([info for info, _ in await deps.tools.mcp_tools(spec)])
-
-    return rules
 
 
 async def agent_skills(spec: AgentSpec, deps: RuntimeDeps) -> AgentSkills | None:

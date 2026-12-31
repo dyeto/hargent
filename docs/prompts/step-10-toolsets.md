@@ -43,7 +43,7 @@ when needed*: Automatic, Always, Never):
 - `off`: every toolset is direct, as today.
 - `on`: every toolset is deferred.
 - `auto`: the toolsets are direct while the definitions of all the agent's MCP tools (names, descriptions and
-  schemas, after `include`/`exclude`) take at most `HARGENT_TOOLSETS_THRESHOLD_TOKENS` (default 10000,
+  schemas, after `include`/`exclude`) take at most `HARGENT_TOOLSETS_THRESHOLD_TOKENS` (default 5000,
   estimated as characters / 4); above it, every toolset is deferred.
 - With `auto` and `on`, a toolset whose tools are not known yet (a per-user server nobody has connected to)
   is deferred, so it is listed and the agent can load it, which asks the user to connect.
@@ -68,9 +68,13 @@ tools it loads keep their own approval rules. Results say what happened and what
 - **Small toolset** (at most 15 tools after `include`/`exclude`), no `tools`: loads all of them.
   `Loaded gmail's 12 tools: gmail__search (Search emails), gmail__send (Send an email), … You can call them
   now.`
-- **Large toolset**, no `tools`: lists a page of 25, loads nothing.
-  `github has 80 tools, too many to load at once. Page 1/4: github__create_issue (Create an issue), … Call
-  load_toolset with toolset="github" and tools=[…] to load the ones you need, or page=2 for more.`
+- **Large toolset**, no `tools`: lists a page of 25 (without a page number when its list fits on one page),
+  loads nothing; the result says listed tools cannot be called until loaded.
+- **A listed tool called without loading it**: it does not run (the model had no schema); it is loaded, and the
+  result asks the model to call it again.
+  `github has 80 tools, too many to load at once. Page 1/4: github__create_issue (Create an issue), … Listed
+  tools cannot be called until loaded: call load_toolset with toolset="github" and tools=[…] to load the ones
+  you need, or page=2 for more.`
 - **`tools` given**: loads those (model-facing names or the server's own names), from a toolset of any size.
   `Loaded 2 tools from github: github__create_issue, github__list_issues. You can call them now.` Unknown
   names are listed in the result; the others load.
@@ -126,13 +130,13 @@ The tool list of each MCP server is stored, so it survives restarts and the last
 - Agent page: *Load tools when needed* (Automatic, Always, Never); per MCP server, *Always loaded* tools.
 - MCP server form: the *Description* hint says agents read it to decide when to load the server's tools.
 - Chat: `load_toolset` shows as a tool step titled *Load tools*, with a summary (`gmail: 12 tools loaded`,
-  `github: page 1 of 4`).
+  `github: page 1 of 4`, `gmail: 25 tools listed`).
 
 ## Settings
 
 | Setting | Values | Default |
 |---|---|---|
-| `HARGENT_TOOLSETS_THRESHOLD_TOKENS` | with `toolsets: auto`, toolsets are deferred once an agent's MCP tool definitions take more | `10000` |
+| `HARGENT_TOOLSETS_THRESHOLD_TOKENS` | with `toolsets: auto`, toolsets are deferred once an agent's MCP tool definitions take more | `5000` |
 
 Fixed: 15 tools load at once; pages of 25; short descriptions of at most 100 characters; server
 `instructions` cut to 150 characters; stored lists read again after 5 minutes and fetched again after 1 hour.

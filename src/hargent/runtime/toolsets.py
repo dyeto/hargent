@@ -6,7 +6,13 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Annotated, Any, NotRequired
 
-from langchain.agents.middleware import AgentMiddleware, AgentState, ModelRequest, ModelResponse
+from langchain.agents.middleware import (
+    AgentMiddleware,
+    AgentState,
+    InterruptOnConfig,
+    ModelRequest,
+    ModelResponse,
+)
 from langchain.agents.middleware.types import OmitFromInput, ToolCallRequest
 from langchain.tools import ToolRuntime
 from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
@@ -16,6 +22,7 @@ from pydantic import BaseModel, Field
 
 from hargent.domain.agent import AgentSpec
 from hargent.domain.tools import ToolInfo, Toolset, first_sentence
+from hargent.interfaces.policy_provider import PolicyProvider
 from hargent.interfaces.tool_provider import ToolProvider
 
 LOAD_TOOLSET = "load_toolset"
@@ -61,7 +68,7 @@ class _Tools:
 
     toolsets: list[Toolset]
     deferred: list[Toolset]  # listed under *Toolsets*, loaded with `load_toolset`
-    send: list[BaseTool]
+    send: list[tuple[ToolInfo, BaseTool]]
 
 
 class ToolsetMiddleware(AgentMiddleware[ToolsetState, Any, Any]):
@@ -74,7 +81,7 @@ class ToolsetMiddleware(AgentMiddleware[ToolsetState, Any, Any]):
 
     state_schema = ToolsetState
 
-    def __init__(self, tools: ToolProvider, spec: AgentSpec, threshold_tokens: int = 10000) -> None:
+    def __init__(self, tools: ToolProvider, spec: AgentSpec, threshold_tokens: int = 5000) -> None:
         super().__init__()
         self.provider = tools
         self.spec = spec
@@ -90,18 +97,18 @@ class ToolsetMiddleware(AgentMiddleware[ToolsetState, Any, Any]):
         return [s for s in toolsets if s.tools is None]  # listed, so the agent can ask the user to connect
 
     async def current(self, state: Any) -> _Tools:
+        """The MCP tools sent to the model: at a model call, or after it (approvals, tool calls), those sent
+        to the call that made the latest tool calls."""
         toolsets = await self.provider.toolsets(self.spec)
         deferred = self.deferred(toolsets)
         names = {s.name for s in deferred}
         loaded: dict[str, list[str]] = state.get("loaded_tools") or {}
-        called = {
-            call["name"]
-            for message in state.get("messages", [])
-            if isinstance(message, AIMessage)
-            for call in message.tool_calls
-        }
+        messages = state.get("messages", [])
+        if messages and isinstance(messages[-1], AIMessage):
+            messages = messages[:-1]  # its calls were made with the tools sent before them
+        called = {call["name"] for m in messages if isinstance(m, AIMessage) for call in m.tool_calls}
         send = [
-            tool
+            (info, tool)
             for toolset in toolsets
             for info, tool in toolset.tools or []
             if toolset.name not in names
@@ -115,7 +122,7 @@ class ToolsetMiddleware(AgentMiddleware[ToolsetState, Any, Any]):
         self, request: ModelRequest, handler: Callable[[ModelRequest], Awaitable[ModelResponse]]
     ) -> ModelResponse:
         now = await self.current(request.state)
-        tools = [*request.tools, *now.send]
+        tools = [*request.tools, *(tool for _, tool in now.send)]
         if not now.deferred:
             tools = [t for t in tools if getattr(t, "name", None) != LOAD_TOOLSET]
             return await handler(request.override(tools=tools))
@@ -131,11 +138,25 @@ class ToolsetMiddleware(AgentMiddleware[ToolsetState, Any, Any]):
     ) -> ToolMessage | Command[Any]:
         if request.tool is None:
             name = request.tool_call["name"]
-            toolsets = await self.provider.toolsets(self.spec)
-            tool = next((t for s in toolsets for i, t in s.tools or [] if i.name == name), None)
-            if tool is not None:
-                request = request.override(tool=tool)
+            now = await self.current(request.state)
+            sent = next((t for i, t in now.send if i.name == name), None)
+            if sent is not None:
+                return await handler(request.override(tool=sent))
+            toolset = next((s for s in now.toolsets for i, _ in s.tools or [] if i.name == name), None)
+            if toolset is not None:
+                # Listed, not loaded: the model had no schema. Load it; the model calls it again with one.
+                text = f"{name} was not loaded, so it did not run. It is loaded now: call it again."
+                message = ToolMessage(text, tool_call_id=request.tool_call["id"], name=name, status="error")
+                return Command(update={"loaded_tools": {toolset.name: [name]}, "messages": [message]})
         return await handler(request)
+
+    def approvals(self, policy: PolicyProvider) -> Callable[[Any], Awaitable[dict[str, InterruptOnConfig]]]:
+        """The approval rules of the MCP tools sent to the model (a tool that was not sent does not run)."""
+
+        async def rules(state: Any) -> dict[str, InterruptOnConfig]:
+            return policy.interrupt_on([info for info, _ in (await self.current(state)).send])
+
+        return rules
 
     def _load_tool(self) -> BaseTool:
         async def load_toolset(
@@ -207,10 +228,11 @@ def _page(toolset: str, infos: list[ToolInfo], page: int) -> str:
     page = min(page, pages)
     shown = infos[(page - 1) * PAGE : page * PAGE]
     more = f", or page={page + 1} for more" if page < pages else ""
+    where = f". Page {page}/{pages}" if pages > 1 else ""
     return (
-        f"{toolset} has {len(infos)} tools, too many to load at once. "
-        f"Page {page}/{pages}: {_listing(shown)}. "
-        f'Call {LOAD_TOOLSET} with toolset="{toolset}" and tools=[...] to load the ones you need{more}.'
+        f"{toolset} has {len(infos)} tools, too many to load at once{where}: {_listing(shown)}. "
+        f'Listed tools cannot be called until loaded: call {LOAD_TOOLSET} with toolset="{toolset}" and '
+        f"tools=[...] to load the ones you need{more}."
     )
 
 

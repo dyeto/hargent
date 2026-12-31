@@ -32,6 +32,8 @@ export function toolsetSummary(args: unknown, result: unknown): string | null {
   if (loaded) return `${toolset}: ${loaded[1]} ${loaded[1] === "1" ? "tool" : "tools"} loaded`;
   const page = /\bPage (\d+)\/(\d+):/.exec(result);
   if (page) return `${toolset}: page ${page[1]} of ${page[2]}`;
+  const listed = /^\S+ has (\d+) tools, too many/.exec(result);
+  if (listed) return `${toolset}: ${listed[1]} tools listed`;
   if (result.startsWith("Already loaded")) return `${toolset}: already loaded`;
   return toolset;
 }

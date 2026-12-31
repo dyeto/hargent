@@ -31,7 +31,7 @@ class Settings(BaseSettings):
     large_result_tokens: int = 20000
     # With an agent's `toolsets: auto`, its MCP tools are loaded when needed once their definitions take
     # more than this many tokens (estimated as characters / 4).
-    toolsets_threshold_tokens: int = 10000
+    toolsets_threshold_tokens: int = 5000
     # Caps on one run, for agents whose `limits` set none.
     max_steps: int = 200
     run_timeout_s: float = 1800

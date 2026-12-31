@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from typing import Any, ClassVar
 
 import pytest
-from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
@@ -140,6 +140,21 @@ async def test_many_toolsets_are_listed_and_loaded_when_needed(make_app):
         assert mcp_names(Seen.calls[calls][0]) == []
 
 
+async def test_a_list_on_one_page_has_no_page_number(make_app):
+    Seen.calls.clear()
+    async with serve(wide_app(tools=20)) as base:
+        h = make_app(
+            [Agent(name="a", model="seen", toolsets="on", tools=[mcp_tools("s0")])],
+            mcp_servers=[McpServer(name="s0", url=f"{base}/mcp")],
+            models={"seen": Seen()},
+        )
+        async with running(h) as (api, _):
+            _, events = await ask(api, load("s0"))
+            listed = tool_results(events)[0]
+            assert listed.startswith("s0 has 20 tools, too many to load at once: s0__t0 (Runs step 0")
+            assert "Page" not in listed and "page=" not in listed and "s0__t19" in listed
+
+
 async def test_an_unknown_toolset(make_app):
     async with wide(make_app, servers=2, toolsets="on") as (api, _):
         _, events = await ask(api, load("nope"))
@@ -248,7 +263,7 @@ async def test_which_tools_are_sent():
 
     async def names(state: dict[str, Any]) -> tuple[list[str], list[str]]:
         now = await middleware.current(state)
-        return [t.name for t in now.send], [s.name for s in now.deferred]
+        return [i.name for i, _ in now.send], [s.name for s in now.deferred]
 
     # Under the threshold, every tool is sent; a toolset whose tools are not known yet is listed.
     assert await names({}) == (["a__x", "a__y", "b__z"], [])
@@ -258,11 +273,14 @@ async def test_which_tools_are_sent():
     # Over it, every toolset is deferred: pinned, loaded and called tools are still sent.
     provider.sets = [toolset("a", ["x", "y"], tokens=900, pinned={"a__y"}), toolset("b", ["z"], tokens=200)]
     called = AIMessage(content="", tool_calls=[{"name": "b__z", "args": {}, "id": "1"}])
+    result = ToolMessage("done", tool_call_id="1")
     assert await names({}) == (["a__y"], ["a", "b"])
-    assert await names({"loaded_tools": {"a": ["a__x"]}, "messages": [called]}) == (
+    assert await names({"loaded_tools": {"a": ["a__x"]}, "messages": [called, result]}) == (
         ["a__x", "a__y", "b__z"],
         ["a", "b"],
     )
+    # The calls of the latest model response were made with the tools sent before it.
+    assert await names({"messages": [called]}) == (["a__y"], ["a", "b"])
 
     # A loaded tool its server no longer lists is not sent.
     provider.sets = [toolset("a", ["y"], tokens=1100)]
@@ -274,6 +292,33 @@ async def test_which_tools_are_sent():
     assert await names({}) == ([], ["a", "b"])
     middleware.spec = spec.model_copy(update={"toolsets": "off"})
     assert await names({}) == (["a__x", "a__y", "b__z"], [])
+
+
+async def test_a_tool_that_was_not_sent_is_loaded_instead_of_run():
+    spec = AgentSpec(toolsets="on", tools=ToolsSpec(mcp=[McpToolsRef(server="a")]))
+    middleware = ToolsetMiddleware(Provider([toolset("a", ["x", "y"], pinned={"a__y"})]), spec)  # type: ignore[arg-type]
+    asks = SimpleNamespace(interrupt_on=lambda infos: {i.name: {} for i in infos})
+
+    def request(name: str) -> Any:
+        call = {"name": name, "args": {}, "id": "c1"}
+        state = {"messages": [AIMessage(content="", tool_calls=[call])]}
+        return SimpleNamespace(
+            tool_call=call, tool=None, state=state, override=lambda tool: ("run", tool.name)
+        )
+
+    async def handler(req: Any) -> Any:
+        return req
+
+    # Only the tools sent to the model can ask for approval and run.
+    assert set(await middleware.approvals(asks)(request("a__x").state)) == {"a__y"}  # type: ignore[arg-type]
+    assert await middleware.awrap_tool_call(request("a__y"), handler) == ("run", "a__y")
+
+    # A listed tool the model called anyway: not run, loaded for its next call.
+    result = await middleware.awrap_tool_call(request("a__x"), handler)
+    assert result.update["loaded_tools"] == {"a": ["a__x"]}
+    message = result.update["messages"][0]
+    assert message.content == "a__x was not loaded, so it did not run. It is loaded now: call it again."
+    assert message.status == "error"
 
 
 def test_first_sentences():

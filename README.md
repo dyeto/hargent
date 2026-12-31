@@ -158,7 +158,7 @@ Agent(
 ```
 
 With `auto` (default), toolsets are loaded when needed once the definitions of the agent's MCP tools take
-more than `HARGENT_TOOLSETS_THRESHOLD_TOKENS` (10,000). In the admin console: the agent's **Tools** tab,
+more than `HARGENT_TOOLSETS_THRESHOLD_TOKENS` (5,000). In the admin console: the agent's **Tools** tab,
 *Load tools when needed* and, per server, *Always loaded*. Tool lists are stored, and listed again from the
 server after an hour, so new tools reach agents without a restart.
 

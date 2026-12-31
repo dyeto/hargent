@@ -104,20 +104,20 @@ class _Approvals(Mapping[str, InterruptOnConfig]):
 
 
 class ApprovalMiddleware(HumanInTheLoopMiddleware):
-    """Approvals as the agent framework's: the build-time rules, plus `at_call_time()` for tools that are not
-    part of the compiled graph (MCP tools), worked out after each model response."""
+    """Approvals as the agent framework's: the build-time rules, plus `at_call_time(state)` for tools that
+    are not part of the compiled graph (MCP tools), worked out after each model response."""
 
     def __init__(
         self,
         interrupt_on: dict[str, InterruptOnConfig],
-        at_call_time: Callable[[], Awaitable[Mapping[str, InterruptOnConfig]]],
+        at_call_time: Callable[[Any], Awaitable[Mapping[str, InterruptOnConfig]]],
     ) -> None:
         super().__init__(interrupt_on=interrupt_on)
         self.interrupt_on = _Approvals(self.interrupt_on)  # type: ignore[assignment]
         self.at_call_time = at_call_time
 
     async def aafter_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
-        token = _CALL_TIME.set(await self.at_call_time())
+        token = _CALL_TIME.set(await self.at_call_time(state))
         try:
             return self.after_model(state, runtime)
         finally:
