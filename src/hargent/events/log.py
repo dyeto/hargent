@@ -6,16 +6,33 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 from hargent.domain.ids import new_id, utcnow
-from hargent.domain.models import Event
+from hargent.domain.models import Event, Thread
 from hargent.events.envelope import DELTA_TYPES, Cursor, channel_of, cursor_of
 from hargent.interfaces.event_bus import EventBus
 from hargent.interfaces.repositories import Repositories
+
+# Thread events that change what the thread list shows: the owner's stream gets the thread as it is now.
+THREAD_CHANGES = {
+    "thread.updated",
+    "run.created",
+    "run.completed",
+    "run.failed",
+    "run.cancelled",
+    "run.interrupted",
+}
+INBOX_CHANGES = {"inbox.created", "inbox.resolved", "inbox.expired"}
 
 
 class EventLog:
     def __init__(self, repos: Repositories, bus: EventBus) -> None:
         self.repos = repos
         self.bus = bus
+
+    async def to_owner(self, thread: Thread, type: str, data: dict[str, Any] | None = None) -> None:
+        """A list-level event for the thread owner's streams (`thread.created`, `thread.updated`,
+        `thread.deleted`, `inbox.*`), with the thread as the thread list shows it."""
+        event: dict[str, Any] = {"type": type, "thread": thread.model_dump(mode="json"), **(data or {})}
+        await self.bus.publish_user(thread.owner_id, event)
 
     async def append(
         self,
@@ -43,6 +60,11 @@ class EventLog:
             )
             await self.repos.events.append(event)
         await self.bus.publish(thread_id, event)
+        if type in THREAD_CHANGES or type in INBOX_CHANGES:
+            thread = await self.repos.threads.get(thread_id)
+            if thread is not None:
+                extra = {"item": data or {}} if type in INBOX_CHANGES else {}
+                await self.to_owner(thread, type if type in INBOX_CHANGES else "thread.updated", extra)
         return event
 
     async def delta(

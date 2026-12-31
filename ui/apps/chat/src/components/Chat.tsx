@@ -1,6 +1,6 @@
-import type { AgentInfo, Me, Thread } from "@hargent/react";
+import type { AgentInfo, Me, Thread, UserEvent } from "@hargent/react";
 import { PanelLeft, Share, SquarePen } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { client } from "../client";
 import { go, usePath, useThreadRoute } from "../lib/router";
 import { focusMessageBox, HINTS, useShortcuts } from "../lib/shortcuts";
@@ -46,6 +46,33 @@ export function Chat({ onSignOut }: { onSignOut: () => void }) {
     void reload();
   }, [reload]);
 
+  // The user's stream keeps the thread list and the inbox current (runs in other tabs, schedules). On each
+  // (re)connection it says `ready`: the lists are loaded again then, so nothing is missed in between.
+  const archivedRef = useRef(showArchived);
+  archivedRef.current = showArchived;
+  const reloadRef = useRef(reload);
+  reloadRef.current = reload;
+  useEffect(() => {
+    const source = new EventSource(client.userStreamUrl(), { withCredentials: true });
+    source.onmessage = (message) => {
+      const event = JSON.parse(message.data) as UserEvent;
+      if (event.type === "ready") {
+        void reloadRef.current();
+        void reloadInbox();
+      } else if (event.type.startsWith("inbox.")) {
+        void reloadInbox();
+      } else if ("thread" in event) {
+        const thread = event.thread;
+        const gone = event.type === "thread.deleted" || thread.archived !== archivedRef.current;
+        setThreads((list) => {
+          const others = list.filter((t) => t.id !== thread.id);
+          return gone ? others : [{ ...list.find((t) => t.id === thread.id), ...thread }, ...others];
+        });
+      }
+    };
+    return () => source.close();
+  }, [reloadInbox]);
+
   const select = (id: string | null) => {
     setDraft(null);
     navigate(id);
@@ -65,7 +92,6 @@ export function Chat({ onSignOut }: { onSignOut: () => void }) {
   const created = (id: string) => {
     setDraft(null);
     navigate(id);
-    void reload();
   };
   const changed = useCallback(
     (thread: Thread) => {
@@ -169,10 +195,7 @@ export function Chat({ onSignOut }: { onSignOut: () => void }) {
             <Schedules
               path={path}
               agents={agents}
-              onOpenChat={(id) => {
-                void reload();
-                select(id);
-              }}
+              onOpenChat={select}
               onDescribe={(name) => {
                 setAgent(name);
                 setDraft("Create a schedule: ");

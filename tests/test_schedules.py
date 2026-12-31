@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from contextlib import aclosing
 from datetime import UTC, datetime, timedelta
@@ -450,3 +451,75 @@ async def test_no_schedule_tools_while_schedules_are_off(make_app, tmp_path):
         _, events = await ask(api, "/tools")
         text = "".join(e["data"]["delta"] for e in events if e["type"] == "message.delta")
         assert "create_schedule" not in text
+
+
+# --- the user's stream ----------------------------------------------------------------------------------
+
+
+class UserStream:
+    """`GET /api/v1/me/stream` read in the background."""
+
+    def __init__(self, api) -> None:
+        self.api = api
+        self.events: list[dict] = []
+        self.task = asyncio.create_task(self._read())
+
+    async def _read(self) -> None:
+        async with self.api.client.stream("GET", "/api/v1/me/stream") as r:
+            assert r.status_code == 200
+            async for line in r.aiter_lines():
+                if line.startswith("data:"):
+                    self.events.append(json.loads(line[5:].strip()))
+
+    async def until(self, check, wait_s: float = 15) -> dict:
+        for _ in range(int(wait_s * 20)):
+            if found := next((e for e in self.events if check(e)), None):
+                return found
+            await asyncio.sleep(0.05)
+        raise AssertionError(f"not seen; got {[e['type'] for e in self.events]}")
+
+    async def close(self) -> None:
+        self.task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await self.task
+
+
+async def test_the_users_stream_shows_scheduled_chats_titles_and_approvals(make_app, mcp_url):
+    h = make_app(
+        [Agent(name="a", tools=[mcp_tools("demo")], human_in_the_loop=HumanInTheLoop())],
+        mcp_servers=[McpServer(name="demo", url=mcp_url)],
+    )
+    async with running(h) as (api, _):
+        bob, _ = await signed_in(api, "bob@example.com", PASSWORD)
+        mine, bobs = UserStream(api), UserStream(bob)
+        try:
+            await mine.until(lambda e: e["type"] == "ready")
+            await bobs.until(lambda e: e["type"] == "ready")
+            clock = at_clock(h, datetime(2026, 6, 1, 5, tzinfo=UTC))
+            task = '/tool demo__create_ticket {"title": "Daily check"}'
+            schedule = (await api.post("/api/v1/schedules", body(task=task))).json()["schedule"]
+            clock.now = datetime(2026, 6, 1, 6, 1, tzinfo=UTC)
+            await tick(h)
+
+            created = await mine.until(lambda e: e["type"] == "thread.created")
+            thread = created["thread"]
+            assert thread["schedule_id"] == schedule["id"] and thread["title"] == "Morning brief · 1 Jun"
+            item = await mine.until(lambda e: e["type"] == "inbox.created")
+            assert item["thread"]["id"] == thread["id"]
+            await mine.until(
+                lambda e: e["type"] == "thread.updated" and e["thread"]["status"] == "interrupted"
+            )
+            assert item["item"]["action"]["name"] == "demo__create_ticket"
+
+            await api.patch(f"/api/v1/threads/{thread['id']}", {"title": "Renamed"})
+            await mine.until(lambda e: e["type"] == "thread.updated" and e["thread"]["title"] == "Renamed")
+            await api.post(f"/api/v1/threads/{thread['id']}/inbox/cancel")
+            await mine.until(lambda e: e["type"] == "inbox.resolved")
+            await mine.until(lambda e: e["type"] == "thread.updated" and e["thread"]["status"] == "idle")
+            assert (await api.delete(f"/api/v1/threads/{thread['id']}")).status_code == 204
+            await mine.until(lambda e: e["type"] == "thread.deleted" and e["thread"]["id"] == thread["id"])
+            assert [e["type"] for e in bobs.events] == ["ready"]  # nothing of another user's
+        finally:
+            await mine.close()
+            await bobs.close()
+            await bob.client.aclose()

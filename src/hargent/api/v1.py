@@ -237,6 +237,7 @@ async def delete_thread(thread_id: str, request: Request, p: CurrentPrincipal) -
         raise HargentError("Cancel the active run first", code="thread_busy")
     await svc.repos.threads.delete(thread.id)
     await svc.checkpoints.checkpointer().adelete_thread(thread.id)
+    await svc.events.to_owner(thread, "thread.deleted")
 
 
 @router.post("/threads/{thread_id}/upgrade")
@@ -451,6 +452,23 @@ async def stream(
             if await request.is_disconnected():
                 break
             yield ServerSentEvent(id=event.cursor, data=json.dumps(event.model_dump(mode="json")))
+
+    return EventSourceResponse(events(), ping=HEARTBEAT_S, send_timeout=30)
+
+
+@router.get("/me/stream")
+async def my_stream(request: Request, p: CurrentPrincipal) -> EventSourceResponse:
+    """The signed-in user's list events (SSE), without replay: `ready` once subscribed (load the thread list
+    and the inbox then), then `thread.created`, `thread.updated`, `thread.deleted` (with `thread`) and
+    `inbox.created`, `inbox.resolved`, `inbox.expired` (with `thread` and `item`). It ends when events may
+    have been missed; connect again and reload."""
+    svc = services(request)
+
+    async def events():
+        async for event in svc.bus.subscribe_user(p.id):
+            if await request.is_disconnected():
+                break
+            yield ServerSentEvent(data=json.dumps(event))
 
     return EventSourceResponse(events(), ping=HEARTBEAT_S, send_timeout=30)
 

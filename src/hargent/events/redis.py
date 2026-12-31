@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
 from hargent.domain.ids import new_id
 from hargent.domain.models import Event
+from hargent.events.bus import READY, offer
 from hargent.events.envelope import Cursor, channel_of, cursor_of
 
 log = logging.getLogger(__name__)
@@ -120,7 +122,11 @@ class RedisSignals:
 
 class RedisEventBus:
     """`EventBus` on Redis: one stream per thread (`{prefix}:events:{thread_id}`) is the replay buffer, every
-    event included (token deltas too). One reading loop per process serves all its subscribers."""
+    event included (token deltas too). One reading loop per process serves all its subscribers.
+
+    Users' events go through pub/sub, one channel per user (`{prefix}:user:{user_id}`); each process with user
+    streams listens to them all with one pattern subscription. When that subscription breaks, the process
+    ends its user streams: the browsers connect again and reload what they show."""
 
     def __init__(
         self, redis: Any, prefix: str, buffer_size: int = BUFFER_SIZE, queue_size: int = 10_000
@@ -135,6 +141,9 @@ class RedisEventBus:
         self._wake_id = "0-0"
         self._reader: asyncio.Task[None] | None = None
         self._changed = asyncio.Event()
+        self._users: dict[str, set[asyncio.Queue[dict[str, Any] | None]]] = {}
+        self._user_reader: asyncio.Task[None] | None = None
+        self._users_ready = asyncio.Event()
 
     def _key(self, thread_id: str) -> str:
         return f"{self.prefix}:events:{thread_id}"
@@ -170,7 +179,66 @@ class RedisEventBus:
         finally:
             self._unwatch(thread_id, queue)
 
+    async def publish_user(self, user_id: str, event: dict[str, Any]) -> None:
+        await self.redis.publish(f"{self.prefix}:user:{user_id}", json.dumps(event))
+
+    async def subscribe_user(self, user_id: str) -> AsyncIterator[dict[str, Any]]:
+        queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(self.queue_size)
+        self._users.setdefault(user_id, set()).add(queue)
+        try:
+            if self._user_reader is None or self._user_reader.done():
+                self._users_ready.clear()
+                self._user_reader = asyncio.create_task(self._read_users(), name="hargent:user-events")
+            await asyncio.wait_for(self._users_ready.wait(), 10)
+            yield READY
+            while (event := await queue.get()) is not None:
+                yield event
+        finally:
+            queues = self._users.get(user_id, set())
+            queues.discard(queue)
+            if not queues:
+                self._users.pop(user_id, None)
+
+    async def _read_users(self) -> None:
+        pattern = f"{self.prefix}:user:*"
+        while True:
+            pubsub = self.redis.pubsub(ignore_subscribe_messages=True)
+            try:
+                await pubsub.psubscribe(pattern)
+                self._users_ready.set()
+                async for message in pubsub.listen():
+                    if message.get("type") != "pmessage":
+                        continue
+                    user_id = _text(message["channel"]).removeprefix(f"{self.prefix}:user:")
+                    event = json.loads(_text(message["data"]))
+                    for queue in list(self._users.get(user_id, ())):
+                        if not offer(queue, event):
+                            self._users[user_id].discard(queue)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.warning("Lost the Redis subscription of user events; ending user streams", exc_info=True)
+                self._users_ready.clear()
+                self._end_users()
+                await asyncio.sleep(RETRY_S)
+            finally:
+                with contextlib.suppress(Exception):
+                    await pubsub.aclose()
+
+    def _end_users(self) -> None:
+        """End every user stream of this process (their clients reconnect and reload)."""
+        for queues in self._users.values():
+            for queue in queues:
+                _end(queue)
+        self._users.clear()
+
     async def close(self) -> None:
+        if self._user_reader is not None:
+            self._user_reader.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._user_reader
+            self._user_reader = None
+        self._end_users()
         if self._reader is not None:
             self._reader.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -263,7 +331,7 @@ def _text(value: Any) -> str:
     return value.decode() if isinstance(value, bytes) else str(value)
 
 
-def _end(queue: asyncio.Queue[Event | None]) -> None:
+def _end(queue: asyncio.Queue[Any]) -> None:
     with contextlib.suppress(asyncio.QueueEmpty):
         while queue.full():
             queue.get_nowait()

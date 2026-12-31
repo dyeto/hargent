@@ -96,13 +96,15 @@ class RunService:
         if agent.name in self.agents.disabled:
             raise Forbidden("This agent is disabled", code="agent_disabled")
         await self.check_use(principal, agent.name)
-        return await self.repos.threads.create(
+        thread = await self.repos.threads.create(
             agent_id=agent.name,
             agent_version=agent.version,
             owner_id=principal.id,
             title=title or DEFAULT_TITLE,
             model_override=self.model_override(agent, model),
         )
+        await self.events.to_owner(thread, "thread.created")
+        return thread
 
     async def check_use(self, principal: Principal, agent_name: str) -> None:
         access = self.agents.access.get(agent_name, [])
@@ -449,6 +451,8 @@ class RunService:
 
     async def announce(self, run: Run, message: dict[str, Any]) -> None:
         """Tell the chat about a run made by `create_scheduled`, and submit it."""
+        if (thread := await self.repos.threads.get(run.thread_id)) is not None:
+            await self.events.to_owner(thread, "thread.created")
         data = {"run_id": run.id, "parent_run_id": None}
         await self.events.append(run.thread_id, "run.created", data, run_id=run.id)
         await self.events.append(run.thread_id, "message.completed", {"message": message}, run_id=run.id)

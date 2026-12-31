@@ -134,6 +134,51 @@ class EventBusContract:
                 got.append((await asyncio.wait_for(anext(stream), WAIT_S)).seq)
         assert len(got) < 28  # the stream ended before the last events; the client reconnects and replays
 
+    async def test_user_events_reach_only_that_user(self, make_bus: Callable[..., Any]) -> None:
+        bus = make_bus()
+
+        async def read(user_id: str, count: int) -> list[dict[str, Any]]:
+            got = []
+            async for e in bus.subscribe_user(user_id):
+                got.append(e)
+                if len(got) == count:
+                    return got
+            return got
+
+        ann = asyncio.create_task(read("ann", 3))
+        bob = asyncio.create_task(read("bob", 2))
+        await asyncio.sleep(0.2)
+        await bus.publish_user("ann", {"type": "thread.created", "n": 1})
+        await bus.publish_user("bob", {"type": "thread.created", "n": 2})
+        await bus.publish_user("ann", {"type": "thread.deleted", "n": 3})
+        assert await asyncio.wait_for(ann, WAIT_S) == [
+            {"type": "ready"},
+            {"type": "thread.created", "n": 1},
+            {"type": "thread.deleted", "n": 3},
+        ]
+        assert await asyncio.wait_for(bob, WAIT_S) == [{"type": "ready"}, {"type": "thread.created", "n": 2}]
+
+    async def test_user_events_after_ready_are_not_missed(self, make_bus: Callable[..., Any]) -> None:
+        bus = make_bus()
+        stream = bus.subscribe_user("ann")
+        assert await asyncio.wait_for(anext(stream), WAIT_S) == {"type": "ready"}
+        await bus.publish_user("ann", {"type": "inbox.created"})
+        assert await asyncio.wait_for(anext(stream), WAIT_S) == {"type": "inbox.created"}
+        await stream.aclose()
+
+    async def test_slow_user_stream_ends(self, make_bus: Callable[..., Any]) -> None:
+        bus = make_bus(queue_size=5)
+        stream = bus.subscribe_user("ann")
+        assert await asyncio.wait_for(anext(stream), WAIT_S) == {"type": "ready"}
+        for n in range(30):  # nobody reads: the queue fills up
+            await bus.publish_user("ann", {"type": "thread.updated", "n": n})
+        await asyncio.sleep(0.3)
+        got = []
+        with pytest.raises(StopAsyncIteration):
+            while True:
+                got.append(await asyncio.wait_for(anext(stream), WAIT_S))
+        assert len(got) < 30  # ended: the client connects again and reloads
+
 
 class RepositoriesContract:
     """Fixture `repos`: migrated, empty repositories."""

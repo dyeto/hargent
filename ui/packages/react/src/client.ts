@@ -161,5 +161,7 @@ export class HargentClient {
   previewSchedule = (cron: string, timezone: string) =>
     this.request<{ when: string; next: string[] }>("POST", "/api/v1/schedules/preview", { cron, timezone });
 
+  /** The signed-in user's list events (SSE, `UserEvent`). */
+  userStreamUrl = () => `${this.baseUrl}/api/v1/me/stream`;
   streamUrl = (threadId: string, since: number) => `${this.baseUrl}/api/v1/threads/${threadId}/stream?since=${since}`;
 }

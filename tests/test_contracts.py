@@ -6,6 +6,7 @@ Redis and Postgres run with HARGENT_TEST_DATABASE_URL and HARGENT_TEST_REDIS_URL
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -74,6 +75,33 @@ class TestRedisEventBus(EventBusContract):
             yield make
             for bus in buses:
                 await bus.close()
+            await redis.aclose()
+
+
+async def test_user_events_cross_processes_and_end_when_redis_drops_them():
+    if not standard_backends_configured():
+        pytest.skip("needs Postgres and Redis")
+    async with fresh_backends() as b:
+        redis = redis_client(b.redis_url)
+        api, worker = RedisEventBus(redis, b.prefix), RedisEventBus(redis, b.prefix)
+        try:
+            stream = api.subscribe_user("ann")
+            assert await anext(stream) == {"type": "ready"}
+            await worker.publish_user("ann", {"type": "thread.created"})  # from another process
+            assert await asyncio.wait_for(anext(stream), 5) == {"type": "thread.created"}
+
+            # The API process loses its subscription: its user streams end, so browsers reconnect and reload.
+            await redis.client_kill_filter(_type="pubsub")
+            with pytest.raises(StopAsyncIteration):
+                await asyncio.wait_for(anext(stream), 5)
+            again = api.subscribe_user("ann")
+            assert await asyncio.wait_for(anext(again), 5) == {"type": "ready"}
+            await worker.publish_user("ann", {"type": "thread.updated"})
+            assert await asyncio.wait_for(anext(again), 5) == {"type": "thread.updated"}
+            await again.aclose()
+        finally:
+            await api.close()
+            await worker.close()
             await redis.aclose()
 
 

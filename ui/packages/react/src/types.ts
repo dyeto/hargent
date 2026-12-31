@@ -135,6 +135,13 @@ export type ScheduleTime = {
   error: string | null;
 };
 
+/** An event of the signed-in user's stream (`GET /api/v1/me/stream`): `ready` once subscribed (load the
+ * lists then), then changes to their thread list and inbox. */
+export type UserEvent =
+  | { type: "ready" }
+  | { type: "thread.created" | "thread.updated" | "thread.deleted"; thread: Thread }
+  | { type: "inbox.created" | "inbox.resolved" | "inbox.expired"; thread: Thread; item: Record<string, unknown> };
+
 export type Run = { id: string; thread_id: string; status: string; parent_run_id: string | null };
 
 export type AgentInfo = {
