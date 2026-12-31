@@ -45,6 +45,7 @@ def schedule_tools(service: ScheduleService, names: list[str]) -> list[BaseTool]
         default: the user's. `agent`: default: you. The user approves it first."""
         ctx = runtime.context
         args = {"name": name, "task": task, "cron": cron, "timezone": timezone, "agent": agent}
+        args["model"] = _chat_model(service, ctx, agent or ctx.agent)
         try:
             summary = await _check_new(service, ctx, args)
         except HargentError as exc:
@@ -62,6 +63,7 @@ def schedule_tools(service: ScheduleService, names: list[str]) -> list[BaseTool]
                 task=args["task"],
                 cron_expr=args["cron"],
                 timezone=args.get("timezone") or ctx.timezone or "UTC",
+                model=args.get("model"),
             )
         except HargentError as exc:
             return f"Could not create the schedule: {exc.message}"
@@ -69,7 +71,7 @@ def schedule_tools(service: ScheduleService, names: list[str]) -> list[BaseTool]
         upcoming = ", ".join(_when(t, schedule.timezone) for t in times)
         return (
             f"Created the schedule '{schedule.name}': {crons.describe(schedule.cron)} ({schedule.timezone}), "
-            f"with the agent '{schedule.agent}'. Next runs: {upcoming}. "
+            f"with the agent '{schedule.agent}'{_model(schedule)}. Next runs: {upcoming}. "
             "The user finds it under Scheduled; each run starts a new chat."
         )
 
@@ -92,15 +94,18 @@ def schedule_tools(service: ScheduleService, names: list[str]) -> list[BaseTool]
         task: str | None = None,
         timezone: str | None = None,
         agent: str | None = None,
+        model: str | None = None,
         active: bool | None = None,
         new_name: str | None = None,
     ) -> str:
         """Change one of the user's schedules, found by its `name`: give only what changes. `cron`: the new
         times (5 fields, as for create_schedule); `timezone`: an IANA name; `agent`: the agent that runs it;
-        `active`: false pauses it, true resumes it. `new_name`: renames it. The user approves it first."""
+        `model`: one of that agent's models; `active`: false pauses it, true resumes it. `new_name`: renames
+        it. The user approves it first."""
         ctx = runtime.context
         changes = {"cron": cron, "task": task, "timezone": timezone, "agent": agent, "active": active}
         changes["name"] = new_name
+        changes["model"] = model
         try:
             schedule = await service.get_by_name(ctx.principal, name)
             summary = await _check_changes(service, ctx, schedule, changes)
@@ -115,7 +120,7 @@ def schedule_tools(service: ScheduleService, names: list[str]) -> list[BaseTool]
         elif decision.get("type") != "approve":
             return _declined(decision, "The user did not change the schedule.")
         try:
-            updated = await service.update(ctx.principal, schedule.id, **changes)
+            updated = await service.update(ctx.principal, schedule.id, **_given(changes))
         except HargentError as exc:
             return f"Could not update the schedule: {exc.message}"
         if updated.status == "paused":
@@ -137,7 +142,8 @@ async def _check_new(service: ScheduleService, ctx: RunContext, args: dict[str, 
     await service.check_agent(ctx.principal, agent)
     await service.check_room(ctx.principal, name)
     first = crons.next_time(args["cron"], zone, service.clock())
-    return f"{name} · {crons.describe(args['cron'])}, {zone} · next: {_when(first, zone)}"
+    model = f" · model: {args['model']}" if args.get("model") else ""
+    return f"{name} · {crons.describe(args['cron'])}, {zone}{model} · next: {_when(first, zone)}"
 
 
 async def _check_changes(
@@ -150,11 +156,15 @@ async def _check_changes(
     for key in ("cron", "task", "timezone", "agent", "name"):
         if changes.get(key) is not None and changes[key] == getattr(schedule, key):
             changes[key] = None
+    if changes["model"] is not None:
+        agent = changes["agent"] or schedule.agent
+        if service.check_model(agent, changes["model"]) == schedule.model and agent == schedule.agent:
+            changes["model"] = None
     if changes["name"] is not None:
         changes["name"] = changes["name"].strip()
     if not _given(changes):
         return None
-    after = await service.check_changes(ctx.principal, schedule, **changes)
+    after = await service.check_changes(ctx.principal, schedule, **_given(changes))
     before_when = f"{crons.describe(schedule.cron)}, {schedule.timezone}"
     after_when = f"{crons.describe(after.cron)}, {after.timezone}"
     verb = {False: "Pause", True: "Resume", None: "Change"}[changes["active"]]
@@ -165,6 +175,8 @@ async def _check_changes(
         parts.append(f"{before_when} → {after_when}")
     if changes["agent"] is not None:
         parts.append(f"agent: {schedule.agent} → {after.agent}")
+    if after.model != schedule.model:
+        parts.append(f"model: {schedule.model or 'default'} → {after.model or 'default'}")
     if changes["task"] is not None:
         parts.append(f"task: {after.task}")
     resumed = changes["active"] is True
@@ -174,6 +186,18 @@ async def _check_changes(
     if verb != "Change" and after_when == before_when:
         parts.insert(0, before_when)
     return f"{verb} '{schedule.name}' · " + " · ".join(parts)
+
+
+def _chat_model(service: ScheduleService, ctx: RunContext, agent: str) -> str | None:
+    """The chat's model, when the schedule's agent offers it (None: the agent's default)."""
+    try:
+        return service.check_model(agent, ctx.model)
+    except HargentError:
+        return None
+
+
+def _model(s: Schedule) -> str:
+    return f" (model {s.model})" if s.model else ""
 
 
 def _given(changes: dict[str, Any]) -> dict[str, Any]:
@@ -208,4 +232,5 @@ def _line(s: Schedule) -> str:
     state = f"next {_when(s.next_run_at, s.timezone)}" if s.status == "active" and s.next_run_at else "paused"
     if s.paused_reason:
         state += f" ({s.paused_reason})"
-    return f"- {s.name}: {crons.describe(s.cron)} ({s.timezone}), agent '{s.agent}', {state}. Task: {s.task}"
+    agent = f"agent '{s.agent}'{_model(s)}"
+    return f"- {s.name}: {crons.describe(s.cron)} ({s.timezone}), {agent}, {state}. Task: {s.task}"

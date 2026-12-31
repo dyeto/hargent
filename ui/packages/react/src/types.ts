@@ -109,6 +109,8 @@ export type Schedule = {
   owner_id: string;
   name: string;
   agent: string;
+  /** One of the agent's `allowed_models`; null: its default model. */
+  model: string | null;
   task: string;
   /** 5-field cron, read in `timezone`. */
   cron: string;
@@ -123,7 +125,15 @@ export type Schedule = {
   updated_at: string;
 };
 
-export type ScheduleInput = { name: string; agent: string; task: string; cron: string; timezone: string; active: boolean };
+export type ScheduleInput = {
+  name: string;
+  agent: string;
+  model: string | null;
+  task: string;
+  cron: string;
+  timezone: string;
+  active: boolean;
+};
 
 /** One time of a schedule: its chat when triggered, the reason when skipped or failed. */
 export type ScheduleTime = {

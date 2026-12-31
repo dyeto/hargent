@@ -15,6 +15,7 @@ class McpConnectionPool(Protocol):
     (`hargent.mcp.connections.Connections`; None: per-user servers cannot connect)."""
 
     connections: Any
+    instructions: dict[str, str]  # by server name: the `instructions` it sent on connecting
 
     async def session(self, server: McpServer, scope: ConnectionScope) -> ClientSession: ...
     async def call_tool(

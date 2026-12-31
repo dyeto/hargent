@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator, Mapping
+from contextvars import ContextVar
 from typing import Any
 
-from langchain.agents.middleware import AgentMiddleware, ModelRequest, ModelResponse
+from langchain.agents.middleware import (
+    AgentMiddleware,
+    HumanInTheLoopMiddleware,
+    InterruptOnConfig,
+    ModelRequest,
+    ModelResponse,
+)
 from langchain.agents.middleware.types import ToolCallRequest
 from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.types import Command
@@ -73,3 +80,45 @@ class ToolFilterMiddleware(AgentMiddleware):
                 status="error",
             )
         return await handler(request)
+
+
+_CALL_TIME: ContextVar[Mapping[str, InterruptOnConfig] | None] = ContextVar("call_time", default=None)
+
+
+class _Approvals(Mapping[str, InterruptOnConfig]):
+    """The build-time approval rules, plus those worked out for the current model response."""
+
+    def __init__(self, fixed: Mapping[str, InterruptOnConfig]) -> None:
+        self.fixed = fixed
+
+    def __getitem__(self, name: str) -> InterruptOnConfig:
+        if name in self.fixed:
+            return self.fixed[name]
+        return (_CALL_TIME.get() or {})[name]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter({**(_CALL_TIME.get() or {}), **self.fixed})
+
+    def __len__(self) -> int:
+        return len({**(_CALL_TIME.get() or {}), **self.fixed})
+
+
+class ApprovalMiddleware(HumanInTheLoopMiddleware):
+    """Approvals as the agent framework's: the build-time rules, plus `at_call_time(state)` for tools that
+    are not part of the compiled graph (MCP tools), worked out after each model response."""
+
+    def __init__(
+        self,
+        interrupt_on: dict[str, InterruptOnConfig],
+        at_call_time: Callable[[Any], Awaitable[Mapping[str, InterruptOnConfig]]],
+    ) -> None:
+        super().__init__(interrupt_on=interrupt_on)
+        self.interrupt_on = _Approvals(self.interrupt_on)  # type: ignore[assignment]
+        self.at_call_time = at_call_time
+
+    async def aafter_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
+        token = _CALL_TIME.set(await self.at_call_time(state))
+        try:
+            return self.after_model(state, runtime)
+        finally:
+            _CALL_TIME.reset(token)

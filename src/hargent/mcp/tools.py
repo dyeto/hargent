@@ -29,6 +29,24 @@ def model_tool_name(server: str, tool: str) -> str:
     return _NAME_RE.sub("_", f"{server}__{tool}")[:64]
 
 
+async def wait_for_connection(server: McpServer, pool: McpConnectionPool, user_id: str) -> bool:
+    """Whether the user has a connection to a per-user server; without one, the run waits for them to
+    connect (the chat's Connect card). False when they decline."""
+    while await pool.connections.headers(server, user_id) is None:
+        answer = interrupt(
+            {
+                "kind": "mcp_auth",
+                "server": server.name,
+                "title": server.title or server.name,
+                "auth_type": server.auth_type,
+                "help_url": server.api_key.help_url if server.auth_type == "api_key" else "",
+            }
+        )
+        if answer != CONNECTED:
+            return False
+    return True
+
+
 def _tool_error(error: ToolException) -> Any:
     """A failed call is the tool's error result: the server's own error content, or why the call
     could not run."""
@@ -115,20 +133,7 @@ class McpTool(BaseTool):
         return _convert_call_tool_result(result)
 
     async def _connected(self, user_id: str) -> bool:
-        """Whether the user has a connection; without one, the run waits for them to connect."""
-        while await self.pool.connections.headers(self.server, user_id) is None:
-            answer = interrupt(
-                {
-                    "kind": "mcp_auth",
-                    "server": self.server.name,
-                    "title": self.server.title or self.server.name,
-                    "auth_type": self.server.auth_type,
-                    "help_url": self.server.api_key.help_url if self.server.auth_type == "api_key" else "",
-                }
-            )
-            if answer != CONNECTED:
-                return False
-        return True
+        return await wait_for_connection(self.server, self.pool, user_id)
 
     def _not_connected(self) -> tuple[str, None]:
         title = self.server.title or self.server.name

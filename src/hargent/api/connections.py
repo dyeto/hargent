@@ -38,16 +38,16 @@ def _redirect_uri(request: Request) -> str:
 
 
 async def _after_connect(request: Request, server: McpServer, user_id: str) -> None:
-    """A new token or key: reconnect with it. A server whose tools were unknown lists them now, with it,
-    and agents are rebuilt with them."""
+    """A new token or key: reconnect with it. A server whose tools were unknown lists them now, with it
+    (built-in agents get them at their next model call; LangGraph agents are rebuilt with them)."""
     svc = services(request)
     await svc.mcp_pool.invalidate(server.id, user_id)
-    if not svc.mcp.catalog.has(server):
+    if not await svc.mcp.catalog.known(server):
         try:
             await svc.mcp.catalog.tools(server)
         except Exception:  # listed again when an agent is built
             log.warning("Cannot list the tools of MCP server %s", server.name, exc_info=True)
-        svc.agents.invalidate()
+        svc.agents.tools_listed()
 
 
 @router.get("/api/v1/me/connections")

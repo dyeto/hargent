@@ -11,6 +11,7 @@ from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 from typing import Any, Protocol
 
+from hargent.domain.mcp import StoredToolList
 from hargent.domain.models import (
     AuthSession,
     Event,
@@ -435,6 +436,13 @@ class ScheduleRepo(Protocol):
         ...
 
 
+class ToolListRepo(Protocol):
+    """The last tool list of each MCP server."""
+
+    async def get(self, server: str) -> StoredToolList | None: ...
+    async def put(self, tools: StoredToolList) -> None: ...
+
+
 class Repositories(Protocol):
     users: UserRepo
     sessions: SessionRepo
@@ -459,6 +467,7 @@ class Repositories(Protocol):
     identity_tokens: IdentityTokenRepo
     system: SystemValueRepo
     schedules: ScheduleRepo
+    tool_lists: ToolListRepo
 
     def transaction(self) -> AbstractAsyncContextManager[None]: ...
     async def migrate(self) -> None: ...

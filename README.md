@@ -141,6 +141,27 @@ uv run hargent serve --app main:app
   `read_file` is always kept: large tool results are stored as files. `schedules` (off by default):
   users make, list and pause their schedules by asking the agent; creating and pausing ask for approval.
 
+### Toolsets: tools loaded when needed
+
+Each MCP server of an agent is a toolset. When an agent has many MCP tools, it starts a chat with only its
+other tools and a list of its toolsets in its prompt (each server's `description`, else the first sentence of
+what the server says about itself), and loads a toolset's tools when a task needs them, with `load_toolset`:
+a small toolset loads whole; for a large one the agent gets its list and loads the tools it needs. Loaded
+tools stay for the rest of the chat. A server's `description` tells agents when to use it.
+
+```python
+Agent(
+    name="assistant",
+    toolsets="auto",  # "on": always; "off": never (all tools sent with every call)
+    tools=[mcp_tools("jira", always_load=["search_issues"])],  # sent from the start
+)
+```
+
+With `auto` (default), toolsets are loaded when needed once the definitions of the agent's MCP tools take
+more than `HARGENT_TOOLSETS_THRESHOLD_TOKENS` (5,000). In the admin console: the agent's **Tools** tab,
+*Load tools when needed* and, per server, *Always loaded*. Tool lists are stored, and listed again from the
+server after an hour, so new tools reach agents without a restart.
+
 ### Per-user MCP servers
 
 By default a server has one connection, shared by everyone (with its `headers`). With `auth_type`, each user
@@ -160,7 +181,8 @@ The first time an agent needs the server, the chat asks the user to connect: an 
 or a field for their key. Then the run goes on. Users see and remove their connections in **Settings →
 Connections**. With OAuth, Hargent registers itself with the server's authorization server
 (or uses `oauth=OAuthSettings(client_id=..., client_secret=...)`) and refreshes tokens. Tokens and keys are
-stored encrypted. A server's tools are listed once one user has connected. `hargent demo-mcp --auth oauth`
+stored encrypted. A server's tools are listed once one user has connected; until then agents list it as a
+toolset, and loading it asks the user to connect. `hargent demo-mcp --auth oauth`
 (or `--auth api_key`, with keys `demo-<name>`) runs a demo server to try it.
 
 With `auth_type="obo"` (on behalf of), calls use the account the user signed in to Hargent with: the token
@@ -424,14 +446,15 @@ for development on localhost: every request is the admin `dev@localhost`.
 ## Schedules
 
 *Scheduled* in the sidebar lists your schedules: a task an agent runs for you at set times (every day,
-weekdays, every week, every hour, or a cron), in your time zone. Each run starts a new chat, marked with a
-clock; you can follow up in it like in any chat. *Run now* starts one at once. A time comes while the last
+weekdays, every week, every hour, or a cron), in your time zone, with the agent's default model or another
+model the agent offers. Each run starts a new chat, marked with a clock; you can follow up in it like in any chat. *Run now* starts one at once. A time comes while the last
 run still waits for an approval: it is skipped. A schedule whose agent you can no longer use pauses, with the
 reason. Admins see every schedule in Settings → Schedules and can pause them.
 
 An agent with the `schedules` built-in tools (`builtin_tools: {schedules: true}`, or the *Schedules* toggle in
 Settings → Agents) makes one from a description: "every Monday at 9, summarise my tickets". It asks for what
-is missing, then shows the schedule in words for your approval. It also lists your schedules and changes,
+is missing, then shows the schedule in words for your approval; the schedule keeps the model of that chat. It
+also lists your schedules and changes,
 renames, pauses or resumes one ("move my weekly summary to weekdays at 8:30"), again after your approval. *Describe
 it*, next to *New schedule*, opens a chat with such an agent.
 

@@ -74,6 +74,7 @@ class AgentEntry(AgentSpec):
             allowed_models=self.allowed_models,
             instructions=self.instructions,
             tools=[McpTools(ref) for ref in self.tools.mcp],
+            toolsets=self.toolsets,
             builtin_tools=self.builtin_tools,
             context=self.context,
             limits=self.limits,

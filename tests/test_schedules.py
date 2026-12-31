@@ -15,6 +15,7 @@ from hargent.config.settings import Settings
 from hargent.domain.agent import BuiltinTools
 from hargent.schedules import cron
 from hargent.schedules.scheduler import SchedulerTimings
+from hargent.testing.models import EchoChatModel
 from hargent.tools import mcp_tools
 from tests.conftest import PASSWORD, running
 from tests.helpers import run_ended, signed_in
@@ -560,3 +561,56 @@ async def test_the_users_stream_shows_scheduled_chats_titles_and_approvals(make_
             await mine.close()
             await bobs.close()
             await bob.client.aclose()
+
+
+async def test_a_schedule_runs_with_its_model(make_app):
+    agents = [
+        Agent(name="a", allowed_models=["fast"], builtin_tools=BuiltinTools(schedules=True)),
+        Agent(name="plain"),
+    ]
+    h = make_app(agents, models={"fast": EchoChatModel()})
+    async with running(h) as (api, _):
+        clock = at_clock(h, datetime(2026, 6, 1, 5, tzinfo=UTC))
+        r = await api.post("/api/v1/schedules", body(model="nope"))
+        assert r.status_code == 400 and error(r) == "model_not_allowed"
+        r = await api.post("/api/v1/schedules", body(model="fast"))
+        assert r.status_code == 201, r.text
+        schedule = r.json()["schedule"]
+        assert schedule["model"] == "fast"
+
+        clock.now = datetime(2026, 6, 1, 6, 0, 10, tzinfo=UTC)
+        await tick(h)
+        [run] = await runs_of(api, schedule["id"])
+        events = await api.events(run["thread_id"], run_ended)
+        assert next(e for e in events if e["type"] == "run.started")["data"]["model"] == "fast"
+        thread = (await api.get(f"/api/v1/threads/{run['thread_id']}")).json()["thread"]
+        assert thread["model_override"] == "fast"
+
+        # Null: the agent's default; another agent that does not offer it: its default too.
+        path = f"/api/v1/schedules/{schedule['id']}"
+        assert (await api.patch(path, {"model": None})).json()["schedule"]["model"] is None
+        assert (await api.patch(path, {"model": "fast"})).json()["schedule"]["model"] == "fast"
+        assert (await api.patch(path, {"agent": "plain"})).json()["schedule"]["model"] is None
+        await api.delete(path)
+
+        # The agent's tools: a schedule made in a chat keeps the chat's model.
+        create = {"name": "Weekly summary", "task": "Summarize my tickets", "cron": "0 9 * * 1"}
+        text = f"/tool create_schedule {json.dumps(create)}"
+        r = await api.post(
+            "/api/v1/threads", {"agent": "a", "message": text, "timezone": "Europe/Paris", "model": "fast"}
+        )
+        thread_id = r.json()["thread"]["id"]
+        events = await api.events(thread_id, run_ended)
+        item = next(e for e in events if e["type"] == "inbox.created")["data"]
+        assert "Europe/Paris · model: fast · next: Mon " in item["message"]
+        events = await answer(api, thread_id, events, "approve")
+        assert "with the agent 'a' (model fast)" in tool_result(events)
+        [schedule] = (await api.get("/api/v1/schedules")).json()["schedules"]
+        assert schedule["model"] == "fast"
+
+        change = {"name": "Weekly summary", "model": "fake"}  # the agent's default model
+        thread_id, events = await ask(api, f"/tool update_schedule {json.dumps(change)}")
+        item = next(e for e in events if e["type"] == "inbox.created")["data"]
+        assert item["message"] == "Change 'Weekly summary' · model: fast → default"
+        await answer(api, thread_id, events, "approve")
+        assert (await api.get("/api/v1/schedules")).json()["schedules"][0]["model"] is None

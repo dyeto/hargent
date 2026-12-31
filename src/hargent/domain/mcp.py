@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from datetime import datetime
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+
+from hargent.domain.ids import as_utc
 
 
 class ConnectionScope(BaseModel):
@@ -116,3 +119,13 @@ class McpToolSchema(BaseModel):
         if self.annotations.get("destructiveHint", True):
             tags.append("@destructive")
         return tags
+
+
+class StoredToolList(BaseModel):
+    """An MCP server's last tool list, listed with the settings whose `fingerprint` it carries."""
+
+    server: str
+    fingerprint: str
+    tools: list[McpToolSchema]
+    instructions: str = ""  # the `instructions` the server sent when it connected
+    listed_at: Annotated[datetime, AfterValidator(as_utc)]

@@ -51,6 +51,8 @@ export function Schedules(props: {
 }
 
 const agentTitle = (agents: AgentInfo[], name: string) => agents.find((a) => a.name === name)?.title || name;
+const modelTitle = (agents: AgentInfo[], agent: string, ref: string) =>
+  agents.find((a) => a.name === agent)?.allowed_models.find((m) => m.ref === ref)?.title || ref;
 
 function StatusBadge({ s }: { s: Schedule }) {
   return s.status === "active" ? <Badge tone="green">Active</Badge> : <Badge tone={s.paused_reason ? "amber" : "zinc"}>Paused</Badge>;
@@ -217,6 +219,12 @@ function SchedulePage({ id, agents, onOpenChat }: { id: string; agents: AgentInf
         <dd>{s.status === "active" ? formatTime(s.next_run_at, s.timezone) : "—"}</dd>
         <dt className="text-zinc-500">Agent</dt>
         <dd>{agentTitle(agents, s.agent)}</dd>
+        {s.model && (
+          <>
+            <dt className="text-zinc-500">Model</dt>
+            <dd>{modelTitle(agents, s.agent, s.model)}</dd>
+          </>
+        )}
         <dt className="text-zinc-500">Task</dt>
         <dd className="whitespace-pre-wrap">{s.task}</dd>
       </dl>
@@ -284,6 +292,7 @@ function ScheduleForm({ id, agents }: { id?: string; agents: AgentInfo[] }) {
   const [form, setForm] = useState<ScheduleInput>({
     name: "",
     agent: agents[0]?.name ?? "",
+    model: null,
     task: "",
     cron: "0 9 * * *",
     timezone: BROWSER_ZONE,
@@ -306,7 +315,7 @@ function ScheduleForm({ id, agents }: { id?: string; agents: AgentInfo[] }) {
     if (!id) return;
     client.schedule(id).then(
       (s) => {
-        setForm({ name: s.name, agent: s.agent, task: s.task, cron: s.cron, timezone: s.timezone, active: s.status === "active" });
+        setForm({ name: s.name, agent: s.agent, model: s.model, task: s.task, cron: s.cron, timezone: s.timezone, active: s.status === "active" });
         const p = presetOf(s.cron);
         setPreset(p.preset);
         setTime(p.time);
@@ -351,6 +360,7 @@ function ScheduleForm({ id, agents }: { id?: string; agents: AgentInfo[] }) {
     }
   };
   const set = (changes: Partial<ScheduleInput>) => setForm((f) => ({ ...f, ...changes }));
+  const agent = agents.find((a) => a.name === form.agent);
 
   return (
     <>
@@ -360,7 +370,7 @@ function ScheduleForm({ id, agents }: { id?: string; agents: AgentInfo[] }) {
           <input className={input} value={form.name} maxLength={100} onChange={(e) => set({ name: e.target.value })} placeholder="Morning brief" />
         </Field>
         <Field label="Agent">
-          <select className={select} value={form.agent} onChange={(e) => set({ agent: e.target.value })}>
+          <select className={select} value={form.agent} onChange={(e) => set({ agent: e.target.value, model: null })}>
             {agents.map((a) => (
               <option key={a.name} value={a.name}>
                 {a.title || a.name}
@@ -368,6 +378,20 @@ function ScheduleForm({ id, agents }: { id?: string; agents: AgentInfo[] }) {
             ))}
           </select>
         </Field>
+        {agent && agent.allowed_models.some((m) => m.ref !== agent.model.ref) && (
+          <Field label="Model">
+            <select className={select} value={form.model ?? ""} onChange={(e) => set({ model: e.target.value || null })}>
+              <option value="">Default ({agent.model.title})</option>
+              {agent.allowed_models
+                .filter((m) => m.ref !== agent.model.ref)
+                .map((m) => (
+                  <option key={m.ref} value={m.ref}>
+                    {m.title}
+                  </option>
+                ))}
+            </select>
+          </Field>
+        )}
         <Field label="Task" hint="The message sent to the agent at each run.">
           <textarea
             className={`${input} min-h-24`}

@@ -12,6 +12,7 @@ import {
   type ModelChoice,
   type SkillRef,
   type SubagentSpec,
+  type Toolsets,
 } from "./api";
 import {
   AddButton,
@@ -28,6 +29,7 @@ import {
   secondary,
   Row,
   Section,
+  select,
   SourceBadge,
   StringList,
   Tabs,
@@ -45,6 +47,7 @@ const EMPTY: AgentInput = {
   allowed_models: [],
   instructions: "You are a helpful assistant.",
   tools: { mcp: [] },
+  toolsets: "auto",
   builtin_tools: { todos: true, files: true },
   context: { large_result_tokens: null },
   limits: { max_steps: null, timeout_s: null },
@@ -108,6 +111,7 @@ function toInput(a: AdminAgent): AgentInput {
     allowed_models: spec.allowed_models,
     instructions: spec.instructions,
     tools: { mcp: spec.tools.mcp },
+    toolsets: spec.toolsets ?? "auto",
     builtin_tools: spec.builtin_tools,
     context: spec.context ?? EMPTY.context,
     limits: spec.limits ?? EMPTY.limits,
@@ -198,7 +202,7 @@ export function AgentForm({ name }: { name?: string }) {
         <Warnings warnings={current.warnings} />
         <div className="mb-4 space-y-4">
           <Section title="MCP servers">
-            <AddedServers agent={current} servers={servers} onSaved={setCurrent} />
+            <AddedServers agent={current} servers={servers} pin={false} onSaved={setCurrent} />
           </Section>
           <Section title="Skills">
             <AddedSkills agent={current} onSaved={setCurrent} />
@@ -260,10 +264,24 @@ export function AgentForm({ name }: { name?: string }) {
         {tab === "tools" && (
         <Section title="Tools">
           {servers.length === 0 && <p className="text-xs text-zinc-500">No MCP servers yet.</p>}
+          {servers.length > 0 && (
+            <Field
+              label="Load tools when needed"
+              hint="The agent sees each server's name and description, and loads its tools when a task needs them. Automatic: once the servers' tools are many."
+            >
+              <select className={select} value={form.toolsets} disabled={readOnly} onChange={(e) => update({ toolsets: e.target.value as Toolsets })}>
+                <option value="auto">Automatic</option>
+                <option value="on">Always</option>
+                <option value="off">Never</option>
+              </select>
+            </Field>
+          )}
           {current?.code ? (
-            <AddedServers agent={current} servers={servers} onSaved={setCurrent} />
+            <AddedServers agent={current} servers={servers} pin={form.toolsets !== "off"} onSaved={setCurrent} />
           ) : (
-            servers.map((s) => <ServerTools key={s.name} server={s} value={refOf(s.name)} disabled={readOnly} onChange={(ref) => setRef(s.name, ref)} />)
+            servers.map((s) => (
+              <ServerTools key={s.name} server={s} value={refOf(s.name)} disabled={readOnly} pin={form.toolsets !== "off"} onChange={(ref) => setRef(s.name, ref)} />
+            ))
           )}
           {current && current.code_tools.length > 0 && <p className="text-xs text-zinc-500">Python tools from code: {current.code_tools.join(", ")}</p>}
           <div className="space-y-2 border-t border-zinc-100 pt-3">
@@ -454,17 +472,32 @@ function SubagentFields(props: {
   );
 }
 
-/** One MCP server in the agent form: used or not, all tools or the checked ones. */
-function ServerTools(props: { server: McpServer; value: McpRef | undefined; disabled: boolean; note?: string; onChange: (ref: McpRef | null) => void }) {
+/** One MCP server in the agent form: used or not, all tools or the checked ones; with `pin`, the tools
+ * always loaded when the agent loads tools when needed. */
+function ServerTools(props: {
+  server: McpServer;
+  value: McpRef | undefined;
+  disabled: boolean;
+  note?: string;
+  pin?: boolean;
+  onChange: (ref: McpRef | null) => void;
+}) {
   const { server, value } = props;
   const [tools, setTools] = useState<McpToolInfo[] | null>(null);
   const all = !value || value.include.includes("*");
+  const pinned = value?.always_load ?? [];
 
   useEffect(() => {
-    if (value && !all && tools === null) admin.serverTools(server.name).then(setTools, () => setTools([]));
-  }, [value, all, tools, server.name]);
+    if (value && (!all || props.pin) && tools === null) admin.serverTools(server.name).then(setTools, () => setTools([]));
+  }, [value, all, props.pin, tools, server.name]);
 
-  const ref = (include: string[]): McpRef => ({ server: server.name, include, exclude: value?.exclude ?? [], approval: value?.approval ?? null });
+  const ref = (include: string[], always_load: string[] = pinned): McpRef => ({
+    server: server.name,
+    include,
+    exclude: value?.exclude ?? [],
+    approval: value?.approval ?? null,
+    always_load,
+  });
   return (
     <div className="rounded-lg border border-zinc-200 p-3">
       <Toggle
@@ -506,6 +539,34 @@ function ServerTools(props: { server: McpServer; value: McpRef | undefined; disa
                 ))}
               </div>
             ))}
+          {props.pin && (
+            <details className="pt-1">
+              <summary className="cursor-pointer text-zinc-600">Always loaded{pinned.length > 0 ? `: ${pinned.join(", ")}` : ""}</summary>
+              <p className="my-1 text-xs text-zinc-500">Sent to the agent from the start; the server's other tools are loaded when needed.</p>
+              {tools === null ? (
+                <p className="text-xs text-zinc-500">Loading tools…</p>
+              ) : tools.length === 0 ? (
+                <p className="text-xs text-zinc-500">Its tools are listed once someone connects.</p>
+              ) : (
+                <div className="ml-6 space-y-1">
+                  {tools
+                    .filter((t) => all || value.include.includes(t.name))
+                    .map((t) => (
+                      <label key={t.name} className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          className="size-4 accent-zinc-900"
+                          checked={pinned.includes(t.name)}
+                          disabled={props.disabled}
+                          onChange={(e) => props.onChange(ref(value.include, e.target.checked ? [...pinned, t.name] : pinned.filter((n) => n !== t.name)))}
+                        />
+                        <span>{t.title || t.name}</span>
+                      </label>
+                    ))}
+                </div>
+              )}
+            </details>
+          )}
         </div>
       )}
     </div>
@@ -513,7 +574,7 @@ function ServerTools(props: { server: McpServer; value: McpRef | undefined; disa
 }
 
 /** The MCP servers of an agent declared in code: its code's stay as they are; others can be added. */
-function AddedServers({ agent, servers, onSaved }: { agent: AdminAgent; servers: McpServer[]; onSaved: (a: AdminAgent) => void }) {
+function AddedServers({ agent, servers, pin, onSaved }: { agent: AdminAgent; servers: McpServer[]; pin: boolean; onSaved: (a: AdminAgent) => void }) {
   const code = agent.code!;
   const [added, setAdded] = useState<McpRef[]>(code.added_mcp);
   const own = (name: string) => code.mcp.find((r) => r.server === name);
@@ -523,9 +584,9 @@ function AddedServers({ agent, servers, onSaved }: { agent: AdminAgent; servers:
     <div className="space-y-3">
       {servers.map((s) =>
         own(s.name) ? (
-          <ServerTools key={s.name} server={s} value={own(s.name)} disabled note="set in code" onChange={() => {}} />
+          <ServerTools key={s.name} server={s} value={own(s.name)} disabled note="set in code" pin={pin} onChange={() => {}} />
         ) : (
-          <ServerTools key={s.name} server={s} value={added.find((r) => r.server === s.name)} disabled={false} onChange={(ref) => set(s.name, ref)} />
+          <ServerTools key={s.name} server={s} value={added.find((r) => r.server === s.name)} disabled={false} pin={pin} onChange={(ref) => set(s.name, ref)} />
         ),
       )}
       <SaveAdditions changed={JSON.stringify(added) !== JSON.stringify(code.added_mcp)} save={() => admin.setAdditions(agent.name, { mcp: added, skills: code.added_skills })} onSaved={onSaved} />

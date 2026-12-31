@@ -188,7 +188,7 @@ class Hargent:
         box = LocalSecretBox(s.resolved_secret_key)
         connections = Connections(repos, box)
         pool = SessionPool(connections=connections)
-        mcp_provider = McpToolProvider(_check_servers(agents, mcp_servers), pool)
+        mcp_provider = McpToolProvider(_check_servers(agents, mcp_servers), pool, repos.tool_lists)
         tool_provider = DefaultToolProvider(mcp_provider)
         skills = SkillLibrary(
             repos,
@@ -205,6 +205,7 @@ class Hargent:
             checkpoints=checkpoint_store,
             default_model=s.default_model,
             large_result_tokens=s.large_result_tokens,
+            toolsets_threshold_tokens=s.toolsets_threshold_tokens,
             chat_prompt=chat.prompt(),
             skills=skills,
         )
@@ -213,7 +214,7 @@ class Hargent:
 
         def tools_changed(server: McpServer) -> None:
             mcp_provider.catalog.invalidate(server.id)
-            registry.invalidate()
+            registry.tools_listed()
 
         pool.on_tools_changed = tools_changed
         inbox = InboxService(repos, events, expiry_s=s.inbox_expiry_s)
@@ -242,12 +243,11 @@ class Hargent:
         )
 
         async def obo_tools(user_id: str) -> None:
-            """A user's tokens were kept: OBO servers whose tools were unknown list them with them, and
-            agents are rebuilt with those tools."""
+            """A user's tokens were kept: OBO servers whose tools were unknown list them with them."""
             unknown = [
                 srv
                 for srv in mcp_provider.servers.values()
-                if srv.auth_type == "obo" and not mcp_provider.catalog.has(srv)
+                if srv.auth_type == "obo" and not await mcp_provider.catalog.known(srv)
             ]
             for srv in unknown:
                 try:
@@ -255,7 +255,7 @@ class Hargent:
                 except Exception:  # listed again when an agent is built
                     log.warning("Cannot list the tools of MCP server %s", srv.name, exc_info=True)
             if unknown:
-                registry.invalidate()
+                registry.tools_listed()
 
         connections.identity.on_kept = obo_tools
         skill_admin = SkillAdmin(repos, skills, registry, box, allow_local_git=s.env != "production")

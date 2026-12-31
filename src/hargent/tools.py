@@ -18,14 +18,23 @@ def mcp_tools(
     include: list[str] | None = None,
     exclude: list[str] | None = None,
     approval: list[str] | None = None,
+    always_load: list[str] | None = None,
 ) -> McpTools:
     """Use the tools of an MCP server declared in `Hargent(mcp_servers=[...])`, by name.
 
-    `include` / `exclude` / `approval` take tool names, globs or tags (`@read_only`, `@write`,
-    `@destructive`). Without `approval`, tools that are not read-only ask for approval.
+    `include` / `exclude` / `approval` / `always_load` take tool names, globs or tags (`@read_only`,
+    `@write`, `@destructive`). Without `approval`, tools that are not read-only ask for approval.
+    `always_load`: tools sent to the model from the start when the agent loads the server's tools when
+    needed (`toolsets`).
     """
     return McpTools(
-        McpToolsRef(server=server, include=include or ["*"], exclude=exclude or [], approval=approval)
+        McpToolsRef(
+            server=server,
+            include=include or ["*"],
+            exclude=exclude or [],
+            approval=approval,
+            always_load=always_load or [],
+        )
     )
 
 

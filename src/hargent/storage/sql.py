@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from hargent.domain import models as d
 from hargent.domain.ids import DEFAULT_TENANT, as_utc, utcnow
+from hargent.domain.mcp import McpToolSchema, StoredToolList
 from hargent.domain.policy import QueryFilter
 from hargent.domain.skills import Skill
 from hargent.interfaces.repositories import ActiveRunExists, NameTaken
@@ -1010,6 +1011,40 @@ class SqlOAuthClientRepo(_Repo):
             await s.execute(delete(c).where(c.tenant_id == self.tenant_id, c.server == server))
 
 
+class SqlToolListRepo(_Repo):
+    async def get(self, server: str) -> StoredToolList | None:
+        c = t.McpToolList
+        async with self.uow.session() as s:
+            row = await s.scalar(select(c).where(c.tenant_id == self.tenant_id, c.server == server))
+            if row is None:
+                return None
+            tools = [McpToolSchema.model_validate(tool) for tool in row.tools]
+            return StoredToolList(
+                server=row.server,
+                fingerprint=row.fingerprint,
+                tools=tools,
+                instructions=row.instructions,
+                listed_at=row.listed_at,
+            )
+
+    async def put(self, tools: StoredToolList) -> None:
+        c = t.McpToolList
+        values = {
+            "fingerprint": tools.fingerprint,
+            "tools": [tool.model_dump(mode="json") for tool in tools.tools],
+            "instructions": tools.instructions,
+            "listed_at": tools.listed_at,
+        }
+        async with self.uow.session() as s:
+            row = await s.scalar(select(c).where(c.tenant_id == self.tenant_id, c.server == tools.server))
+            if row is None:
+                s.add(c(tenant_id=self.tenant_id, server=tools.server, **values))
+            else:
+                for key, value in values.items():
+                    setattr(row, key, value)
+            await s.flush()
+
+
 class SqlGroupRepo(_Repo):
     async def list(self) -> list[d.Group]:
         async with self.uow.session() as s:
@@ -1461,6 +1496,7 @@ class SqlRepositories:
         self.identity_tokens = SqlIdentityTokenRepo(self._uow, tenant_id)
         self.system = SqlSystemValueRepo(self._uow, tenant_id)
         self.schedules = SqlScheduleRepo(self._uow, tenant_id)
+        self.tool_lists = SqlToolListRepo(self._uow, tenant_id)
 
     def transaction(self):  # -> AbstractAsyncContextManager[None]
         return self._uow.transaction()

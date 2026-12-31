@@ -694,6 +694,7 @@ class AdminService:
             allowed_models=data.allowed_models,
             instructions=data.instructions,
             tools=ToolsSpec(mcp=data.tools.mcp),
+            toolsets=data.toolsets,
             builtin_tools=data.builtin_tools,
             context=data.context,
             limits=data.limits,
