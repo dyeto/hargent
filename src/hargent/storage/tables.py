@@ -140,6 +140,7 @@ class Schedule(Record, Base):
     name: Mapped[str] = mapped_column(String(100))
     name_key: Mapped[str] = mapped_column(String(100))
     agent: Mapped[str] = mapped_column(String(100))
+    model: Mapped[str | None] = mapped_column(String(200), default=None)
     task: Mapped[str] = mapped_column(Text)
     cron: Mapped[str] = mapped_column(String(100))
     timezone: Mapped[str] = mapped_column(String(64))

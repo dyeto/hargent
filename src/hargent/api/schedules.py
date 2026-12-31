@@ -19,6 +19,7 @@ router = APIRouter()
 class ScheduleInput(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     agent: str
+    model: str | None = None  # one of the agent's models; None: its default
     task: str = Field(min_length=1, max_length=100_000)
     cron: str = Field(min_length=1, max_length=100)
     timezone: str = Field(min_length=1, max_length=64)
@@ -28,6 +29,7 @@ class ScheduleInput(BaseModel):
 class ScheduleChange(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=100)
     agent: str | None = None
+    model: str | None = None  # given as null: the agent's default
     task: str | None = Field(default=None, min_length=1, max_length=100_000)
     cron: str | None = Field(default=None, min_length=1, max_length=100)
     timezone: str | None = Field(default=None, min_length=1, max_length=64)
@@ -74,6 +76,7 @@ async def create_schedule(body: ScheduleInput, request: Request, p: CurrentPrinc
         cron_expr=body.cron,
         timezone=body.timezone,
         active=body.active,
+        model=body.model,
     )
     return {"schedule": view(schedule)}
 

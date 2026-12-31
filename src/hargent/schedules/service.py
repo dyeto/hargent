@@ -69,11 +69,14 @@ class ScheduleService:
         cron_expr: str,
         timezone: str,
         active: bool = True,
+        model: str | None = None,
     ) -> Schedule:
+        """`model`: one of the agent's models; None or its default model: the agent's default."""
         self.check_enabled()
         name = self.check_text(name, task)
         cron.check(cron_expr, timezone, self.min_interval_s)
         await self.check_agent(principal, agent)
+        model = self.check_model(agent, model)
         await self.check_room(principal, name)
         async with self.repos.transaction():
             try:
@@ -81,6 +84,7 @@ class ScheduleService:
                     owner_id=principal.id,
                     name=name,
                     agent=agent,
+                    model=model,
                     task=task.strip(),
                     cron=cron_expr.strip(),
                     timezone=timezone,
@@ -94,8 +98,12 @@ class ScheduleService:
 
     async def check_changes(self, principal: Principal, schedule: Schedule, **changes: Any) -> Schedule:
         """Check `changes` as `update` does, without saving; returns the schedule as it would be."""
-        fields = {k: v for k, v in changes.items() if v is not None and k != "active"}
+        fields = {k: v for k, v in changes.items() if v is not None and k not in ("active", "model")}
         merged = schedule.model_copy(update=fields)
+        if "model" in changes:
+            merged.model = self.check_model(merged.agent, changes["model"])
+        elif "agent" in fields and merged.model not in self.runs.agents.get(merged.agent).spec.allowed_models:
+            merged.model = None  # the new agent does not offer it: its default model
         self.check_text(merged.name, merged.task)
         if "cron" in fields or "timezone" in fields:
             cron.check(merged.cron, merged.timezone, self.min_interval_s)
@@ -108,11 +116,14 @@ class ScheduleService:
         return merged
 
     async def update(self, principal: Principal, schedule_id: str, **changes: Any) -> Schedule:
-        """`changes`: any of `name`, `agent`, `task`, `cron`, `timezone`, `active`. Resuming, or a new cron or
-        time zone, plans the next time from now."""
+        """`changes`: any of `name`, `agent`, `model`, `task`, `cron`, `timezone`, `active` (`model` None:
+        the agent's default model; the others None: unchanged). Resuming, or a new cron or time zone, plans
+        the next time from now."""
         schedule = await self.get(principal, schedule_id)
         merged = await self.check_changes(principal, schedule, **changes)
-        fields = {k: v for k, v in changes.items() if v is not None and k != "active"}
+        fields = {k: v for k, v in changes.items() if v is not None and k not in ("active", "model")}
+        if merged.model != schedule.model:
+            fields["model"] = merged.model
         active = changes.get("active")
         resumed = active is True and schedule.status == "paused"
         if active is not None:
@@ -263,7 +274,7 @@ class ScheduleService:
         local = now.astimezone(cron.zone(schedule.timezone))
         title = f"{schedule.name} · {local.day} {local:%b %H:%M}"
         return await self.runs.create_scheduled(
-            await self._principal(schedule), schedule.agent, schedule.task, title, schedule.id
+            await self._principal(schedule), schedule.agent, schedule.task, title, schedule.id, schedule.model
         )
 
     async def _principal(self, schedule: Schedule) -> Principal:
@@ -278,6 +289,11 @@ class ScheduleService:
         if agent in registry.disabled:
             raise Forbidden("This agent is disabled", code="agent_disabled")
         await self.runs.check_use(principal, agent)
+
+    def check_model(self, agent: str, model: str | None) -> str | None:
+        """The model a schedule stores: None for the agent's default; refused when the agent does not offer
+        it."""
+        return self.runs.model_override(self.runs.agents.get(agent), model)
 
     async def check_room(self, principal: Principal, name: str) -> None:
         """The user has room for one more schedule, and none named `name`."""

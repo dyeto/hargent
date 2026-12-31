@@ -111,6 +111,7 @@ class Schedule(DomainModel):
     owner_id: str
     name: str
     agent: str
+    model: str | None = None  # one of the agent's `allowed_models`; None: its default model
     task: str
     cron: str
     timezone: str

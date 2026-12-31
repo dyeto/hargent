@@ -425,23 +425,32 @@ class RunService:
         return run
 
     async def create_scheduled(
-        self, owner: Principal, agent_name: str, task: str, title: str, schedule_id: str
+        self,
+        owner: Principal,
+        agent_name: str,
+        task: str,
+        title: str,
+        schedule_id: str,
+        model: str | None = None,
     ) -> tuple[Run, dict[str, Any]]:
         """The new chat and pending run of a schedule's time, written in the caller's transaction; `announce`
-        them once it is committed."""
+        them once it is committed. `model`: the schedule's (a model the agent no longer offers: its
+        default)."""
         agent = self.agents.get(agent_name)
+        override = model if model in agent.spec.allowed_models else None
         thread = await self.repos.threads.create(
             agent_id=agent.name,
             agent_version=agent.version,
             owner_id=owner.id,
             title=title,
             schedule_id=schedule_id,
+            model_override=override,
         )
         message = user_message(task, [])
         run = await self.repos.runs.create(
             thread_id=thread.id,
             agent_version=thread.agent_version,
-            model=self.default_model_of(agent),
+            model=override or self.default_model_of(agent),
             status="pending",
             input={"message": message, "skills": [], "client_capabilities": []},
             source="schedule",

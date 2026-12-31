@@ -446,14 +446,15 @@ for development on localhost: every request is the admin `dev@localhost`.
 ## Schedules
 
 *Scheduled* in the sidebar lists your schedules: a task an agent runs for you at set times (every day,
-weekdays, every week, every hour, or a cron), in your time zone. Each run starts a new chat, marked with a
-clock; you can follow up in it like in any chat. *Run now* starts one at once. A time comes while the last
+weekdays, every week, every hour, or a cron), in your time zone, with the agent's default model or another
+model the agent offers. Each run starts a new chat, marked with a clock; you can follow up in it like in any chat. *Run now* starts one at once. A time comes while the last
 run still waits for an approval: it is skipped. A schedule whose agent you can no longer use pauses, with the
 reason. Admins see every schedule in Settings → Schedules and can pause them.
 
 An agent with the `schedules` built-in tools (`builtin_tools: {schedules: true}`, or the *Schedules* toggle in
 Settings → Agents) makes one from a description: "every Monday at 9, summarise my tickets". It asks for what
-is missing, then shows the schedule in words for your approval. It also lists your schedules and changes,
+is missing, then shows the schedule in words for your approval; the schedule keeps the model of that chat. It
+also lists your schedules and changes,
 renames, pauses or resumes one ("move my weekly summary to weekdays at 8:30"), again after your approval. *Describe
 it*, next to *New schedule*, opens a chat with such an agent.
 
