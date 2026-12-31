@@ -198,6 +198,7 @@ Agent(
 |---|---|
 | **McpServer** | `name` (unique per tenant), `title`, `description`, `icon`, `transport` (`http` \| `sse` \| `stdio`), `url`, `command`/`args`/`env`/`cwd` (stdio, admin + YAML only), `headers` (secret), `auth_type` (`none`: one shared connection, with `headers` \| `oauth` \| `api_key`: each user's own key \| `obo`), `api_key` (`{header, scheme, help_url}`), `oauth` (`client_id`, `client_secret` secret, `scopes`, `audience`, optional endpoints), `tool_filter` (`include`, `exclude`; glob or regex), `approval_rules`, `timeouts` (`connect`, `call`, `sse_read`), `scope` (derived: `app` \| `user`), `source` (`yaml` \| `ui` \| `plugin`), `enabled`, `version`, `owner_id` |
 | **McpCredential** | `user_id`, `server_id`, `kind` (`oauth` \| `api_key`), `secret` (encrypted: the OAuth access and refresh tokens, or the key), `expires_at`, `last_used_at`; unique `(user, server)`, so a refresh rewrites one row |
+| **McpToolList** | `server`, `fingerprint` (of the server's settings it was listed with), `tools` (the schemas), `listed_at`; unique per server; the last tool list, kept across restarts and when nobody is connected (11.3) |
 | **McpOAuthClient** | `server`, `secret` (the client registration Hargent made with the server's authorization server, shared by all users); unique per server |
 | **OAuthFlow** | `state`, `user_id`, `server_id`, `code_verifier` (secret), `return_to`, `inbox_item_id`, `expires_at` (TTL 15 min) |
 | **Skill** | `name` (unique per tenant), `description` (both from the `SKILL.md` frontmatter), `source` (`editor` \| `upload` \| `git` \| `yaml` \| `code` \| `plugin`), `source_ref` (`repo`, `ref`, `path`, `sha`), `plugin_id`, `model_invocable` (frontmatter `disable-model-invocation`), `user_invocable` (frontmatter `user-invocable`), `enabled`, `version` |
@@ -392,7 +393,7 @@ class LangGraphRuntime:   # LangGraphAgent: graph(deps) → StateGraph (compiled
 - Graphs are compiled once per `(agent_id, version, deps_fingerprint)` and cached (LRU).
 - Per run, the compiled graph is used with `config={"configurable": {thread_id, run_id}, "context": RunContext}`; checkpointer and store are injected at build time.
 - **A cached graph holds nothing user-specific.** Every object bound at build time (tools, backend, model) resolves the current user, thread and connection **at call time** from the run config / `RunContext` (`get_config()`, `ToolRuntime`). This is what makes one compiled graph safe to share across users.
-- **Per-run variation without recompiling**: the graph is built with the agent's full tool superset; `ToolFilterMiddleware` narrows tools per run (principal permissions, user connection state) in `wrap_model_call`, and rejects calls to filtered tools in `wrap_tool_call`.
+- **Per-run variation without recompiling**: the graph is built with the agent's built-in, code and `schedules` tools; `ToolFilterMiddleware` narrows them per run in `wrap_model_call`, and rejects calls to filtered tools in `wrap_tool_call`. A built-in agent's **MCP tools are worked out at each model call** by `ToolsetMiddleware` (7.3) from the current catalog, so a new tool list (a user connecting, a server listing new tools) reaches agents without rebuilding them; LangGraph agents get MCP tools when built and are rebuilt when a tool list changes.
 - Admin changes bump `AgentVersion` / `McpServer.version` → cache key changes → next run rebuilds.
 - LangGraph agents: `graph(deps)` is called once per agent version and cached the same way; nodes read the run's principal, thread and model from the runtime context (`Runtime[RunContext]`). Hargent compiles a returned `StateGraph` with its checkpointer and store, and gives them to a compiled graph that has none (interrupts, history and regenerate need them).
 
@@ -402,14 +403,14 @@ deepagents is used as a **graph factory**: `create_deep_agent(...)` returns a st
 
 `BuiltinRuntime.build` calls `create_deep_agent` with:
 - `model` from `ModelProvider` (the agent's default; `ModelSelectMiddleware` resolves the model per run)
-- `tools` from `ToolProvider`: MCP wrappers (11.2), the agent's code tools, native and client tools from the spec; built-in tools are limited to the spec's `builtin_tools` by `ToolFilterMiddleware`
+- `tools` from `ToolProvider`: the agent's code tools, native and client tools from the spec; built-in tools are limited to the spec's `builtin_tools` by `ToolFilterMiddleware`; MCP wrappers (11.3) are added at each model call by `ToolsetMiddleware`, so subagents, including the framework's general-purpose one, get their own tools only
 - `backend` = `CompositeBackend`:
   - default → `ThreadSandboxBackend` (if sandbox enabled) or `StateBackend`
   - `/skills/` → `SkillsBackend`: read-only, the agent's skills from `SkillProvider.files_for`
   - `/memories/` → `StoreBackend` with a namespace factory `(tenant, user)`
 - `AgentSkillsMiddleware` (deepagents' `SkillsMiddleware` on the agent's skills) lists the skills the model may choose and puts the *Always apply* ones in the system prompt; the model reads skills with `read_file`. Subagents get no skills.
 - `subagents` from the spec
-- `interrupt_on` computed from approval rules (`PolicyProvider.interrupt_on(catalog)`), see 10
+- approvals from the policy's rules (`PolicyProvider.interrupt_on(catalog)`) in `ApprovalMiddleware`, see 7.3 and 10
 - `checkpointer`, `store` from `CheckpointStore`
 - `middleware` = Hargent middleware stack (7.3)
 
@@ -420,12 +421,14 @@ deepagents is used as a **graph factory**: `create_deep_agent(...)` returns a st
 | Middleware | Hook | Role |
 |---|---|---|
 | `ToolFilterMiddleware` | `wrap_model_call`, `wrap_tool_call` | Per-run tool allow-list (permissions, spec include/exclude); removes built-in tools not enabled in `builtin_tools`; policy **deny** rules remove the tool here |
+| `ToolsetMiddleware` | `wrap_model_call`, `wrap_tool_call` | Adds the agent's MCP tools to each model request as the catalog lists them then, and runs them (they are not part of the compiled graph: the tool call is given the `McpTool`) |
+| `ApprovalMiddleware` | `after_model` | LangChain's `HumanInTheLoopMiddleware` with the build-time rules, plus the rules of the MCP tools worked out after each model response (`PolicyProvider.interrupt_on` on their infos) |
 | `ModelSelectMiddleware` | `wrap_model_call` | Resolves the model per run (`thread.model_override` › agent `model` › `HARGENT_DEFAULT_MODEL`) through `ModelProvider` and calls `request.override(model=...)`; clients are cached per model ref |
 | `ClientToolMiddleware` | `wrap_tool_call` | Spec `client` tools → `interrupt()` with `kind=client_tool`; the UI executes the tool and answers through the inbox; the answer becomes the tool result |
 | `FilesystemMiddleware` (deepagents) | `wrap_tool_call` | Large results: over `context.large_result_tokens` (default `HARGENT_LARGE_RESULT_TOKENS`) a result is stored as a file under `/large_tool_results/`; the model gets a head/tail preview and the path, and reads the rest with `read_file` |
 | `AuditMiddleware` | `wrap_model_call`, `wrap_tool_call` | `AuditSink.record` for every model and tool call (args redacted by policy) |
 
-Policy **ask** rules become deepagents `interrupt_on` entries, handled by LangChain's `HumanInTheLoopMiddleware`.
+Policy **ask** rules become `interrupt_on` entries of `ApprovalMiddleware` (LangChain's `HumanInTheLoopMiddleware`); those of MCP tools are worked out at call time, with the same interrupt, inbox item and card.
 
 Usage is read from each model response's `usage_metadata` in the run's stream, for built-in and LangGraph agents alike: `ModelSelectMiddleware` tags the response with the model ref it used (otherwise the run's model). The run writes one `RunUsage` row per model when it ends and emits `usage.updated` after each response.
 
@@ -607,15 +610,16 @@ All sources fill one server registry keyed by `name`. The name is required (tool
 
 Tools bound into a cached graph must not hold a session. Hargent therefore creates its own LangChain tools per `(server, tool)`:
 
-- **Schema source** — `McpToolCatalog` stores each server's tool schemas (name, description, input schema, annotations) per `server.version`:
-  - app-scope servers: discovered with the shared connection;
-  - user-scope servers: discovered with an admin connection when available, otherwise saved from the first user who connects; the admin console can trigger discovery ("Test & discover").
-  - Until a catalog exists, the server contributes a single placeholder tool (`<server>__connect`) that raises `McpAuthRequired`, so the user is prompted to connect.
+- **Schema source** — `McpToolCatalog` keeps each server's tool schemas (name, description, input schema, annotations) in memory and stores them (`McpToolList`), for the server's settings (a fingerprint of them: any change lists again):
+  - app-scope servers: listed with the shared connection;
+  - user-scope servers: listed with a connected user's connection, first when a user connects and no list is stored;
+  - a list in memory is read from the store again after 5 minutes (lists made by other processes); a stored list older than 1 hour is listed again at the server's next use, and kept when that fails (tried again after 5 minutes) or when nobody is connected;
+  - a user-scope server nobody has connected to and with no stored list has no tools yet.
 - **`McpTool`** (a `BaseTool`) — built from the catalog; at call time it reads the principal from `ToolRuntime` / `RunContext`, gets the right `ClientSession` from `McpConnectionPool` (app or user scope), calls `tools/call` with a per-call timeout, and converts the result like `langchain_mcp_adapters` does (text / structured content / errors).
 - A call that fails (an HTTP error from the server, which ends the connection; a timeout; an unreachable server) ends at once and becomes the tool's error result, with the server's answer (status, `WWW-Authenticate`, start of the body); the run goes on and the next call reconnects.
 - `langchain-mcp-adapters` provides result conversion and transport helpers.
 - A user without a valid connection to a user-scope server: the `McpTool` calls `interrupt()` with `kind=mcp_auth` → inbox item (the connect card) → resumed once the user has connected; then the call runs.
-- Catalog changes bump `server.version` → agents using the server rebuild on next run.
+- A server's changed settings list its tools again; built-in agents get the new list at their next model call (`ToolsetMiddleware`), LangGraph agents are rebuilt.
 - Tools are identified structurally as `(server_id, tool_name)`; the model-facing name is `<server>__<tool>` (sanitized, length-limited).
 
 ### 11.4 OAuth
@@ -632,6 +636,7 @@ Tools bound into a cached graph must not hold a session. Hargent therefore creat
 - Rule format: `mcp:<server>:<tool-glob>`, `code:<tool-glob>`, `builtin:<tool-glob>` → `allow` | `ask` | `deny`; plus tag rules from MCP tool annotations: `@read_only`, `@write`, `@destructive`.
 - The `approval` lists in the spec and in `code_tools` are shorthand for `ask` rules on that source.
 - Evaluation order: deny → ask → allow; default from settings (`ask` for `@write` and `@destructive`).
+- MCP tools' rules are applied at call time (`ApprovalMiddleware`), from the tool list the model was given.
 - "Allow for this thread" decisions are stored on the thread and **invalidated when the server version changes** (other tools: when the thread moves to a new agent version). An approval of an allowed tool is recorded as approved without asking, and the run resumes at once.
 
 ---

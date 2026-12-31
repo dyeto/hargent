@@ -11,6 +11,7 @@ from hargent.domain.agent import McpToolsRef
 from hargent.domain.mcp import McpServer, McpToolSchema
 from hargent.domain.tools import ToolInfo
 from hargent.interfaces.mcp_connection_pool import McpConnectionPool
+from hargent.interfaces.repositories import ToolListRepo
 from hargent.mcp.catalog import McpToolCatalog
 from hargent.mcp.errors import McpAuthRequired
 from hargent.mcp.tools import McpTool, model_tool_name
@@ -43,11 +44,14 @@ def approval_of(ref: McpToolsRef, server: McpServer, schema: McpToolSchema) -> b
 class McpToolProvider:
     """MCP servers registered with Hargent, by name."""
 
-    def __init__(self, servers: list[McpServer], pool: McpConnectionPool) -> None:
+    def __init__(
+        self, servers: list[McpServer], pool: McpConnectionPool, store: ToolListRepo | None = None
+    ) -> None:
         self.servers = {s.name: s for s in servers}
         self.disabled: set[str] = set()  # servers agents get no tools from (a plugin's, until filled in)
         self.pool = pool
-        self.catalog = McpToolCatalog(pool)
+        self.catalog = McpToolCatalog(pool, store)
+        self._tools: dict[tuple[str, str], McpTool] = {}  # by (server, model-facing name), reused
 
     def server(self, name: str) -> McpServer:
         if name not in self.servers:
@@ -84,18 +88,28 @@ class McpToolProvider:
         return out
 
     async def infos(self, refs: list[McpToolsRef]) -> list[ToolInfo]:
-        return [
-            ToolInfo(
+        return [info for info, _ in await self.current(refs)]
+
+    async def tools(self, refs: list[McpToolsRef]) -> list[BaseTool]:
+        return [tool for _, tool in await self.current(refs)]
+
+    async def current(self, refs: list[McpToolsRef]) -> list[tuple[ToolInfo, BaseTool]]:
+        """The tools of `refs` as the catalog lists them now, each with its info (approval rules)."""
+        out: list[tuple[ToolInfo, BaseTool]] = []
+        for ref, schema in await self.schemas(refs):
+            server = self.server(ref.server)
+            info = ToolInfo(
                 name=model_tool_name(schema.server, schema.name),
                 title=schema.title,
                 description=schema.description,
                 source="mcp",
                 server=schema.server,
                 tags=schema.tags,
-                approval=approval_of(ref, self.server(ref.server), schema),
+                approval=approval_of(ref, server, schema),
             )
-            for ref, schema in await self.schemas(refs)
-        ]
-
-    async def tools(self, refs: list[McpToolsRef]) -> list[BaseTool]:
-        return [McpTool(self.server(s.server), s, self.pool) for _, s in await self.schemas(refs)]
+            key = (server.name, info.name)
+            tool = self._tools.get(key)
+            if tool is None or tool.server is not server or tool.tool != schema:
+                tool = self._tools[key] = McpTool(server, schema, self.pool)
+            out.append((info, tool))
+        return out

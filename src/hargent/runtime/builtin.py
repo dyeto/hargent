@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from deepagents import create_deep_agent
 from deepagents.middleware.filesystem import FilesystemMiddleware
-from langchain.agents.middleware import TodoListMiddleware
+from langchain.agents.middleware import InterruptOnConfig, TodoListMiddleware
 from langgraph.graph.state import CompiledStateGraph
 
 from hargent.domain.agent import AgentSpec, AgentVersion, CodeTools, SubagentSpec
@@ -14,7 +15,8 @@ from hargent.domain.context import RunContext
 from hargent.domain.skills import AgentSkills
 from hargent.domain.tools import BUILTIN_TOOLS, UNSUPPORTED_BUILTIN
 from hargent.interfaces.agent_runtime import RuntimeDeps
-from hargent.runtime.middleware import ModelSelectMiddleware, ToolFilterMiddleware
+from hargent.runtime.middleware import ApprovalMiddleware, ModelSelectMiddleware, ToolFilterMiddleware
+from hargent.runtime.toolsets import ToolsetMiddleware
 from hargent.skills.runtime import AgentSkillsMiddleware, skills_backend
 
 
@@ -22,8 +24,9 @@ class BuiltinRuntime:
     async def build(self, agent: AgentVersion, deps: RuntimeDeps) -> CompiledStateGraph:
         spec = agent.spec
         model_ref = spec.model or deps.default_model
-        tools = await deps.tools.tools_for(spec, agent.code)
-        catalog = await deps.tools.catalog_for(spec, agent.code)
+        # MCP tools are added at each model call (ToolsetMiddleware), as their servers list them then.
+        tools = await deps.tools.tools_for(spec, agent.code, mcp=False)
+        catalog = await deps.tools.catalog_for(spec, agent.code, mcp=False)
         large_results = large_result_limit(spec, deps)
         subagents = [
             await self._subagent(sub, agent.subagent_code.get(sub.name, []), model_ref, large_results, deps)
@@ -35,13 +38,14 @@ class BuiltinRuntime:
             model=await deps.models.chat_model(model_ref),
             tools=tools,
             system_prompt="\n\n".join(p for p in (spec.instructions, deps.chat_prompt) if p),
-            interrupt_on=deps.policy.interrupt_on(catalog),
             subagents=subagents,
             backend=backend,
             middleware=[
                 *builtin_middleware(spec, large_results, task=bool(subagents), backend=backend),
                 ModelSelectMiddleware(deps.models, model_ref),
                 *([AgentSkillsMiddleware(backend, skills)] if skills and backend else []),
+                ToolsetMiddleware(deps.tools, spec),
+                ApprovalMiddleware(deps.policy.interrupt_on(catalog), mcp_approvals(spec, deps)),
             ],
             context_schema=RunContext,
             checkpointer=deps.checkpoints.checkpointer(),
@@ -72,6 +76,17 @@ class BuiltinRuntime:
                 ModelSelectMiddleware(deps.models, ref, fixed=sub.model is not None),
             ],
         }
+
+
+def mcp_approvals(
+    spec: AgentSpec, deps: RuntimeDeps
+) -> Callable[[], Awaitable[dict[str, InterruptOnConfig]]]:
+    """The approval rules of the agent's MCP tools, as their servers list them now."""
+
+    async def rules() -> dict[str, InterruptOnConfig]:
+        return deps.policy.interrupt_on([info for info, _ in await deps.tools.mcp_tools(spec)])
+
+    return rules
 
 
 async def agent_skills(spec: AgentSpec, deps: RuntimeDeps) -> AgentSkills | None:

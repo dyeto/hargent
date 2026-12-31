@@ -397,6 +397,18 @@ class OAuthFlow(Record, Base):
     expires_at: Mapped[datetime]
 
 
+class McpToolList(Record, Base):
+    """The last tool list of an MCP server, for the settings it was listed with (`fingerprint`)."""
+
+    __tablename__ = "mcp_tool_lists"
+    server: Mapped[str] = mapped_column(String(64))
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    tools: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    listed_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+    __table_args__ = (Index("uq_mcp_tool_lists_server", "tenant_id", "server", unique=True),)
+
+
 class McpOAuthClient(Record, Base):
     """Hargent's client registration with a server's authorization server, shared by all users."""
 

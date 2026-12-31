@@ -31,10 +31,10 @@ class DefaultToolProvider:
         self.schedules: ScheduleService | None = None  # set by Hargent
 
     async def tools_for(
-        self, spec: AgentSpec | SubagentSpec, code: Sequence[CodeTools] = ()
+        self, spec: AgentSpec | SubagentSpec, code: Sequence[CodeTools] = (), mcp: bool = True
     ) -> list[BaseTool]:
         """Tools Hargent binds into the graph; built-in tools come from the agent framework."""
-        tools = await self.mcp.tools(spec.tools.mcp)
+        tools = await self.mcp.tools(spec.tools.mcp) if mcp else []
         tools = [*tools, *(t for source in code for t in source.tools)]
         if _asks_user(spec):
             tools.append(ask_user_tool())
@@ -53,10 +53,13 @@ class DefaultToolProvider:
             return []
         return names
 
+    async def mcp_tools(self, spec: AgentSpec | SubagentSpec) -> list[tuple[ToolInfo, BaseTool]]:
+        return await self.mcp.current(spec.tools.mcp)
+
     async def catalog_for(
-        self, spec: AgentSpec | SubagentSpec, code: Sequence[CodeTools] = ()
+        self, spec: AgentSpec | SubagentSpec, code: Sequence[CodeTools] = (), mcp: bool = True
     ) -> list[ToolInfo]:
-        infos = await self.mcp.infos(spec.tools.mcp)
+        infos = await self.mcp.infos(spec.tools.mcp) if mcp else []
         for source in code:
             for tool in source.tools:
                 infos.append(

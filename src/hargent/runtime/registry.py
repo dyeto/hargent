@@ -87,6 +87,13 @@ class AgentRegistry:
         """Drop every compiled graph (an MCP server or model provider changed); they rebuild on use."""
         self._graphs.clear()
 
+    def tools_listed(self) -> None:
+        """An MCP server's tool list changed: LangGraph agents, which get MCP tools when built, rebuild on
+        use. Built-in agents get them at each model call."""
+        for name, version in list(self._graphs):
+            if getattr(self.agents.get(name), "graph", None) is not None:
+                del self._graphs[(name, version)]
+
     async def version(self, name: str, version: int) -> AgentVersion:
         agent = self.get(name)
         if version == agent.version:
