@@ -21,6 +21,7 @@ class McpToolsRef(BaseModel):
     include: list[str] = Field(default_factory=lambda: ["*"])
     exclude: list[str] = Field(default_factory=list)
     approval: list[str] | None = None  # None → policy default (`@write`, `@destructive`)
+    always_load: list[str] = Field(default_factory=list)  # sent from the start, even in a deferred toolset
 
 
 class ClientTool(BaseModel):
@@ -138,6 +139,10 @@ class AgentSpec(BaseModel):
     allowed_models: list[str] = Field(default_factory=list)  # users may pick these per thread
     instructions: str = "You are a helpful assistant."
     tools: ToolsSpec = Field(default_factory=ToolsSpec)
+    # MCP servers are toolsets: `on`, the agent loads their tools when needed (`load_toolset`); `off`, their
+    # tools are always sent; `auto`, loaded when needed once their definitions take more than
+    # HARGENT_TOOLSETS_THRESHOLD_TOKENS.
+    toolsets: Literal["auto", "on", "off"] = "auto"
     builtin_tools: BuiltinTools | None = Field(default_factory=BuiltinTools)  # None: no built-in tools
     context: ContextSpec = Field(default_factory=ContextSpec)
     limits: LimitsSpec = Field(default_factory=LimitsSpec)
@@ -257,6 +262,7 @@ class Agent(_AgentBase):
     """
 
     instructions: str = "You are a helpful assistant."
+    toolsets: Literal["auto", "on", "off"] = "auto"  # MCP tools loaded when needed (AgentSpec.toolsets)
     builtin_tools: BuiltinTools = Field(default_factory=BuiltinTools)
     subagents: list[Subagent] = Field(default_factory=list)
 
@@ -280,6 +286,7 @@ class Agent(_AgentBase):
             allowed_models=self.allowed_models,
             instructions=self.instructions,
             tools=ToolsSpec(mcp=self.mcp_refs),
+            toolsets=self.toolsets,
             builtin_tools=self.builtin_tools,
             context=self.context,
             limits=self.limits,

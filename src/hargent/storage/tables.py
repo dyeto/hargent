@@ -404,6 +404,7 @@ class McpToolList(Record, Base):
     server: Mapped[str] = mapped_column(String(64))
     fingerprint: Mapped[str] = mapped_column(String(64))
     tools: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    instructions: Mapped[str] = mapped_column(Text, default="")  # what the server said about itself
     listed_at: Mapped[datetime] = mapped_column(default=utcnow)
 
     __table_args__ = (Index("uq_mcp_tool_lists_server", "tenant_id", "server", unique=True),)

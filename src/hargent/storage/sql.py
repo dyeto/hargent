@@ -1020,7 +1020,11 @@ class SqlToolListRepo(_Repo):
                 return None
             tools = [McpToolSchema.model_validate(tool) for tool in row.tools]
             return StoredToolList(
-                server=row.server, fingerprint=row.fingerprint, tools=tools, listed_at=row.listed_at
+                server=row.server,
+                fingerprint=row.fingerprint,
+                tools=tools,
+                instructions=row.instructions,
+                listed_at=row.listed_at,
             )
 
     async def put(self, tools: StoredToolList) -> None:
@@ -1028,6 +1032,7 @@ class SqlToolListRepo(_Repo):
         values = {
             "fingerprint": tools.fingerprint,
             "tools": [tool.model_dump(mode="json") for tool in tools.tools],
+            "instructions": tools.instructions,
             "listed_at": tools.listed_at,
         }
         async with self.uow.session() as s:

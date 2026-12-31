@@ -8,7 +8,7 @@ from typing import Protocol
 from langchain_core.tools import BaseTool
 
 from hargent.domain.agent import AgentSpec, CodeTools, SubagentSpec
-from hargent.domain.tools import ToolInfo
+from hargent.domain.tools import ToolInfo, Toolset
 
 
 class ToolProvider(Protocol):
@@ -21,6 +21,10 @@ class ToolProvider(Protocol):
 
     async def mcp_tools(self, spec: AgentSpec | SubagentSpec) -> list[tuple[ToolInfo, BaseTool]]:
         """The agent's MCP tools as their servers list them now, each with its info."""
+        ...
+
+    async def toolsets(self, spec: AgentSpec | SubagentSpec) -> list[Toolset]:
+        """The agent's MCP servers, each with its tools as listed now (none when not known yet)."""
         ...
 
     async def catalog_for(

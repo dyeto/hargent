@@ -72,6 +72,7 @@ class AgentInput(_Input):
     allowed_models: list[str] = Field(default_factory=list)
     instructions: str = "You are a helpful assistant."
     tools: AgentTools = Field(default_factory=AgentTools)
+    toolsets: Literal["auto", "on", "off"] = "auto"
     builtin_tools: BuiltinTools = Field(default_factory=BuiltinTools)
     context: ContextSpec = Field(default_factory=ContextSpec)
     limits: LimitsSpec = Field(default_factory=LimitsSpec)

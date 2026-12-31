@@ -109,8 +109,9 @@ The tools an agent's model sees are worked out at each model call, not when its 
 
 The tool list of each MCP server is stored, so it survives restarts and the last user disconnecting.
 
-- `McpToolList` (5.3, new table, migration 0019): `server_id`, `server_version`, `tools` (the schemas as
-  JSON), `listed_at`. Written each time a list is fetched; read when a process does not have it in memory.
+- `McpToolList` (5.3, new table, migration 0019): `server`, `fingerprint` (of the server's settings),
+  `tools` (the schemas as JSON), `instructions` (what the server sent when it connected), `listed_at`.
+  Written each time a list is fetched; read when a process does not have it in memory.
 - `McpToolCatalog` keeps the lists in memory and reads the stored one again after 5 minutes, so a list
   fetched by another process reaches every process.
 - A per-user server's list is fetched with a connected user's connection: at the first connection when it

@@ -155,9 +155,11 @@ tools:                           # what the agent connects to
       include: ["@read_only", "create_issue"]
       exclude: []
       approval: ["@write", "@destructive"]
+      always_load: [search_issues]   # sent from the start when the server's tools are loaded when needed
   native: [web_search]
   client:                        # executed by the UI or host app (embed widget)
     - {name: open_record, description: "Open a record in the host app", schema: {...}}
+toolsets: auto                   # MCP tools loaded when needed: auto | on | off
 builtin_tools:                   # what Hargent provides; each entry: true | false | [tool names]
   todos: true                    # write_todos
   files: [ls, read_file, glob, grep]   # all: ls, read_file, write_file, edit_file, delete, glob, grep
@@ -188,6 +190,7 @@ Agent(
 - Code tools exist only in code: they belong to the agent (or subagent) that lists them and are not part of the serializable spec. Agents from yaml or the admin console reach custom code through an MCP server.
 - `builtin_tools`: an omitted entry takes its default — `todos` and `files` on; built-ins added in later Hargent versions off, so an upgrade never gives agents new tools silently. `true` includes tools added later to that entry; a list stays as written. Today `files` comes from deepagents and `todos` from LangChain's todo middleware.
 - `schedules`: the user makes, lists and changes their own schedules by asking the agent (8.4), with the checks of the form (agent access, per-user limit, minimum interval). `create_schedule(name, task, cron, timezone?, agent?)`: the time zone defaults to the user's (the chat sends the browser's with each message and the run keeps it), the agent to the current one; it returns the next three times. `update_schedule(name, cron?, task?, timezone?, agent?, active?, new_name?)` changes what is given; `active` pauses or resumes it, `new_name` renames it. `create_schedule` and `update_schedule` ask for approval themselves, so the card shows the schedule in words ("Weekly summary · Mondays at 09:00, Europe/Paris · next: Mon 4 Jan 09:00", "Change 'Weekly summary' · Mondays at 09:00, Europe/Paris → Weekdays at 08:30, Europe/Paris · next: Tue 5 Jan 08:30"); an invalid schedule returns an error the agent explains. Main agents only; while schedules are off no agent gets them.
+- `toolsets`: each MCP server of the agent is a **toolset**, direct (its tools sent with every model call) or deferred (listed by name and description in the prompt; the agent loads its tools with `load_toolset`, 7.3). `off`: all direct. `on`: all deferred. `auto` (default): all direct while the definitions of the agent's MCP tools take at most `HARGENT_TOOLSETS_THRESHOLD_TOKENS` (characters / 4), all deferred above it. With `auto` and `on`, a server whose tools are not known yet (a per-user server nobody has connected to) is deferred. `always_load` tools are sent from the start whatever the mode. Main agents only: subagents get their MCP tools directly.
 - The `task` tool exists when `subagents` is not empty. Subagents take the same `tools` and `builtin_tools` keys; in code, the same helpers.
 - Startup checks: `files` always includes `read_file` (large tool results are stored as files and read back; skills are read the same way); two tools with the same name (code, MCP `<server>__<tool>`, built-in, native, client) fail.
 - Tools the agent framework adds for features not enabled (the `task` tool without subagents, `execute` without a sandbox) are hidden by `ToolFilterMiddleware`.
@@ -198,7 +201,7 @@ Agent(
 |---|---|
 | **McpServer** | `name` (unique per tenant), `title`, `description`, `icon`, `transport` (`http` \| `sse` \| `stdio`), `url`, `command`/`args`/`env`/`cwd` (stdio, admin + YAML only), `headers` (secret), `auth_type` (`none`: one shared connection, with `headers` \| `oauth` \| `api_key`: each user's own key \| `obo`), `api_key` (`{header, scheme, help_url}`), `oauth` (`client_id`, `client_secret` secret, `scopes`, `audience`, optional endpoints), `tool_filter` (`include`, `exclude`; glob or regex), `approval_rules`, `timeouts` (`connect`, `call`, `sse_read`), `scope` (derived: `app` \| `user`), `source` (`yaml` \| `ui` \| `plugin`), `enabled`, `version`, `owner_id` |
 | **McpCredential** | `user_id`, `server_id`, `kind` (`oauth` \| `api_key`), `secret` (encrypted: the OAuth access and refresh tokens, or the key), `expires_at`, `last_used_at`; unique `(user, server)`, so a refresh rewrites one row |
-| **McpToolList** | `server`, `fingerprint` (of the server's settings it was listed with), `tools` (the schemas), `listed_at`; unique per server; the last tool list, kept across restarts and when nobody is connected (11.3) |
+| **McpToolList** | `server`, `fingerprint` (of the server's settings it was listed with), `tools` (the schemas), `instructions` (what the server sent when it connected), `listed_at`; unique per server; the last tool list, kept across restarts and when nobody is connected (11.3) |
 | **McpOAuthClient** | `server`, `secret` (the client registration Hargent made with the server's authorization server, shared by all users); unique per server |
 | **OAuthFlow** | `state`, `user_id`, `server_id`, `code_verifier` (secret), `return_to`, `inbox_item_id`, `expires_at` (TTL 15 min) |
 | **Skill** | `name` (unique per tenant), `description` (both from the `SKILL.md` frontmatter), `source` (`editor` \| `upload` \| `git` \| `yaml` \| `code` \| `plugin`), `source_ref` (`repo`, `ref`, `path`, `sha`), `plugin_id`, `model_invocable` (frontmatter `disable-model-invocation`), `user_invocable` (frontmatter `user-invocable`), `enabled`, `version` |
@@ -421,7 +424,7 @@ deepagents is used as a **graph factory**: `create_deep_agent(...)` returns a st
 | Middleware | Hook | Role |
 |---|---|---|
 | `ToolFilterMiddleware` | `wrap_model_call`, `wrap_tool_call` | Per-run tool allow-list (permissions, spec include/exclude); removes built-in tools not enabled in `builtin_tools`; policy **deny** rules remove the tool here |
-| `ToolsetMiddleware` | `wrap_model_call`, `wrap_tool_call` | Adds the agent's MCP tools to each model request as the catalog lists them then, and runs them (they are not part of the compiled graph: the tool call is given the `McpTool`) |
+| `ToolsetMiddleware` | `wrap_model_call`, `wrap_tool_call` | Adds the agent's MCP tools to each model request as the catalog lists them then, and runs them (they are not part of the compiled graph: the tool call is given the `McpTool`). Deferred toolsets (5.2) are listed in the system prompt (*Toolsets*: the server's `description`, else the first sentence of the `instructions` it sent, at most 150 characters, else its title) and their tools are sent once loaded; pinned (`always_load`), loaded and already called tools are always sent. Provides `load_toolset(toolset, tools?, page?)` while toolsets are deferred: a toolset of at most 15 tools loads whole, a larger one is listed by pages of 25 (name and first sentence of the description, at most 100 characters) and the named `tools` load; a per-user server the user has not connected to asks them to connect first (`mcp_auth`). Loaded tools are kept in the graph state (`loaded_tools`: toolset → tool names), so follow-up runs keep them and an edited message starts from what was loaded at its checkpoint |
 | `ApprovalMiddleware` | `after_model` | LangChain's `HumanInTheLoopMiddleware` with the build-time rules, plus the rules of the MCP tools worked out after each model response (`PolicyProvider.interrupt_on` on their infos) |
 | `ModelSelectMiddleware` | `wrap_model_call` | Resolves the model per run (`thread.model_override` › agent `model` › `HARGENT_DEFAULT_MODEL`) through `ModelProvider` and calls `request.override(model=...)`; clients are cached per model ref |
 | `ClientToolMiddleware` | `wrap_tool_call` | Spec `client` tools → `interrupt()` with `kind=client_tool`; the UI executes the tool and answers through the inbox; the answer becomes the tool result |
@@ -614,7 +617,8 @@ Tools bound into a cached graph must not hold a session. Hargent therefore creat
   - app-scope servers: listed with the shared connection;
   - user-scope servers: listed with a connected user's connection, first when a user connects and no list is stored;
   - a list in memory is read from the store again after 5 minutes (lists made by other processes); a stored list older than 1 hour is listed again at the server's next use, and kept when that fails (tried again after 5 minutes) or when nobody is connected;
-  - a user-scope server nobody has connected to and with no stored list has no tools yet.
+  - a user-scope server nobody has connected to and with no stored list has no tools yet: it is a deferred toolset (5.2), and `load_toolset` asks the user to connect, which lists them;
+  - the `instructions` a server sends when it connects are kept with its list (the *Toolsets* line, 7.3).
 - **`McpTool`** (a `BaseTool`) — built from the catalog; at call time it reads the principal from `ToolRuntime` / `RunContext`, gets the right `ClientSession` from `McpConnectionPool` (app or user scope), calls `tools/call` with a per-call timeout, and converts the result like `langchain_mcp_adapters` does (text / structured content / errors).
 - A call that fails (an HTTP error from the server, which ends the connection; a timeout; an unreachable server) ends at once and becomes the tool's error result, with the server's answer (status, `WWW-Authenticate`, start of the body); the run goes on and the next call reconnects.
 - `langchain-mcp-adapters` provides result conversion and transport helpers.
@@ -885,6 +889,12 @@ Storage and execution settings:
 | `HARGENT_SCHEDULES_PER_USER` | schedules one user can have | `20` |
 | `HARGENT_SCHEDULES_MIN_INTERVAL_S` | a cron firing more often is refused | `300` |
 | `HARGENT_EVENT_RETENTION_RUNS` | each thread keeps the events of its last runs (older ones are deleted daily; the history stays) | `20` |
+
+Tool settings:
+
+| Setting | Values | Default |
+|---|---|---|
+| `HARGENT_TOOLSETS_THRESHOLD_TOKENS` | with an agent's `toolsets: auto`, its MCP tools are loaded when needed once their definitions take more (estimated as characters / 4) | `10000` |
 
 `postgresql://`, `postgres://` and `postgresql+psycopg://` are accepted; another driver (`postgresql+asyncpg://`)
 stops startup with the URL to use. Optional extras: `hargent[postgres]` (psycopg, psycopg-pool,

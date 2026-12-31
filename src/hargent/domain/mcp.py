@@ -127,4 +127,5 @@ class StoredToolList(BaseModel):
     server: str
     fingerprint: str
     tools: list[McpToolSchema]
+    instructions: str = ""  # the `instructions` the server sent when it connected
     listed_at: Annotated[datetime, AfterValidator(as_utc)]

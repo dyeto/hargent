@@ -44,7 +44,7 @@ class BuiltinRuntime:
                 *builtin_middleware(spec, large_results, task=bool(subagents), backend=backend),
                 ModelSelectMiddleware(deps.models, model_ref),
                 *([AgentSkillsMiddleware(backend, skills)] if skills and backend else []),
-                ToolsetMiddleware(deps.tools, spec),
+                ToolsetMiddleware(deps.tools, spec, deps.toolsets_threshold_tokens),
                 ApprovalMiddleware(deps.policy.interrupt_on(catalog), mcp_approvals(spec, deps)),
             ],
             context_schema=RunContext,

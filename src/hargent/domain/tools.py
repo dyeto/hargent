@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
-from typing import Literal
+import re
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, Field
+
+if TYPE_CHECKING:
+    from langchain_core.tools import BaseTool
 
 ToolSource = Literal["mcp", "code", "builtin"]
 
@@ -39,3 +45,33 @@ class ToolInfo(BaseModel):
         if self.server and self.name.startswith(f"{self.server}__"):
             return self.name[len(self.server) + 2 :]
         return self.name
+
+
+@dataclass
+class Toolset:
+    """One MCP server of an agent: a group of tools the model is sent directly or loads when needed."""
+
+    name: str
+    title: str
+    summary: str  # its line under *Toolsets* in the prompt
+    tools: list[tuple[ToolInfo, BaseTool]] | None  # None: not known yet (nobody has connected to it)
+    pinned: set[str] = field(default_factory=set)  # model-facing names of its `always_load` tools
+    tokens: int = 0  # estimated size of its tool definitions
+    # Per-user servers: waits until the user (id) has connected; False when they decline.
+    connect: Callable[[str], Awaitable[bool]] | None = None
+
+
+_SENTENCE = re.compile(r"(.+?[.!?])(?:\s|$)")
+
+
+def first_sentence(text: str, limit: int) -> str:
+    """The first sentence (or line) of `text`, cut to `limit` characters."""
+    line = text.strip().split("\n", 1)[0].strip()
+    match = _SENTENCE.match(line)
+    sentence = match.group(1) if match else line
+    if len(sentence) <= limit:
+        return sentence
+    cut = sentence[: limit - 1]
+    if sentence[limit - 1] != " " and " " in cut:
+        cut = cut.rsplit(" ", 1)[0]  # no half word
+    return cut.rstrip(" ,;:") + "…"

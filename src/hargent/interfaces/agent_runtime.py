@@ -23,6 +23,7 @@ class RuntimeDeps:
     checkpoints: CheckpointStore
     default_model: str
     large_result_tokens: int = 20000  # for agents whose `context` sets none; 0: never
+    toolsets_threshold_tokens: int = 10000  # `toolsets: auto`: MCP tools are loaded when needed above it
     chat_prompt: str = ""  # what agents are told about the chat, after their instructions
     skills: SkillProvider | None = None  # the skills agents list in `skills`
 

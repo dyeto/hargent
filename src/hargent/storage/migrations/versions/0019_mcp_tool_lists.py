@@ -25,6 +25,7 @@ def upgrade() -> None:
     sa.Column('server', sa.String(length=64), nullable=False),
     sa.Column('fingerprint', sa.String(length=64), nullable=False),
     sa.Column('tools', sa.JSON(), nullable=False),
+    sa.Column('instructions', sa.Text(), nullable=False),
     sa.Column('listed_at', sa.DateTime(timezone=True), nullable=False),
     sa.Column('id', sa.String(length=36), nullable=False),
     sa.Column('tenant_id', sa.String(length=64), nullable=False),

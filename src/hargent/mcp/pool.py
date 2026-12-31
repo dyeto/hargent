@@ -122,6 +122,7 @@ class SessionPool:
         self.connect_timeout_s = connect_timeout_s
         self.connections = connections
         self.on_tools_changed: Callable[[McpServer], None] | None = None
+        self.instructions: dict[str, str] = {}  # by server name: what it said about itself on connecting
         self._conns: dict[PoolKey, _Connection] = {}
         self._locks: dict[PoolKey, asyncio.Lock] = {}
         self._connects = asyncio.Semaphore(max_connects)
@@ -206,7 +207,8 @@ class SessionPool:
                     session = await stack.enter_async_context(
                         ClientSession(read, write, message_handler=self._notifications(server))
                     )
-                    await session.initialize()
+                    hello = await session.initialize()
+                    self.instructions[server.name] = hello.instructions or ""
                     ready.set_result(session)
                     await stop.wait()
             except BaseException as exc:  # noqa: BLE001 - report connect failures to the caller

@@ -205,6 +205,7 @@ class Hargent:
             checkpoints=checkpoint_store,
             default_model=s.default_model,
             large_result_tokens=s.large_result_tokens,
+            toolsets_threshold_tokens=s.toolsets_threshold_tokens,
             chat_prompt=chat.prompt(),
             skills=skills,
         )

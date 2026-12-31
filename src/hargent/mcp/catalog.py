@@ -34,6 +34,7 @@ def fingerprint(server: McpServer) -> str:
 class _Entry:
     fingerprint: str
     tools: list[McpToolSchema]
+    instructions: str
     listed_at: datetime
     read_at: float  # time.monotonic() when it came from the store or the server
     failed_at: float | None = None
@@ -80,6 +81,7 @@ class McpToolCatalog:
                 return entry.tools
             try:
                 tools = await self.discover(server)
+                instructions = self.pool.instructions.get(server.name, "")
             except Exception as exc:
                 if entry is None:
                     raise
@@ -87,12 +89,16 @@ class McpToolCatalog:
                     log.warning("Cannot list the tools of MCP server %s again: %s", server.name, exc)
                 entry.failed_at = time.monotonic()
                 return entry.tools
-            entry = _Entry(key, tools, self.clock(), time.monotonic())
+            entry = _Entry(key, tools, instructions, self.clock(), time.monotonic())
             self._cache[server.id] = entry
             self._stale.discard(server.id)
             if self.store is not None:
                 stored = StoredToolList(
-                    server=server.name, fingerprint=key, tools=tools, listed_at=entry.listed_at
+                    server=server.name,
+                    fingerprint=key,
+                    tools=tools,
+                    instructions=instructions,
+                    listed_at=entry.listed_at,
                 )
                 await self.store.put(stored)
             return tools
@@ -101,9 +107,14 @@ class McpToolCatalog:
         stored = await self.store.get(server.name) if self.store is not None else None
         if stored is None or stored.fingerprint != key:
             return None
-        entry = _Entry(key, stored.tools, stored.listed_at, time.monotonic())
+        entry = _Entry(key, stored.tools, stored.instructions, stored.listed_at, time.monotonic())
         self._cache[server.id] = entry
         return entry
+
+    def instructions(self, server: McpServer) -> str:
+        """What the server said about itself when its tools were last listed (after `tools`)."""
+        entry = self._cache.get(server.id)
+        return entry.instructions if entry is not None else ""
 
     def _due(self, server: McpServer, entry: _Entry) -> bool:
         """Whether to fetch the list from the server again."""
