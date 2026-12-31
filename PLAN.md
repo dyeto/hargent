@@ -147,6 +147,11 @@ Built so far: local login + setup (CSRF, setup token), threads and runs (one act
 - Per-user push stream for list-level events (new thread, title, status, new inbox item) so background and
   scheduled runs update the sidebar and inbox; add it to ARCHITECTURE.md 14.1 first
 - Done when: the same e2e suite passes on Postgres + Redis with two workers, and a scheduled run shows in the sidebar
+- In two parts, each with its own plan and pull request:
+  - 9a: Postgres, Redis EventBus, `WorkerExecutor`, contract suites, compose profile `standard`; plan:
+    docs/prompts/step-9a-postgres-redis-workers.md
+  - 9b: scheduler and schedules, scheduled Git sync, queued messages (`enqueue`), the per-user stream, event
+    retention, Helm chart; plan: docs/prompts/step-9b-scheduler-queue-live-lists.md
 
 ## 10. Then
 - OTLP telemetry (19.1)
@@ -170,6 +175,9 @@ Built so far: local login + setup (CSRF, setup token), threads and runs (one act
 - MCP OAuth Scopes hint: empty asks for every scope the server advertises
 - Users' own skills: create, upload, switch off a skill an admin gave them
 - Skill revisions: history and restore
+- Confirmations in an in-app dialog instead of the browser's `confirm()`: one `ConfirmDialog` on `Modal` (title,
+  message, *Cancel*, a red button named for the action), for every delete, uninstall, stop sharing and edit of
+  an older message
 
 ## Each step
 - Follow the layout and signatures in ARCHITECTURE.md; flag any deviation first and update the doc

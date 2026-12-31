@@ -25,6 +25,20 @@ describe("thread store", () => {
     expect(s.order).toEqual(["m1"]);
   });
 
+  it("drops the unfinished answer when the run starts again on another worker", () => {
+    let s = fromHistory(thread, [], []);
+    s = reduce(s, ev("message.completed", { message: { id: "u1", role: "user", content: "Hi" } }));
+    s = reduce(s, ev("run.started", { attempt: 1 }));
+    s = reduce(s, ev("message.started", { message_id: "m1" }));
+    s = reduce(s, ev("message.delta", { message_id: "m1", delta: "Hal" }, 1));
+    s = reduce(s, ev("run.started", { attempt: 2 }));
+    expect(s.order).toEqual(["u1"]);
+    s = reduce(s, ev("message.started", { message_id: "m2" }));
+    s = reduce(s, ev("message.completed", { message: { id: "m2", role: "assistant", content: "Hello" } }));
+    s = reduce(s, ev("run.completed", {}));
+    expect(toThreadMessages(s).map((m) => m.id)).toEqual(["u1", "m2"]);
+  });
+
   it("shows a chosen skill on the user message, not the skill message", () => {
     const skill = { name: "release-notes", description: "Write release notes." };
     let s = fromHistory(thread, [], []);

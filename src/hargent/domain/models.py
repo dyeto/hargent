@@ -110,6 +110,10 @@ class Run(DomainModel):
     created_at: datetime
     started_at: datetime | None = None
     ended_at: datetime | None = None
+    claimed_by: str | None = None
+    lease_expires_at: datetime | None = None
+    attempts: int = 0
+    cancel_requested_at: datetime | None = None
 
 
 class Event(DomainModel):

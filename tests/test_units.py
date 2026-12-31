@@ -121,6 +121,7 @@ async def test_startup_fails_on_a_model_it_cannot_build(make_app):
             pass
 
 
+@pytest.mark.sqlite_only  # a fresh SQLite file
 async def test_startup_without_auto_migrate_needs_an_upgraded_database(make_app, tmp_path):
     from hargent.commands import db_upgrade
     from hargent.config.settings import Settings
@@ -134,6 +135,7 @@ async def test_startup_without_auto_migrate_needs_an_upgraded_database(make_app,
         pass
 
 
+@pytest.mark.sqlite_only  # the key file of the SQLite setup
 async def test_generated_secret_key_is_reported(make_app, caplog):
     with caplog.at_level("WARNING", logger="hargent"):
         async with started(make_app()):

@@ -61,6 +61,20 @@ class SkillLibrary:
                 continue
             self.skills[skill.name] = skill
 
+    async def reload(self) -> None:
+        """Make the stored skills match the database again (another process changed them)."""
+        stored = {s.name: s for s in await self.repos.skills.list() if s.name not in self.folders}
+        changed = False
+        for name in [n for n in self.skills if n not in self.folders and n not in stored]:
+            del self.skills[name]
+            changed = True
+        for name, skill in stored.items():
+            if self.skills.get(name) != skill:
+                self.skills[name] = skill
+                changed = True
+        if changed:
+            self.on_change()
+
     def get(self, name: str) -> Skill:
         if name not in self.skills:
             raise NotFound(f"Skill '{name}' not found", code="skill_not_found")

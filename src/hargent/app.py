@@ -18,6 +18,7 @@ from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from hargent.admin.service import AdminService
+from hargent.admin.sync import ConfigSync
 from hargent.api import errors
 from hargent.api.admin import router as admin_router
 from hargent.api.auth import build_auth_router
@@ -42,13 +43,16 @@ from hargent.domain.model_provider import ModelProviderConfig
 from hargent.domain.usage import ChatSettings, UsageView
 from hargent.events.bus import InMemoryEventBus
 from hargent.events.log import EventLog
+from hargent.events.redis import MemorySignals, RedisEventBus, RedisSignals, redis_client
 from hargent.execution.approvals import ThreadApprovals
 from hargent.execution.local import LocalExecutor
 from hargent.execution.runs import RunRunner, RunService
+from hargent.execution.worker import WorkerExecutor, WorkerTimings
 from hargent.inbox.service import InboxService
 from hargent.interfaces.agent_runtime import RuntimeDeps
 from hargent.interfaces.checkpoint_store import CheckpointStore
 from hargent.interfaces.event_bus import EventBus
+from hargent.interfaces.executor import Executor
 from hargent.interfaces.login_method import LoginMethod
 from hargent.interfaces.model_provider import ModelProvider
 from hargent.interfaces.policy_provider import PolicyProvider
@@ -62,7 +66,7 @@ from hargent.runtime.registry import AgentRegistry
 from hargent.runtime.tools import DefaultToolProvider
 from hargent.skills.library import SkillLibrary, load_folders
 from hargent.skills.service import SkillAdmin
-from hargent.storage.checkpoints import SqliteCheckpointStore
+from hargent.storage.checkpoints import PostgresCheckpointStore, SqliteCheckpointStore
 from hargent.storage.sql import SqlRepositories
 
 log = logging.getLogger("hargent")
@@ -89,7 +93,9 @@ class Services:
     agents: AgentRegistry
     inbox: InboxService
     runs: RunService
-    executor: LocalExecutor
+    executor: Executor
+    signals: MemorySignals | RedisSignals
+    sync: ConfigSync
     sessions: SessionManager
     auth: AuthService
     admin: AdminService
@@ -126,6 +132,7 @@ class Hargent:
         chat: ChatSettings | None = None,
         skill_folders: list[str | Path] | None = None,
         plugin_catalogs: list[str | Path] | None = None,
+        worker_timings: WorkerTimings | None = None,
     ) -> None:
         self.settings = settings or Settings()
         s = self.settings
@@ -148,11 +155,24 @@ class Hargent:
             policy = DefaultPolicy(default_ask=file.default_approval)
 
         chat = _chat_settings(chat, s, file)
+        self.executor_kind = s.executor or file.executor.provider
+        concurrency = s.worker_concurrency or file.executor.concurrency
+        in_api = s.worker_in_api if s.worker_in_api is not None else file.executor.in_api
+        _check_combination(s, self.executor_kind, in_api)
 
         repos = repositories or SqlRepositories(s.resolved_database_url)
-        bus = event_bus or InMemoryEventBus()
+        redis = redis_client(s.redis_url) if self.executor_kind == "worker" else None
+        self._redis = redis
+        bus = event_bus or (RedisEventBus(redis, s.redis_prefix) if redis is not None else InMemoryEventBus())
+        signals = RedisSignals(redis, s.redis_prefix) if redis is not None else MemorySignals()
         events = EventLog(repos, bus)
-        checkpoint_store = checkpoints or SqliteCheckpointStore(s.checkpoint_path)
+        if checkpoints is not None:
+            checkpoint_store = checkpoints
+        elif s.uses_postgres:
+            lock = getattr(repos, "startup_lock", None)
+            checkpoint_store = PostgresCheckpointStore(s.resolved_database_url, startup_lock=lock or _no_lock)
+        else:
+            checkpoint_store = SqliteCheckpointStore(s.checkpoint_path)
         if models is not None and not isinstance(models, dict):
             model_provider: ModelProvider = models
         else:
@@ -195,22 +215,19 @@ class Hargent:
         )
         runs.skills = skills
         price_of = getattr(model_provider, "price", lambda _ref: None)
-        executor = LocalExecutor(
-            RunRunner(
-                repos,
-                events,
-                inbox,
-                registry,
-                max_steps=s.max_steps,
-                timeout_s=s.run_timeout_s,
-                price_of=price_of,
-                usage_view=UsageView(chat.show_usage, price_of),
-                approvals=approvals,
-            )
+        runner = RunRunner(
+            repos,
+            events,
+            inbox,
+            registry,
+            max_steps=s.max_steps,
+            timeout_s=s.run_timeout_s,
+            price_of=price_of,
+            usage_view=UsageView(chat.show_usage, price_of),
+            approvals=approvals,
         )
-        runs.executor = executor
         sessions = SessionManager(repos, s.resolved_secret_key, secure=s.secure_cookies)
-        auth = AuthService(repos, sessions, login if login is not None else _login_methods(file, s))
+        auth = AuthService(repos, sessions, login if login is not None else _login_methods(file, s), box)
         auth.identity_tokens = connections.identity = IdentityTokens(repos, box, auth.methods)
         connections.identity.wanted = lambda: any(
             srv.auth_type == "obo" for srv in mcp_provider.servers.values()
@@ -245,6 +262,31 @@ class Hargent:
             skills,
         )
 
+        async def reload() -> None:
+            await skills.reload()
+            await admin.reload()
+
+        sync = ConfigSync(repos, signals, reload, shared=self.executor_kind == "worker")
+        executor: Executor
+        if self.executor_kind == "worker":
+            executor = WorkerExecutor(
+                repos,
+                redis,
+                s.redis_prefix,
+                signals,
+                runner,
+                run_workers=in_api,
+                concurrency=concurrency,
+                drain_s=s.worker_drain_s,
+                timings=worker_timings,
+                on_failed=runs.end_abandoned,
+                before_run=sync.check,
+            )
+            runner.handing_off = executor.handing_off
+        else:
+            executor = LocalExecutor(runner, max_concurrency=concurrency)
+        runs.executor = executor
+
         self.services = Services(
             settings=s,
             chat=chat,
@@ -264,6 +306,8 @@ class Hargent:
             inbox=inbox,
             runs=runs,
             executor=executor,
+            signals=signals,
+            sync=sync,
             sessions=sessions,
             auth=auth,
             admin=admin,
@@ -285,31 +329,64 @@ class Hargent:
             self._app = self._build_app()
         return self._app
 
+    @property
+    def runs_here(self) -> bool:
+        """Whether this process executes runs: the local executor, or a worker (`hargent worker`, or inside
+        the API process with `HARGENT_WORKER_IN_API`)."""
+        executor = self.services.executor
+        return not isinstance(executor, WorkerExecutor) or executor.run_workers
+
+    async def start(self, *, serve: bool = True, work: bool = False) -> None:
+        """Start the services: `serve` for an API process, `work` for a worker (`hargent worker`)."""
+        svc = self.services
+        if work:
+            if not isinstance(svc.executor, WorkerExecutor):
+                raise RuntimeError(
+                    "it needs HARGENT_EXECUTOR=worker (with `local`, the API process runs the runs)"
+                )
+            svc.executor.run_workers = True
+        await _startup_checks(svc)
+        await svc.checkpoints.open()
+        if not isinstance(svc.executor, WorkerExecutor):
+            await _recover_interrupted_runs(svc)  # one process: what it was running is gone
+        if serve:
+            await svc.auth.prepare_setup()
+        await svc.signals.start()
+        await svc.executor.start()
+        self._tasks = []
+        if self.runs_here and self.settings.inbox_expiry_s:
+            self._tasks.append(asyncio.create_task(_expire_inbox(svc), name="hargent:inbox-expiry"))
+
+    async def stop(self) -> None:
+        svc = self.services
+        for task in getattr(self, "_tasks", []):
+            task.cancel()
+        await svc.executor.stop(drain=isinstance(svc.executor, WorkerExecutor))
+        await svc.signals.stop()
+        if isinstance(svc.bus, RedisEventBus):
+            await svc.bus.close()
+        await svc.mcp_pool.close()
+        await svc.checkpoints.close()
+        await svc.repos.close()
+        if self._redis is not None:
+            await self._redis.aclose()
+
     def _build_app(self) -> FastAPI:
         svc = self.services
-        s = self.settings
 
         @asynccontextmanager
         async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-            await _startup_checks(svc)
-            await svc.checkpoints.open()
-            await _recover_interrupted_runs(svc)
-            await svc.auth.prepare_setup()
-            await svc.executor.start()
-            expiry = asyncio.create_task(_expire_inbox(svc)) if s.inbox_expiry_s else None
+            await self.start(serve=True)
             try:
                 yield
             finally:
-                if expiry is not None:
-                    expiry.cancel()
-                await svc.executor.stop(drain=False)
-                await svc.mcp_pool.close()
-                await svc.checkpoints.close()
-                await svc.repos.close()
+                await self.stop()
 
         app = FastAPI(title="Hargent", lifespan=lifespan)
         app.add_middleware(NoStoreApi)
+        app.add_middleware(ConfigChanges, sync=svc.sync)
         app.state.hargent = svc
+        app.state.harness = self
         errors.install(app)
         app.include_router(build_auth_router(svc))
         app.include_router(v1_router)
@@ -324,6 +401,37 @@ class Hargent:
 
         _mount_ui(app)
         return app
+
+
+class ConfigChanges:
+    """After a successful admin change, tell the other processes (`ConfigSync.changed`)."""
+
+    READ_ONLY = ("/test", "/preview")  # admin POSTs that change nothing
+
+    def __init__(self, app: ASGIApp, sync: ConfigSync) -> None:
+        self.app = app
+        self.sync = sync
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        path = scope.get("path", "") if scope["type"] == "http" else ""
+        if (
+            not path.startswith("/api/admin/")
+            or scope["method"] in ("GET", "HEAD", "OPTIONS")
+            or path.endswith(self.READ_ONLY)
+        ):
+            await self.app(scope, receive, send)
+            return
+        status = 500
+
+        async def send_status(message: Message) -> None:
+            nonlocal status
+            if message["type"] == "http.response.start":
+                status = message["status"]
+            await send(message)
+
+        await self.app(scope, receive, send_status)
+        if status < 400:
+            await self.sync.changed()
 
 
 class NoStoreApi:
@@ -346,6 +454,33 @@ class NoStoreApi:
             await send(message)
 
         await self.app(scope, receive, send_no_store)
+
+
+def _check_combination(s: Settings, executor: str, in_api: bool) -> None:
+    """The executor, database and Redis settings that work together (see "Combinations" in the docs)."""
+    if executor == "worker":
+        if not s.uses_postgres:
+            raise RuntimeError(
+                "HARGENT_EXECUTOR=worker needs Postgres (HARGENT_DATABASE_URL=postgresql://…): SQLite is not "
+                "shared between processes"
+            )
+        if not s.redis_url:
+            raise RuntimeError("HARGENT_EXECUTOR=worker needs Redis (HARGENT_REDIS_URL=redis://…)")
+    else:
+        if in_api:
+            raise RuntimeError("HARGENT_WORKER_IN_API needs HARGENT_EXECUTOR=worker")
+        if s.redis_url:
+            log.warning("HARGENT_REDIS_URL is set but not used: Redis is used with HARGENT_EXECUTOR=worker")
+    if (s.uses_postgres or executor == "worker") and not s.secret_key:
+        raise RuntimeError(
+            "HARGENT_SECRET_KEY is required with Postgres or workers: every process must seal secrets and "
+            "sign sessions with the same key (hargent init writes one)"
+        )
+
+
+@asynccontextmanager
+async def _no_lock() -> AsyncIterator[None]:
+    yield
 
 
 def _chat_settings(chat: ChatSettings | None, s: Settings, file: HargentConfig) -> ChatSettings:
@@ -423,7 +558,7 @@ def _login_methods(file: HargentConfig, s: Settings) -> list[LoginMethod]:
 
 
 async def _startup_checks(svc: Services) -> None:
-    """Database schema, secret key and the models agents use; fails before serving anything."""
+    """Database schema, secret key, configuration and the models agents use; fails before serving anything."""
     s = svc.settings
     if s.no_login and (
         s.env == "production" or urlsplit(s.public_url).hostname not in ("localhost", "127.0.0.1")
@@ -443,6 +578,7 @@ async def _startup_checks(svc: Services) -> None:
         )
     if s.no_login and await svc.repos.users.get_by_email(DEV_USER) is None:
         await svc.repos.users.create(email=DEV_USER, name="Developer", roles=["admin"], password_hash=None)
+    await svc.sync.start()  # the version first: a change made while loading is reloaded later
     await svc.skills.load()
     await svc.admin.load()
     for agent in svc.agents.agents.values():

@@ -145,8 +145,15 @@ class Run(Record, Base):
     error: Mapped[str | None] = mapped_column(Text, default=None)
     started_at: Mapped[datetime | None] = mapped_column(default=None)
     ended_at: Mapped[datetime | None] = mapped_column(default=None)
+    # Worker executor: the worker running it, until when its claim holds, how many times it was claimed, and
+    # when a user asked to cancel it.
+    claimed_by: Mapped[str | None] = mapped_column(String(100), default=None)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(default=None)
+    attempts: Mapped[int] = mapped_column(default=0, server_default="0")
+    cancel_requested_at: Mapped[datetime | None] = mapped_column(default=None)
 
     __table_args__ = (
+        Index("ix_runs_status_lease", "status", "lease_expires_at"),
         # One active run per thread.
         Index(
             "uq_runs_active_per_thread",
@@ -368,3 +375,12 @@ class ModelProviderRecord(Record, Base):
     version: Mapped[int] = mapped_column(default=1)
 
     __table_args__ = (Index("uq_model_providers_tenant_name", "tenant_id", "name", unique=True),)
+
+
+class SystemValue(Base):
+    """Values every process shares: the first-run setup token (sealed), the configuration version."""
+
+    __tablename__ = "system_values"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow)

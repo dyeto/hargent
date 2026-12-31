@@ -110,6 +110,31 @@ class RunRepo(Protocol):
         """Set `to_status` only if the run is in one of `from_statuses`; returns whether it changed."""
         ...
 
+    # Worker executor (each update is conditional, so two workers never act on the same run).
+    async def claim(self, run_id: str, worker: str, lease_until: datetime) -> Run | None:
+        """`pending → running` for `worker`, counting the attempt; None when the run is not pending."""
+        ...
+
+    async def renew(self, run_id: str, worker: str, lease_until: datetime) -> Run | None:
+        """Extend the lease of a run `worker` holds; None when it no longer holds it."""
+        ...
+
+    async def release(self, run_id: str, worker: str) -> bool:
+        """`running → pending` without counting the attempt (the worker is shutting down)."""
+        ...
+
+    async def expired(self, now: datetime, limit: int = 100) -> list[Run]:
+        """Running runs whose lease ended before `now` (their worker stopped)."""
+        ...
+
+    async def requeue_expired(self, run_id: str, now: datetime) -> bool:
+        """`running → pending` if its lease still ended before `now`."""
+        ...
+
+    async def unclaimed(self, before: datetime, limit: int = 100) -> list[Run]:
+        """Pending runs last changed before `before` (their queue entry may be lost)."""
+        ...
+
 
 class EventRepo(Protocol):
     async def append(self, event: Event) -> None: ...
@@ -122,6 +147,11 @@ class InboxRepo(Protocol):
     async def list_for_run(self, run_id: str) -> list[InboxItem]: ...
     async def list_pending(self, where: QueryFilter, *, thread_id: str | None = None) -> list[InboxItem]: ...
     async def update(self, item_id: str, **fields: Any) -> None: ...
+
+    async def settle(self, item_id: str, status: str, **fields: Any) -> bool:
+        """Move a pending item to `status`; returns whether this call did it (one process wins)."""
+        ...
+
     async def list_expired(self, now: datetime) -> list[InboxItem]:
         """Pending items whose `expires_at` has passed."""
         ...
@@ -336,6 +366,25 @@ class IdentityTokenRepo(Protocol):
         ...
 
 
+class SystemValueRepo(Protocol):
+    """Values every process shares (`system_values`)."""
+
+    async def get(self, key: str) -> str | None: ...
+    async def put(self, key: str, value: str) -> None: ...
+
+    async def put_if_absent(self, key: str, value: str) -> str:
+        """Store `value` unless the key exists; returns the stored value."""
+        ...
+
+    async def increment(self, key: str) -> int:
+        """Add one to an integer value (0 when absent) and return it."""
+        ...
+
+    async def delete(self, key: str) -> bool:
+        """Remove the key; returns whether it was there (one caller wins)."""
+        ...
+
+
 class Repositories(Protocol):
     users: UserRepo
     sessions: SessionRepo
@@ -358,6 +407,7 @@ class Repositories(Protocol):
     acl: AclRepo
     shares: ShareRepo
     identity_tokens: IdentityTokenRepo
+    system: SystemValueRepo
 
     def transaction(self) -> AbstractAsyncContextManager[None]: ...
     async def migrate(self) -> None: ...

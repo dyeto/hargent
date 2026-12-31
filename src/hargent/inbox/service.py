@@ -213,9 +213,11 @@ class InboxService:
         """Expire pending items past their `expires_at`: approvals are rejected, questions get no answer.
         Returns `{thread_id, run_id, resume}` for each run whose items are now all settled."""
         async with self.repos.transaction():
-            expired = await self.repos.inbox.list_expired(utcnow())
-            for item in expired:
-                await self.repos.inbox.update(item.id, status="expired", response=_expired_response(item))
+            expired = []
+            for item in await self.repos.inbox.list_expired(utcnow()):
+                # Conditional: with several workers, each item expires once, in one process.
+                if await self.repos.inbox.settle(item.id, "expired", response=_expired_response(item)):
+                    expired.append(item)
             runs = {item.run_id: item.thread_id for item in expired}
             settled = []
             for run_id, thread_id in runs.items():

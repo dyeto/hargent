@@ -34,6 +34,34 @@ file. `HARGENT_PORT` changes the published port (default 8000). Secrets and depl
 `.env` (optional). Commands run inside the container:
 `docker compose exec hargent hargent admin create-user --email you@example.com --admin`.
 
+### Production: Postgres, Redis and workers
+
+```bash
+hargent init                                       # .env with HARGENT_SECRET_KEY and POSTGRES_PASSWORD
+docker compose --profile standard up --build -d    # http://localhost:8000
+```
+
+`standard` runs `api` (API and UI), two `worker` containers that run the runs, Postgres 17 and Redis 7.
+Scale the workers with `docker compose --profile standard up -d --scale worker=4`. A stopped worker waits up
+to `HARGENT_WORKER_DRAIN_S` (30 s) for its runs to end, then hands the rest to another worker; a worker that
+dies has its runs taken over by another one, continuing from the last checkpoint.
+
+| Setting | Values | Default |
+|---|---|---|
+| `HARGENT_DATABASE_URL` | `postgresql://user:pass@host/db` or `sqlite+aiosqlite:///…` | SQLite file in the data folder |
+| `HARGENT_REDIS_URL` | `redis://host:6379/0` (`rediss://` for TLS); used with `worker` | none |
+| `HARGENT_REDIS_PREFIX` | prefix of every Redis key and channel | `hargent` |
+| `HARGENT_EXECUTOR` | `local` (runs inside the API process) or `worker` (runs in `hargent worker` processes) | `local` |
+| `HARGENT_WORKER_CONCURRENCY` | runs one worker process executes at once | `10` |
+| `HARGENT_WORKER_IN_API` | with `worker`: the API process also runs a worker | `false` |
+| `HARGENT_WORKER_DRAIN_S` | on shutdown, how long a worker waits for its runs before handing them back | `30` |
+
+- `local` runs the runs inside the one API process, on SQLite or Postgres. Run a single API process with it.
+- `worker` needs Postgres and Redis; any number of API processes and workers share the runs.
+- Postgres or `worker` need `HARGENT_SECRET_KEY` (the same in every process).
+- `hargent.yaml` can set the executor too: `executor: {provider: worker, concurrency: 10, in_api: false}`.
+- Outside Docker, install the extras: `pip install "hargent[postgres,redis]"`.
+
 To run the image on its own, build it once with `docker build -f deploy/Dockerfile -t hargent:dev .`;
 [examples/mcp-docker](examples/mcp-docker) runs it with a `hargent.yaml` and an MCP server on your machine.
 
@@ -415,6 +443,8 @@ operations are available under `/api/admin`.
 - [openrouter](examples/openrouter): the same agent in Python.
 - [mcp-docker](examples/mcp-docker): the Docker image with `hargent.yaml`, `.env` and an MCP server on
   your machine.
+- [workers-docker](examples/workers-docker): production setup in Docker: Postgres, Redis, the API and two
+  workers; kill a worker in the middle of an answer and another one finishes it.
 - [ubenia-mcp](examples/ubenia-mcp): an agent with a Python tool, an MCP server and a model selector.
 - [langgraph-agent](examples/langgraph-agent): a hand-written LangGraph graph with a question and an approval.
 - [create-agent](examples/create-agent): a LangChain `create_agent` graph with approvals and a model selector.
@@ -427,6 +457,7 @@ operations are available under `/api/admin`.
 ```bash
 hargent init                    # hargent.yaml and .env (with a new secret key) in this folder
 hargent serve                   # loads ./hargent.yaml; the first start prints a setup token
+hargent worker --app main:app   # runs runs (HARGENT_EXECUTOR=worker); --concurrency N
 hargent db upgrade              # apply database migrations
 hargent admin create-user --email ops@example.com --admin   # asks for the password
 hargent demo-mcp --auth oauth   # demo MCP server (--auth none | oauth | api_key | obo --issuer URL)
@@ -442,4 +473,13 @@ uv run pytest                  # backend: end-to-end over HTTP with a real MCP s
 uv run ruff check src tests
 pnpm --dir ui typecheck && pnpm --dir ui test
 pnpm --dir ui dev              # UI with hot reload, proxied to the API on :8000
+```
+
+The same suite runs on Postgres + Redis with workers (plus the worker tests) when the test services are up:
+
+```bash
+docker compose -f deploy/compose.test.yml up -d --wait
+HARGENT_TEST_DATABASE_URL=postgresql://hargent:hargent@127.0.0.1:55432/hargent \
+HARGENT_TEST_REDIS_URL=redis://127.0.0.1:56379/0 uv run pytest
+docker compose -f deploy/compose.test.yml down
 ```

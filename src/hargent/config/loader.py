@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from dotenv import dotenv_values
@@ -97,6 +97,12 @@ class PluginsConfig(_Strict):
     catalogs: list[str] = Field(default_factory=list)  # folders (relative to this file) or Git URLs
 
 
+class ExecutorConfig(_Strict):
+    provider: Literal["local", "worker"] = "local"
+    concurrency: int = Field(default=10, ge=1)  # runs one worker executes at once
+    in_api: bool = False  # with `worker`: the API process also runs a worker
+
+
 class HargentConfig(_Strict):
     default_model: str | None = None
     models: list[ModelProviderConfig] = Field(default_factory=list)
@@ -107,6 +113,7 @@ class HargentConfig(_Strict):
     chat: ChatSettings | None = None
     skill_folders: list[str] = Field(default_factory=list)  # folders of skills, relative to this file
     plugins: PluginsConfig = Field(default_factory=PluginsConfig)
+    executor: ExecutorConfig = Field(default_factory=ExecutorConfig)
 
     def build_agents(self) -> list[Agent]:
         return [a.to_agent() for a in self.agents]

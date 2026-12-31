@@ -15,14 +15,22 @@ from hargent.domain.errors import Conflict, Forbidden, HargentError, Unauthentic
 from hargent.domain.models import ExternalIdentity, User
 from hargent.interfaces.login_method import LoginMethod
 from hargent.interfaces.repositories import Repositories
+from hargent.interfaces.secret_box import SecretBox
 
 log = logging.getLogger("hargent.setup")
 
 MIN_PASSWORD_LENGTH = 10
+SETUP_TOKEN = "setup_token"  # system value: the first-run setup token, sealed
 
 
 class AuthService:
-    def __init__(self, repos: Repositories, sessions: SessionManager, methods: list[LoginMethod]) -> None:
+    def __init__(
+        self,
+        repos: Repositories,
+        sessions: SessionManager,
+        methods: list[LoginMethod],
+        box: SecretBox | None = None,
+    ) -> None:
         names = [m.name for m in methods]
         if len(names) != len(set(names)):
             raise ValueError(f"Duplicate login method names: {names}")
@@ -30,6 +38,7 @@ class AuthService:
         self.sessions = sessions
         self.methods = {m.name: m for m in methods}
         self.identity_tokens: IdentityTokens | None = None  # kept for MCP servers used on users' behalf
+        self.box = box  # seals the setup token kept in the database (shared by every process)
         self.setup_token: str | None = None
         self._setup_lock = asyncio.Lock()
 
@@ -92,7 +101,12 @@ class AuthService:
     async def prepare_setup(self) -> None:
         """Generate the one-time setup token and print it in the logs while no user exists."""
         if await self.setup_required():
-            self.setup_token = secrets.token_urlsafe(18)
+            token = secrets.token_urlsafe(18)
+            if self.box is not None:  # every process uses the token the first one stored
+                token = self.box.open(
+                    await self.repos.system.put_if_absent(SETUP_TOKEN, self.box.seal(token))
+                )
+            self.setup_token = token
             banner = "=" * 64
             log.warning(
                 "\n%s\n  Hargent first-run setup\n  Open /setup and enter this setup token:\n\n      %s\n%s",
@@ -113,6 +127,8 @@ class AuthService:
                 raise Forbidden(
                     f"Password must have at least {MIN_PASSWORD_LENGTH} characters", code="weak_password"
                 )
+            if self.box is not None and not await self.repos.system.delete(SETUP_TOKEN):
+                raise Conflict("Setup is already complete", code="setup_complete")  # another process did it
             user = await self.repos.users.create(
                 email=email, name=name or email, roles=["admin"], password_hash=hash_password(password)
             )

@@ -52,7 +52,11 @@ def init(directory: Path) -> list[str]:
             "HARGENT_ENV=development\n"
             "HARGENT_PUBLIC_URL=http://localhost:8000\n"
             f"HARGENT_SECRET_KEY={secrets.token_urlsafe(48)}\n"
-            "# HARGENT_DATABASE_URL=postgresql+asyncpg://hargent:...@localhost:5432/hargent\n"
+            "# Postgres + Redis + workers (docker compose --profile standard up):\n"
+            f"POSTGRES_PASSWORD={secrets.token_urlsafe(24)}\n"
+            "# HARGENT_DATABASE_URL=postgresql://hargent:<POSTGRES_PASSWORD>@localhost:5432/hargent\n"
+            "# HARGENT_REDIS_URL=redis://localhost:6379/0\n"
+            "# HARGENT_EXECUTOR=worker\n"
             "# OPENROUTER_API_KEY=\n"
         ),
     }

@@ -49,6 +49,14 @@ class Settings(BaseSettings):
     # Development only: no sign-in, every request is the admin `dev@localhost` (refused in production
     # and when the public URL is not localhost).
     no_login: bool = False
+    # Production backends (see "Combinations" in the docs): `local` runs runs inside the API process (one
+    # API process); `worker` sends them through Redis to `hargent worker` processes (Postgres and Redis).
+    executor: Literal["local", "worker"] | None = None  # None: `executor` in hargent.yaml, then `local`
+    redis_url: str = ""
+    redis_prefix: str = "hargent"  # prefix of every Redis key and channel
+    worker_concurrency: int | None = None  # runs one worker executes at once (default 10)
+    worker_in_api: bool | None = None  # with `worker`: the API process also runs a worker
+    worker_drain_s: float = 30  # on shutdown, how long a worker waits for its runs before handing them back
 
     @property
     def chat_show_usage_list(self) -> list[str] | None:
@@ -59,9 +67,13 @@ class Settings(BaseSettings):
     @cached_property
     def resolved_database_url(self) -> str:
         if self.database_url:
-            return self.database_url
+            return database_url(self.database_url)
         self.data_dir.mkdir(parents=True, exist_ok=True)
         return f"sqlite+aiosqlite:///{(self.data_dir / 'hargent.db').resolve()}"
+
+    @property
+    def uses_postgres(self) -> bool:
+        return self.resolved_database_url.startswith("postgresql")
 
     @cached_property
     def checkpoint_path(self) -> Path:
@@ -91,3 +103,19 @@ class Settings(BaseSettings):
     @property
     def secure_cookies(self) -> bool:
         return self.public_url.startswith("https://")
+
+
+def database_url(url: str) -> str:
+    """The SQLAlchemy URL for `url`: Postgres goes through psycopg 3 (`postgresql://` and `postgres://` are
+    read as `postgresql+psycopg://`); another Postgres driver is refused."""
+    scheme, sep, rest = url.partition("://")
+    if not sep:
+        raise ValueError(f"HARGENT_DATABASE_URL is not a URL: {url!r}")
+    if scheme in ("postgresql", "postgres", "postgresql+psycopg"):
+        return f"postgresql+psycopg://{rest}"
+    if scheme.startswith(("postgresql+", "postgres+")):
+        raise ValueError(
+            f"HARGENT_DATABASE_URL uses the Postgres driver '{scheme.partition('+')[2]}'; Hargent uses "
+            "psycopg: start the URL with postgresql:// instead"
+        )
+    return url

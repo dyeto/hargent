@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage
@@ -13,7 +14,7 @@ from langgraph.types import Command
 from hargent.domain.agent import AnyAgent
 from hargent.domain.context import RunContext
 from hargent.domain.errors import Conflict, Forbidden, HargentError, NotFound
-from hargent.domain.ids import new_id, utcnow
+from hargent.domain.ids import as_utc, new_id, utcnow
 from hargent.domain.models import Principal, Run, Thread
 from hargent.domain.policy import ResourceRef
 from hargent.domain.skills import Skill, SkillRef
@@ -338,6 +339,9 @@ class RunService:
             thread = await self.repos.threads.get(settled["thread_id"])
             if thread is None or thread.status != "interrupted":
                 continue
+            runs = await self.repos.runs.list_for_thread(thread.id, limit=20)
+            if any(r.parent_run_id == settled["run_id"] for r in runs):
+                continue  # already resumed (by another process)
             try:
                 run = await self._create_run(
                     thread, resume=settled["resume"], parent_run_id=settled["run_id"], from_interrupted=True
@@ -413,6 +417,13 @@ class RunService:
         await self.events.append(thread.id, "run.created", data, run_id=run.id)
         return run
 
+    async def end_abandoned(self, run: Run, error: str) -> None:
+        """A run whose worker kept stopping ended `failed` (set by the reaper); tell the thread and chat."""
+        await self.repos.threads.update(run.thread_id, status="error")
+        await self.events.append(
+            run.thread_id, "run.failed", {"error": error, "code": "worker_stopped"}, run_id=run.id
+        )
+
     async def _submit(self, run: Run) -> None:
         assert self.executor is not None, "RunService.executor not set"
         await self.executor.submit(RunJob(run_id=run.id, thread_id=run.thread_id, tenant_id=run.tenant_id))
@@ -443,24 +454,35 @@ class RunRunner:
         self.price_of = price_of
         self.usage_view = usage_view
         self.approvals = approvals or ThreadApprovals(lambda _name: None)
+        # Worker executor: true while a run is stopped to be handed to another worker (it must not end).
+        self.handing_off: Callable[[str], bool] = lambda _run_id: False
 
     async def __call__(self, job: RunJob) -> None:
-        if not await self.repos.runs.transition(job.run_id, ["pending"], "running", started_at=utcnow()):
-            return  # cancelled before it started
+        if job.attempt == 0:  # the local executor: claim it here
+            if not await self.repos.runs.transition(job.run_id, ["pending"], "running", started_at=utcnow()):
+                return  # cancelled before it started
         run = await self.repos.runs.get(job.run_id)
         thread = await self.repos.threads.get(job.thread_id)
         assert run is not None and thread is not None
+        if run.status != "running":
+            return
         translator = LangGraphTranslator(
             self.events, thread.id, run.id, model=run.model or "", view=self.usage_view
         )
-        await translator.emit("run.started", {"run_id": run.id, "model": run.model})
+        attempt = max(job.attempt, 1)
+        await translator.emit("run.started", {"run_id": run.id, "model": run.model, "attempt": attempt})
         max_steps, timeout_s = await self._limits(thread, run)
-        deadline = asyncio.timeout(timeout_s)
+        left = timeout_s  # the time limit counts from the first start, not from each attempt
+        if run.started_at is not None:
+            left = max(timeout_s - (utcnow() - as_utc(run.started_at)).total_seconds(), 0.001)
+        deadline = asyncio.timeout(left)
         try:
             async with deadline:
-                await self._execute(run, thread, translator, max_steps)
+                await self._execute(run, thread, translator, max_steps, again=attempt > 1)
         except asyncio.CancelledError:
             await translator.flush()
+            if self.handing_off(run.id):
+                raise  # another worker goes on from the last checkpoint
             await self._finish(run, thread, "cancelled", "run.cancelled", {"reason": "cancelled"}, translator)
             raise
         except Exception as exc:
@@ -501,7 +523,13 @@ class RunRunner:
         return limits.max_steps or self.max_steps, limits.timeout_s or self.timeout_s
 
     async def _execute(
-        self, run: Run, thread: Thread, translator: LangGraphTranslator, max_steps: int
+        self,
+        run: Run,
+        thread: Thread,
+        translator: LangGraphTranslator,
+        max_steps: int,
+        *,
+        again: bool = False,
     ) -> None:
         graph = await self.agents.graph(thread.agent_id, run.agent_version)
         owner = await self.repos.users.get(thread.owner_id)
@@ -532,6 +560,10 @@ class RunRunner:
             graph_input = {"messages": added}
             if "edit_from" in run_input:  # fork before the edited message
                 config["configurable"]["checkpoint_id"] = run_input["edit_from"]
+        if again and await self._started_before(graph, thread, run):
+            # Running again (its worker stopped): go on from the run's last checkpoint, without its input.
+            graph_input = None
+            config["configurable"].pop("checkpoint_id", None)
         while True:
             try:
                 async for chunk in graph.astream(
@@ -539,7 +571,8 @@ class RunRunner:
                 ):
                     await translator.feed(chunk)
             except asyncio.CancelledError:  # stopped by the user or the time limit
-                await self._keep_unfinished(graph, thread, translator)
+                if not self.handing_off(run.id):
+                    await self._keep_unfinished(graph, thread, translator)
                 raise
             await translator.flush()
 
@@ -573,6 +606,11 @@ class RunRunner:
         await self._finish(
             run, thread, "completed", "run.completed", {"usage": translator.totals()}, translator
         )
+
+    async def _started_before(self, graph: Any, thread: Thread, run: Run) -> bool:
+        """Whether the thread's latest checkpoint was written by this run (an earlier attempt)."""
+        state = await graph.aget_state({"configurable": {"thread_id": thread.id}})
+        return bool(state.metadata) and state.metadata.get("run_id") == run.id
 
     async def _keep_unfinished(self, graph: Any, thread: Thread, translator: LangGraphTranslator) -> None:
         """Save what a stopped answer had streamed (text and reasoning), so it survives a reload."""

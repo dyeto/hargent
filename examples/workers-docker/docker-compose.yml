@@ -1,0 +1,69 @@
+# Hargent on Postgres and Redis: one API process and two workers that run the runs.
+# Uses the image hargent:dev (from the repository root: docker build -f deploy/Dockerfile -t hargent:dev .).
+# Values come from .env (cp .env.example .env).
+
+x-hargent: &hargent
+  image: hargent:dev
+  pull_policy: never
+  environment:
+    HARGENT_PUBLIC_URL: ${HARGENT_PUBLIC_URL:-http://localhost:8000}
+    HARGENT_DATABASE_URL: postgresql://hargent:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/hargent
+    HARGENT_REDIS_URL: redis://redis:6379/0
+    HARGENT_EXECUTOR: worker
+    HARGENT_SECRET_KEY: ${HARGENT_SECRET_KEY:?set HARGENT_SECRET_KEY in .env}
+    OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+    OPENROUTER_MODEL: ${OPENROUTER_MODEL:-openrouter/free}
+    GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+    GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+  volumes:
+    - ./hargent.yaml:/app/hargent.yaml:ro
+  depends_on:
+    postgres: {condition: service_healthy}
+    redis: {condition: service_healthy}
+    demo-mcp: {condition: service_started}
+
+services:
+  api:                                # API and UI; runs no runs itself
+    <<: *hargent
+    ports: ["${HARGENT_PORT:-8000}:8000"]
+
+  worker:                             # runs the runs; scale with --scale worker=N
+    <<: *hargent
+    command: ["hargent", "worker"]
+    healthcheck: {disable: true}
+    deploy: {replicas: 2}
+    stop_grace_period: 45s            # longer than HARGENT_WORKER_DRAIN_S (30 s): runs end or go back to the queue
+
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: hargent
+      POSTGRES_DB: hargent
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes: [postgres-data:/var/lib/postgresql/data]
+    ports: ["${POSTGRES_PORT:-5433}:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hargent -d hargent"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7
+    volumes: [redis-data:/data]
+    ports: ["${REDIS_PORT:-6380}:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  demo-mcp:
+    image: hargent:dev
+    pull_policy: never
+    command: ["hargent", "demo-mcp", "--host", "0.0.0.0", "--port", "9100"]
+    healthcheck: {disable: true}      # the image's check probes the API port
+
+volumes:
+  postgres-data:
+  redis-data:
