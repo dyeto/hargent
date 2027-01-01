@@ -2,6 +2,7 @@
 
 Open-source agent harness: plug-and-play with any MCP server and model, or a fast framework for your own
 agents. A ready-to-run chat UI and API around LangGraph agents, with tool approvals and replaceable layers.
+[See on GitHub](https://github.com/dyeto/hargent).
 
 **Chat UI**
 
@@ -52,15 +53,16 @@ The React client for your own front end is `@hargent/react` on npm.
 
 ### Docker Compose
 
-`deploy/compose/` has one folder per setup, each a `compose.yml` and a `.env.example`:
+[deploy/compose](https://github.com/dyeto/hargent/tree/main/deploy/compose) has one folder per setup, each a
+`compose.yml` and a `.env.example`:
 
 | Folder | Runs | For |
 |---|---|---|
-| `sqlite` | one container: API, UI and the runs, SQLite in a volume | trying Hargent, a small team |
-| `postgres` | the API (which runs the runs) and Postgres | one server on a real database |
-| `postgres-redis` | the API, which also runs a worker and the scheduler, Postgres and Redis | one container now, several behind a load balancer later |
-| `workers` | the API (with the scheduler), two workers, Postgres and Redis | many or long runs, kept out of the API |
-| `workers-scheduler` | the API, two workers, the scheduler, Postgres and Redis | production, as the Helm chart runs it |
+| [sqlite](https://github.com/dyeto/hargent/tree/main/deploy/compose/sqlite) | one container: API, UI and the runs, SQLite in a volume | trying Hargent, a small team |
+| [postgres](https://github.com/dyeto/hargent/tree/main/deploy/compose/postgres) | the API (which runs the runs) and Postgres | one server on a real database |
+| [postgres-redis](https://github.com/dyeto/hargent/tree/main/deploy/compose/postgres-redis) | the API, which also runs a worker and the scheduler, Postgres and Redis | one container now, several behind a load balancer later |
+| [workers](https://github.com/dyeto/hargent/tree/main/deploy/compose/workers) | the API (with the scheduler), two workers, Postgres and Redis | many or long runs, kept out of the API |
+| [workers-scheduler](https://github.com/dyeto/hargent/tree/main/deploy/compose/workers-scheduler) | the API, two workers, the scheduler, Postgres and Redis | production, as the Helm chart runs it |
 
 For example, the `workers` setup:
 
