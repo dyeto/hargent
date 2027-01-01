@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import socket
+
 import httpx
 import pytest
 from starlette.applications import Starlette
@@ -209,11 +212,30 @@ async def test_a_redirect_to_a_private_address_is_refused(mcp_url):
 
 async def test_development_allows_this_machine():
     guard = AddressGuard(allow_loopback=True)
-    assert await guard.resolve("127.0.0.1", 80) == "127.0.0.1"
+    assert await guard.resolve("127.0.0.1", 80) == ["127.0.0.1"]
     with pytest.raises(httpx.ConnectError):
         await guard.resolve("10.1.2.3", 80)
     with pytest.raises(httpx.ConnectError):
         await AddressGuard().resolve("::ffff:127.0.0.1", 80)
+
+
+async def test_each_checked_address_is_tried(mcp_url, monkeypatch):
+    """`localhost` may resolve to `::1` first while the server listens on `127.0.0.1` only."""
+    port = httpx.URL(mcp_url).port
+    answers = [
+        (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::1", port, 0, 0)),
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port)),
+    ]
+
+    async def getaddrinfo(host, port, **kwargs):
+        return answers
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", getaddrinfo)
+    guard = AddressGuard(allow_loopback=True)
+    assert await guard.resolve("localhost", port) == ["::1", "127.0.0.1"]
+    async with guard.client() as http:
+        r = await http.post(f"http://localhost:{port}/mcp", json={})
+    assert r.status_code < 500
 
 
 # --- readiness ----------------------------------------------------------------------------------
