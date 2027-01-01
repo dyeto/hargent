@@ -1,11 +1,14 @@
 # Checks of every pull request and push to main: Python (lint, tests on SQLite and on Postgres + Redis), the UI
-# (typecheck, tests, build) and the Docker image (built, not pushed).
+# (typecheck, tests, build) and the Docker image (built, not pushed). Changes to Markdown files and docs/ only
+# run nothing.
 name: CI
 
 on:
   pull_request:
+    paths-ignore: ["**/*.md", "docs/**"]
   push:
     branches: [main]
+    paths-ignore: ["**/*.md", "docs/**"]
 
 permissions:
   contents: read
