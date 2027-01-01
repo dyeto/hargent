@@ -1,6 +1,6 @@
 [project]
 name = "hargent"
-version = "0.1.0"
+version = "0.1.1"
 description = "Open-source agent harness: ready-to-run chat + admin, pluggable layers, LangGraph inside."
 readme = "README.md"
 license = "Apache-2.0"

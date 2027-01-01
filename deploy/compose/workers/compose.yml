@@ -4,7 +4,7 @@
 # The setup token of the first start: docker compose logs hargent-api | grep -A4 "first-run setup"
 
 x-hargent: &hargent
-  image: ghcr.io/dyeto/hargent:${HARGENT_VERSION:-0.1.0}
+  image: ghcr.io/dyeto/hargent:${HARGENT_VERSION:-0.1.1}
   env_file: [{path: .env, required: false}]
   environment:
     HARGENT_DATABASE_URL: postgresql://hargent:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/hargent

@@ -730,7 +730,7 @@ class RunRunner:
                 await self._record_usage(run, thread, translator)
         if not changed:
             return
-        await translator.emit(event, data)
+        # The title first: whoever sees the run end sees the thread's title too.
         message = (run.input or {}).get("message")
         if status == "completed" and message:
             current = await self.repos.threads.get(thread.id)
@@ -738,6 +738,7 @@ class RunRunner:
                 title = _title_from(message["content"])
                 await self.repos.threads.update(thread.id, title=title)
                 await self.events.append(thread.id, "thread.updated", {"title": title}, run_id=run.id)
+        await translator.emit(event, data)
 
 
 def _duration(seconds: float) -> str:

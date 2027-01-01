@@ -1,5 +1,6 @@
-# A version tag (v0.1.0) publishes Hargent: the Python package on PyPI (with the chat UI built in),
-# hargent-react on npm, the Docker image on ghcr.io (amd64 and arm64) and a GitHub release.
+# A version tag (v0.1.0, the version in pyproject.toml) publishes Hargent: the Python package on PyPI (with the
+# chat UI built in), the Docker image on ghcr.io (amd64 and arm64; tags 0.1.0, 0.1 and latest) and a GitHub
+# release. hargent-react has its own version: published when its package.json has one not yet on npm.
 #
 # Set up once: a trusted publisher for this repository (workflow release.yml) on PyPI (environment pypi) and on
 # npm (hargent-react, with npm publish allowed). npm trusted publishing needs an existing package: the first
@@ -18,6 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.check.outputs.version }}
+      minor: ${{ steps.check.outputs.minor }}
     steps:
       - uses: actions/checkout@v4
       - id: check
@@ -25,12 +27,11 @@ jobs:
         run: |
           version="${GITHUB_REF_NAME#v}"
           python_version=$(python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")
-          npm_version=$(node -p "require('./ui/packages/react/package.json').version")
           chart_version=$(sed -n 's/^appVersion: *"\(.*\)"/\1/p' deploy/helm/hargent/Chart.yaml)
-          echo "tag $version, pyproject.toml $python_version, hargent-react $npm_version, Helm $chart_version"
+          echo "tag $version, pyproject.toml $python_version, Helm $chart_version"
           failed=0
-          if [ "$version" != "$python_version" ] || [ "$version" != "$npm_version" ] || [ "$version" != "$chart_version" ]; then
-            echo "::error::The tag does not match pyproject.toml, ui/packages/react/package.json or the chart's appVersion"
+          if [ "$version" != "$python_version" ] || [ "$version" != "$chart_version" ]; then
+            echo "::error::The tag does not match pyproject.toml or the chart's appVersion"
             failed=1
           fi
           for f in deploy/compose/*/compose.yml deploy/compose/*/.env.example; do
@@ -41,6 +42,7 @@ jobs:
           done
           [ "$failed" = 0 ] || exit 1
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "minor=${version%.*}" >> "$GITHUB_OUTPUT"
 
   python-build:
     needs: version
@@ -78,8 +80,6 @@ jobs:
       id-token: write  # trusted publishing and provenance
     defaults:
       run: {working-directory: ui}
-    env:
-      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -94,6 +94,8 @@ jobs:
       - id: published
         name: Is this version already on npm?
         run: |
+          VERSION=$(node -p "require('./packages/react/package.json').version")
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           if npm view "hargent-react@$VERSION" version >/dev/null 2>&1; then
             echo "hargent-react $VERSION is already on npm"
             echo "yes=true" >> "$GITHUB_OUTPUT"
@@ -131,6 +133,7 @@ jobs:
           push: true
           tags: |
             ghcr.io/${{ github.repository }}:${{ needs.version.outputs.version }}
+            ghcr.io/${{ github.repository }}:${{ needs.version.outputs.minor }}
             ghcr.io/${{ github.repository }}:latest
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
