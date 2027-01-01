@@ -174,10 +174,22 @@ uv run hargent serve --app main:app
 - `code_tools([...])` takes Python functions (name, docstring and type hints become the tool) and LangChain
   tools. A parameter `runtime: ToolRuntime` gives access to the run context (user, thread). They ask for
   approval only when listed in `approval=[...]`.
-- `builtin_tools` turns built-in tools on or off: `todos` (todo list) and `files` (`ls`, `read_file`,
-  `write_file`, `edit_file`, `delete`, `glob`, `grep`), each `True` (default), or a list of tool names.
-  `read_file` is always kept: large tool results are stored as files. `schedules` (off by default):
-  users make, list and pause their schedules by asking the agent; creating and pausing ask for approval.
+- `builtin_tools` turns the built-in tools (below) on or off: `todos`, `files` and `schedules`, each `True`,
+  `False` or a list of tool names. `read_file` is always kept: large tool results are stored as files.
+
+### Built-in tools
+
+Besides its own tools, an agent gets these; the todo list, the files and `task` come from Deep Agents. The
+files live in the chat's state, not on the server's disk.
+
+| Tool | Does | When | Asks first |
+|---|---|---|---|
+| `write_todos` | writes the plan shown in the chat | `builtin_tools.todos` (on) | no |
+| `ls`, `read_file`, `write_file`, `edit_file`, `delete`, `glob`, `grep` | the chat's files, large tool results and skills | `builtin_tools.files` (on) | no |
+| `task` | hands a task to a subagent | `subagents` | no |
+| `ask_user` | asks the user a question | `human_in_the_loop.ask_user` | no |
+| `load_toolset` | loads an MCP server's tools | toolsets (below) | no |
+| `create_schedule`, `list_schedules`, `update_schedule` | the user's schedules | `builtin_tools.schedules` (off) | creating and changing |
 
 ### Toolsets: tools loaded when needed
 
