@@ -12,7 +12,7 @@
   "dependencies": {
     "@assistant-ui/react": "^0.16.0",
     "@assistant-ui/react-markdown": "^0.14.31",
-    "@hargent/react": "workspace:*",
+    "hargent-react": "workspace:*",
     "katex": "^0.19.3",
     "lucide-react": "^1.96.0",
     "mermaid": "^13.0.0",

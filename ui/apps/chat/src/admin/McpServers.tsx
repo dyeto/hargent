@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { HargentApiError } from "@hargent/react";
+import { HargentApiError } from "hargent-react";
 import { confirmAction } from "../lib/confirm";
 import { go } from "../lib/router";
 import { admin, type McpServer, type McpToolInfo } from "./api";

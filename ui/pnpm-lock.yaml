@@ -16,7 +16,7 @@ importers:
       '@assistant-ui/react-markdown':
         specifier: ^0.14.31
         version: 0.14.31(@assistant-ui/react@0.16.0(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
-      '@hargent/react':
+      hargent-react:
         specifier: workspace:*
         version: link:../../packages/react
       katex:

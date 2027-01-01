@@ -1,4 +1,4 @@
-import { HargentApiError } from "@hargent/react";
+import { HargentApiError } from "hargent-react";
 import { ArrowLeft, Plus, X } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { answerConfirm, type ConfirmRequest, onConfirm } from "../lib/confirm";

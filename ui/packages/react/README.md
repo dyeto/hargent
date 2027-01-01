@@ -1,18 +1,18 @@
-# @hargent/react
+# hargent-react
 
 React client for [Hargent](https://github.com/dyeto/hargent), the open-source agent harness: the API client,
 the event stream of a thread, a thread store, and an [assistant-ui](https://www.assistant-ui.com) runtime.
 Hargent's own chat UI is built on it.
 
 ```bash
-npm install @hargent/react @assistant-ui/react react
+npm install hargent-react @assistant-ui/react react
 ```
 
 ## A chat in a few lines
 
 ```tsx
 import { AssistantRuntimeProvider, ComposerPrimitive, MessagePrimitive, ThreadPrimitive } from "@assistant-ui/react";
-import { HargentClient, useHargentRuntime, useHargentThread } from "@hargent/react";
+import { HargentClient, useHargentRuntime, useHargentThread } from "hargent-react";
 
 const client = new HargentClient(); // same origin as the Hargent server
 

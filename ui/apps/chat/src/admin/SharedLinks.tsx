@@ -1,4 +1,4 @@
-import type { ShareLink } from "@hargent/react";
+import type { ShareLink } from "hargent-react";
 import { ExternalLink, MessageSquare, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { client } from "../client";

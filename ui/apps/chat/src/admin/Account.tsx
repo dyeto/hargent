@@ -1,4 +1,4 @@
-import type { Me } from "@hargent/react";
+import type { Me } from "hargent-react";
 import { useEffect, useState } from "react";
 import { client } from "../client";
 import { PasswordForm } from "../components/Auth";

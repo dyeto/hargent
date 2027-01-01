@@ -1,5 +1,5 @@
 import { type ReasoningMessagePartComponent, useAuiState } from "@assistant-ui/react";
-import type { TurnInfo } from "@hargent/react";
+import type { TurnInfo } from "hargent-react";
 import { ChevronRight } from "lucide-react";
 import { type PropsWithChildren, useState } from "react";
 

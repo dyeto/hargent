@@ -1,4 +1,4 @@
-import { HargentApiError, type ShareLink } from "@hargent/react";
+import { HargentApiError, type ShareLink } from "hargent-react";
 import { Check, Copy, Link2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { client } from "../client";

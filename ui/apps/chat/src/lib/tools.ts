@@ -1,4 +1,4 @@
-import type { ToolInfo } from "@hargent/react";
+import type { ToolInfo } from "hargent-react";
 import { createContext, useContext } from "react";
 
 /** Tool display info of the open thread's agent, by model-facing name. */

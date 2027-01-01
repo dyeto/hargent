@@ -1,5 +1,5 @@
 import { AssistantRuntimeProvider, ThreadPrimitive } from "@assistant-ui/react";
-import { fromHistory, HargentApiError, type HargentThread, type SharedChat as Shared, useHargentRuntime } from "@hargent/react";
+import { fromHistory, HargentApiError, type HargentThread, type SharedChat as Shared, useHargentRuntime } from "hargent-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { client } from "../client";
 import { ToolsContext } from "../lib/tools";

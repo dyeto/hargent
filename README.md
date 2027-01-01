@@ -47,7 +47,7 @@ with `-e HARGENT_PRIVATE_HOSTS=host.docker.internal` (on Linux, also
 with pip.
 
 Extras: `hargent[postgres]`, `hargent[redis]` (workers) and `hargent[otel]` (traces); the image has all three.
-The React client for your own front end is `@hargent/react` on npm.
+For your own front end, see [Chat UI](#chat-ui).
 
 ## Deploy
 
@@ -494,6 +494,21 @@ when the provider says it checked the email. `hargent demo-idp` runs a fake prov
 (`HARGENT_OIDC_ISSUER=http://127.0.0.1:9200`, any client id). `HARGENT_NO_LOGIN=true` turns sign-in off
 for development on localhost: every request is the admin `dev@localhost`.
 
+## Chat UI
+
+The chat UI served at `/` is built on [hargent-react](https://www.npmjs.com/package/hargent-react), a React
+client published on npm, for your own front end or a customized chat:
+
+```bash
+npm install hargent-react @assistant-ui/react react
+```
+
+It provides the API client (`HargentClient`), `useHargentThread` (a thread's history and live events, with
+send, cancel, approvals and questions) and `useHargentRuntime`, an [assistant-ui](https://www.assistant-ui.com)
+runtime, so the look is yours. Serve your app from the Hargent server's origin, or proxy `/api` and `/auth` to
+it; on another domain, list it in `HARGENT_CORS_ORIGINS`. The
+[package README](https://github.com/dyeto/hargent/tree/main/ui/packages/react) has a chat in a few lines.
+
 ## Schedules
 
 *Scheduled* in the sidebar lists your schedules: a task an agent runs for you at set times (every day,
@@ -698,6 +713,13 @@ docker compose -f deploy/compose.test.yml down
 
 GitHub Actions runs these checks on every pull request (`.github/workflows/ci.yml`). A release is a tag
 matching the version in `pyproject.toml` and `ui/packages/react/package.json`: `git tag v0.1.0 && git push
-origin v0.1.0` publishes the Python package, `@hargent/react` and the Docker image
-(`.github/workflows/release.yml`; set up once: PyPI's trusted publisher for the repository with the
-environment `pypi`, the `@hargent` npm scope and the `NPM_TOKEN` secret).
+origin v0.1.0` publishes the Python package, `hargent-react` and the Docker image
+(`.github/workflows/release.yml`), with trusted publishers set up once for the repository: on PyPI with the
+environment `pypi`, and on npm with `npm publish` allowed. npm sets one up only on an existing package, so
+the first version is published by hand; the release then skips it:
+
+```bash
+pnpm --dir ui install && pnpm --dir ui --filter hargent-react build
+pnpm --dir ui --filter hargent-react pack --pack-destination /tmp   # publishConfig points to dist/
+npm publish /tmp/hargent-react-0.1.0.tgz --access public
+```

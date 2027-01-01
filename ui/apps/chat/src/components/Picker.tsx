@@ -1,4 +1,4 @@
-import type { ModelChoice } from "@hargent/react";
+import type { ModelChoice } from "hargent-react";
 import { Check, ChevronDown } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 

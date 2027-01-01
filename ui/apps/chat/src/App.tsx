@@ -1,4 +1,4 @@
-import { HargentApiError } from "@hargent/react";
+import { HargentApiError } from "hargent-react";
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { ConfirmDialog } from "./admin/ui";
 import { client } from "./client";

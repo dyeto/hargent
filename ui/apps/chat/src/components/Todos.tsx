@@ -1,4 +1,4 @@
-import type { Todo } from "@hargent/react";
+import type { Todo } from "hargent-react";
 import { Check, ChevronDown, Circle, ListTodo, Loader2 } from "lucide-react";
 import { useState } from "react";
 
