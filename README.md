@@ -714,5 +714,12 @@ docker compose -f deploy/compose.test.yml down
 GitHub Actions runs these checks on every pull request (`.github/workflows/ci.yml`). A release is a tag
 matching the version in `pyproject.toml` and `ui/packages/react/package.json`: `git tag v0.1.0 && git push
 origin v0.1.0` publishes the Python package, `hargent-react` and the Docker image
-(`.github/workflows/release.yml`; set up once: PyPI's trusted publisher for the repository with the
-environment `pypi`, the `@hargent` npm scope and the `NPM_TOKEN` secret).
+(`.github/workflows/release.yml`), with trusted publishers set up once for the repository: on PyPI with the
+environment `pypi`, and on npm with `npm publish` allowed. npm sets one up only on an existing package, so
+the first version is published by hand; the release then skips it:
+
+```bash
+pnpm --dir ui install && pnpm --dir ui --filter hargent-react build
+pnpm --dir ui --filter hargent-react pack --pack-destination /tmp   # publishConfig points to dist/
+npm publish /tmp/hargent-react-0.1.0.tgz --access public
+```

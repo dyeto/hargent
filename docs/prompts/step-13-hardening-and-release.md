@@ -96,11 +96,14 @@ publishing.
   sdist too, so both carry the UI.
 - npm: `hargent-react` built to `dist/` (JavaScript and types; `publishConfig` points `main`, `types` and
   `exports` there, while the workspace keeps using `src`; relative imports end in `.js` for bundlers that
-  need full paths) and published with provenance (`NPM_TOKEN` secret, `repository` in `package.json`).
+  need full paths), packed with `pnpm pack` (which applies `publishConfig`) and published by `npm publish`
+  through a trusted publisher, with provenance (`repository` in `package.json`); a version already on npm
+  is skipped.
 - Docker: `ghcr.io/dyeto/hargent:<version>` and `:latest`, linux/amd64 and arm64.
 - A GitHub release with the tag's notes.
-- Before the first release, set up once: PyPI's trusted publisher for the repository, the `NPM_TOKEN` secret, the
-  `@hargent` npm scope.
+- Before the first release, set up once: PyPI's trusted publisher for the repository; on npm, the first version
+  of `hargent-react` published by hand (a trusted publisher needs an existing package), then its trusted
+  publisher with `npm publish` allowed.
 - README (also the PyPI page, so links and images are absolute GitHub URLs): a quick start with
   `docker run ghcr.io/dyeto/hargent` or `pip install hargent`, then a model, an MCP server and an agent added
   in Settings; `hargent-react` gets its own README for npm.

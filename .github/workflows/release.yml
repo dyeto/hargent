@@ -1,8 +1,9 @@
 # A version tag (v0.1.0) publishes Hargent: the Python package on PyPI (with the chat UI built in),
 # hargent-react on npm, the Docker image on ghcr.io (amd64 and arm64) and a GitHub release.
 #
-# Set up once: PyPI trusted publisher for this repository (workflow release.yml, environment pypi), the npm
-# scope @hargent and the repository secret NPM_TOKEN (an npm automation token).
+# Set up once: a trusted publisher for this repository (workflow release.yml) on PyPI (environment pypi) and on
+# npm (hargent-react, with npm publish allowed). npm trusted publishing needs an existing package: the first
+# version is published by hand (see the README's Development section).
 name: Release
 
 on:
@@ -74,25 +75,38 @@ jobs:
     needs: version
     runs-on: ubuntu-latest
     permissions:
-      id-token: write  # provenance
+      id-token: write  # trusted publishing and provenance
     defaults:
       run: {working-directory: ui}
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
         with: {package_json_file: ui/package.json}
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: pnpm
           cache-dependency-path: ui/pnpm-lock.yaml
           registry-url: https://registry.npmjs.org
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter hargent-react build
-      - run: pnpm --filter hargent-react publish --provenance --access public --no-git-checks
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          NPM_CONFIG_PROVENANCE: "true"
+      - run: npm install -g npm@11  # trusted publishing needs npm 11.5.1 or later
+      - id: published
+        name: Is this version already on npm?
+        run: |
+          if npm view "hargent-react@$VERSION" version >/dev/null 2>&1; then
+            echo "hargent-react $VERSION is already on npm"
+            echo "yes=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.published.outputs.yes != 'true'
+        run: pnpm install --frozen-lockfile
+      - if: steps.published.outputs.yes != 'true'
+        run: pnpm --filter hargent-react build
+      # pnpm pack applies publishConfig (main, types and exports point to dist/); npm publishes with OIDC.
+      - if: steps.published.outputs.yes != 'true'
+        run: |
+          pnpm --filter hargent-react pack --pack-destination "$RUNNER_TEMP"
+          npm publish "$RUNNER_TEMP/hargent-react-$VERSION.tgz" --access public --provenance
 
   docker:
     needs: version
