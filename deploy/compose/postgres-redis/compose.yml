@@ -5,7 +5,7 @@
 
 services:
   hargent:                                    # API and UI, a worker and the scheduler
-    image: ghcr.io/dyeto/hargent:${HARGENT_VERSION:-0.1.0}
+    image: ghcr.io/dyeto/hargent:${HARGENT_VERSION:-0.1.1}
     env_file: [{path: .env, required: false}]
     ports: ["${HARGENT_PORT:-8000}:8000"]
     environment:

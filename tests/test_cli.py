@@ -1,4 +1,4 @@
-"""`hargent init`, `hargent db upgrade`, `hargent admin create-user`."""
+"""`hargent --version`, `init`, `db upgrade`, `admin create-user`."""
 
 from __future__ import annotations
 
@@ -14,6 +14,15 @@ from hargent.config.settings import Settings
 from tests.conftest import running
 
 PASSWORD = "correct-horse-battery"
+
+
+def test_version(capsys):
+    from hargent import __version__
+
+    with pytest.raises(SystemExit) as exit_:
+        main(["--version"])
+    assert exit_.value.code == 0
+    assert capsys.readouterr().out == f"hargent {__version__}\n"
 
 
 @pytest.fixture

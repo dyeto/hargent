@@ -113,7 +113,10 @@ async def _serve(app, host: str, port: int, demo_port: int | None) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
+    from hargent import __version__
+
     parser = argparse.ArgumentParser(prog="hargent")
+    parser.add_argument("--version", action="version", version=f"hargent {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
     for name, help_ in (("dev", "Run locally (SQLite, in-process executor)"), ("serve", "Run the server")):
         p = sub.add_parser(name, help=help_)
