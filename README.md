@@ -2,6 +2,7 @@
 
 Open-source agent harness: plug-and-play with any MCP server and model, or a fast framework for your own
 agents. A ready-to-run chat UI and API around LangGraph agents, with tool approvals and replaceable layers.
+[See on GitHub](https://github.com/dyeto/hargent).
 
 **Chat UI**
 
@@ -52,15 +53,16 @@ The React client for your own front end is `@hargent/react` on npm.
 
 ### Docker Compose
 
-`deploy/compose/` has one folder per setup, each a `compose.yml` and a `.env.example`:
+[deploy/compose](https://github.com/dyeto/hargent/tree/main/deploy/compose) has one folder per setup, each a
+`compose.yml` and a `.env.example`:
 
 | Folder | Runs | For |
 |---|---|---|
-| `sqlite` | one container: API, UI and the runs, SQLite in a volume | trying Hargent, a small team |
-| `postgres` | the API (which runs the runs) and Postgres | one server on a real database |
-| `postgres-redis` | the API, which also runs a worker and the scheduler, Postgres and Redis | one container now, several behind a load balancer later |
-| `workers` | the API (with the scheduler), two workers, Postgres and Redis | many or long runs, kept out of the API |
-| `workers-scheduler` | the API, two workers, the scheduler, Postgres and Redis | production, as the Helm chart runs it |
+| [sqlite](https://github.com/dyeto/hargent/tree/main/deploy/compose/sqlite) | one container: API, UI and the runs, SQLite in a volume | trying Hargent, a small team |
+| [postgres](https://github.com/dyeto/hargent/tree/main/deploy/compose/postgres) | the API (which runs the runs) and Postgres | one server on a real database |
+| [postgres-redis](https://github.com/dyeto/hargent/tree/main/deploy/compose/postgres-redis) | the API, which also runs a worker and the scheduler, Postgres and Redis | one container now, several behind a load balancer later |
+| [workers](https://github.com/dyeto/hargent/tree/main/deploy/compose/workers) | the API (with the scheduler), two workers, Postgres and Redis | many or long runs, kept out of the API |
+| [workers-scheduler](https://github.com/dyeto/hargent/tree/main/deploy/compose/workers-scheduler) | the API, two workers, the scheduler, Postgres and Redis | production, as the Helm chart runs it |
 
 For example, the `workers` setup:
 
@@ -172,10 +174,22 @@ uv run hargent serve --app main:app
 - `code_tools([...])` takes Python functions (name, docstring and type hints become the tool) and LangChain
   tools. A parameter `runtime: ToolRuntime` gives access to the run context (user, thread). They ask for
   approval only when listed in `approval=[...]`.
-- `builtin_tools` turns built-in tools on or off: `todos` (todo list) and `files` (`ls`, `read_file`,
-  `write_file`, `edit_file`, `delete`, `glob`, `grep`), each `True` (default), or a list of tool names.
-  `read_file` is always kept: large tool results are stored as files. `schedules` (off by default):
-  users make, list and pause their schedules by asking the agent; creating and pausing ask for approval.
+- `builtin_tools` turns the built-in tools (below) on or off: `todos`, `files` and `schedules`, each `True`,
+  `False` or a list of tool names. `read_file` is always kept: large tool results are stored as files.
+
+### Built-in tools
+
+Besides its own tools, an agent gets these; the todo list, the files and `task` come from Deep Agents. The
+files live in the chat's state, not on the server's disk.
+
+| Tool | Does | When | Asks first |
+|---|---|---|---|
+| `write_todos` | writes the plan shown in the chat | `builtin_tools.todos` (on) | no |
+| `ls`, `read_file`, `write_file`, `edit_file`, `delete`, `glob`, `grep` | the chat's files, large tool results and skills | `builtin_tools.files` (on) | no |
+| `task` | hands a task to a subagent | `subagents` | no |
+| `ask_user` | asks the user a question | `human_in_the_loop.ask_user` | no |
+| `load_toolset` | loads an MCP server's tools | toolsets (below) | no |
+| `create_schedule`, `list_schedules`, `update_schedule` | the user's schedules | `builtin_tools.schedules` (off) | creating and changing |
 
 ### Toolsets: tools loaded when needed
 
