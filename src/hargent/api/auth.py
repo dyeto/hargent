@@ -6,6 +6,7 @@ from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel
 
 from hargent.api.deps import CurrentPrincipal, services
+from hargent.ratelimit import client_ip
 
 
 class SetupRequest(BaseModel):
@@ -43,6 +44,7 @@ def build_auth_router(app_services) -> APIRouter:
 
     @router.post("/setup")
     async def setup(body: SetupRequest, request: Request, response: Response) -> dict:
+        await services(request).limits.sign_in_attempt("setup", client_ip(request))
         user = await services(request).auth.complete_setup(
             body.token, body.email, body.name, body.password, response
         )

@@ -25,6 +25,16 @@ class Settings(BaseSettings):
     # MCP servers added in the admin console may only use these hosts (comma-separated, globs
     # allowed, e.g. `mcp.example.com,*.internal.example.com`); empty: any host.
     mcp_allowed_hosts: str = ""
+    # MCP servers and model providers added in the admin console are refused when their host resolves to a
+    # private address (loopback, private networks, link-local, metadata), except these host names
+    # (comma-separated, globs allowed). In development this machine is allowed too.
+    private_hosts: str = ""
+    # Origins (comma-separated) of front ends on another domain allowed to call the API with cookies.
+    cors_origins: str = ""
+    # Message sends per user per minute, and password sign-in attempts per email and client IP per minute
+    # (0: no limit).
+    rate_limit_messages: int = 30
+    rate_limit_logins: int = 5
     # Plugin catalogs: folders or Git repositories with a marketplace.json (comma-separated).
     plugin_catalogs: str = ""
     # Tool results over this many tokens are stored as files (agents may set their own limit; 0: never).
@@ -110,6 +120,14 @@ class Settings(BaseSettings):
         return [h.strip().lower() for h in self.mcp_allowed_hosts.split(",") if h.strip()]
 
     @property
+    def private_host_list(self) -> list[str]:
+        return _items(self.private_hosts)
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [o.rstrip("/") for o in _items(self.cors_origins)]
+
+    @property
     def plugin_catalog_list(self) -> list[str]:
         return [c.strip() for c in self.plugin_catalogs.split(",") if c.strip()]
 
@@ -132,3 +150,7 @@ def database_url(url: str) -> str:
             "psycopg: start the URL with postgresql:// instead"
         )
     return url
+
+
+def _items(value: str) -> list[str]:
+    return [item.strip() for item in value.split(",") if item.strip()]

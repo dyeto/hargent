@@ -1,6 +1,7 @@
 import { HargentApiError } from "@hargent/react";
 import { ArrowLeft, Plus, X } from "lucide-react";
-import { type ReactNode, useEffect } from "react";
+import { type ReactNode, useEffect, useState } from "react";
+import { answerConfirm, type ConfirmRequest, onConfirm } from "../lib/confirm";
 import { go } from "../lib/router";
 import type { Source } from "./api";
 
@@ -240,6 +241,37 @@ export function Modal(props: { title: string; onClose: () => void; children: Rea
         {props.children}
       </div>
     </div>
+  );
+}
+
+/** The app's confirmation dialog, mounted once: `confirmAction()` opens it. */
+export function ConfirmDialog() {
+  const [request, setRequest] = useState<ConfirmRequest | null>(null);
+  useEffect(() => onConfirm(setRequest), []);
+  useEffect(() => {
+    if (!request) return;
+    // Escape cancels this dialog only, not a dialog under it.
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      answerConfirm(false);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [request]);
+  if (!request) return null;
+  return (
+    <Modal title={request.title} onClose={() => answerConfirm(false)}>
+      {request.message && <p className="text-sm text-zinc-600">{request.message}</p>}
+      <div className="mt-5 flex justify-end gap-2">
+        <button className={secondary} onClick={() => answerConfirm(false)}>
+          Cancel
+        </button>
+        <button autoFocus className={`${button} bg-red-600 text-white hover:bg-red-700`} onClick={() => answerConfirm(true)}>
+          {request.action}
+        </button>
+      </div>
+    </Modal>
   );
 }
 

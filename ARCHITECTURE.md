@@ -70,7 +70,7 @@ hargent/
 │   ├── packages/react/        # @hargent/react: runtime hook, SSE client, store, components
 │   ├── packages/embed/        # @hargent/embed: script-tag widget (shadow DOM)
 │   └── apps/chat/             # ChatGPT-like app, with settings at /settings
-├── deploy/                    # Dockerfile, docker-compose.yml, Helm chart
+├── deploy/                    # Dockerfile, compose/ (one folder per setup), Helm chart
 ├── examples/                  # custom LangGraph agent, skills and plugins (with an example catalog), …
 └── docs/
 ```
@@ -700,6 +700,7 @@ Every request  ──►  credential type selects one check
 **Hargent session** (issued after any login):
 - Browser: `HttpOnly`, `Secure`, `SameSite=Lax` session cookie + CSRF token.
 - SDK / embed widget: short-lived access JWT (15 min, signed by Hargent) + rotating refresh token, both bound to a `Session` record (revocable: logout, user disabled, admin "sign out everywhere").
+- A new password ends the user's other sessions (`SessionRepo.revoke_user`): changing one's own keeps the session it was changed from; a reset by an admin ends all of them (an admin resetting their own keeps their current one).
 
 **Request verification — dispatch by credential type, decided once:**
 
@@ -727,7 +728,7 @@ Every request  ──►  credential type selects one check
 ### 13.3 Authorization
 
 - **Roles**: `admin` (the admin sections of Settings, every agent) or none. Roles and groups are set in Hargent, not taken from the identity provider.
-- **Groups**: created by hand by admins; members are users.
+- **Groups**: created by hand by admins; members are users. A group in an agent's access cannot be deleted (the agent could open to everyone): the refusal names the agents.
 - **Agent access**: an agent is usable by everyone (default), or only by chosen groups and users (`AclEntry` with `use`).
 - **Threads**: private to their owner, who can share one by link: a read-only snapshot (`ShareLink`), opened by anyone signed in (by anyone with the link when `HARGENT_PUBLIC_SHARE` is on); deleting the link stops access.
 - Owners have full rights on their resources.
@@ -785,7 +786,7 @@ CRUD + test endpoints for: `agents` (+ versions, publish, `additions` for agents
 | `/compat/langgraph/*` | LangGraph SDK / Agent Protocol subset: assistants, threads, runs (stream, wait), state, history |
 | `/agui/{agent}` | AG-UI endpoint (`RunAgentInput` → SSE), using `ag-ui-protocol` models. `threadId` maps to a Hargent thread (created on first use); the server-side history is authoritative and only the new user message from `messages` is used; `resume[]` maps to inbox answers; frontend `tools[]` map to client tools; interrupts as `RUN_FINISHED{interrupt}`; `seq` in event metadata |
 | `/mcp` | Hargent agents exposed as MCP tools (streamable HTTP) |
-| `/healthz`, `/readyz`, `/metrics` | Operations |
+| `/healthz`, `/readyz`, `/metrics` | Operations: `/healthz` answers while the process runs; `/readyz` answers `200` when the database and, with `worker`, Redis answer (the checks of `hargent health`), else `503` with what failed |
 
 Errors use one envelope: `{"error": {"code": "thread_busy", "message": "...", "details": {...}}}`.
 
@@ -795,15 +796,26 @@ Errors use one envelope: `{"error": {"code": "thread_busy", "message": "...", "d
 
 ### 15.1 `@hargent/react`
 
-- `HargentProvider` (base URL, auth mode: cookie or token getter, theme, locale).
-- `useHargentRuntime(threadId)`:
-  - SSE client on `/threads/{id}/stream` with resume by `seq`.
-  - Reducer → per-thread store (messages, run status, inbox items, todos, subagents, usage).
-  - Exposed through assistant-ui `useExternalStoreRuntime`; thread sidebar through `useRemoteThreadListRuntime`.
-- Event → UI mapping: message/reasoning deltas → text/reasoning parts; tool events → tool-call parts (rendered by tool UIs or fallback); `inbox` items of kind `tool_approval` / `question` → assistant-ui `approval` on the tool-call part (approve / edit / reject); `mcp_auth` → connect card; todos/subagents → plan and subagent panels.
-- Components (copied from assistant-ui registry, owned in the repo): thread, thread list, composer with attachments, markdown + code highlighting, approval card, question form, MCP connect card, todo list, subagent list, cost meter.
-- Theme: CSS variables (tokens) + logo/name from tenant settings; component overrides by slot.
-- i18n: all strings through an i18n layer (default `en`, `fr`).
+The client the chat app is built on, published to npm (built to `dist/`, types included).
+
+- `HargentClient(baseUrl = "")`: the API (sign-in and setup, agents, threads, messages, runs, inbox answers,
+  connections to per-user MCP servers, schedules, shared chats) over the session cookie, with the
+  `x-csrf-token` header from the `hargent_csrf` cookie; failures are `HargentApiError` (`status`, `code`,
+  `message`, `details`).
+- `subscribeThread(url, onEvent, onStatus)`: the thread's SSE stream from a `seq`; the browser reconnects with
+  `Last-Event-ID`, so the stream resumes after the last event received.
+- Store: `fromHistory` builds a `ThreadState` from the history, the pending inbox items, the feedback and the
+  todos; `reduce(state, event)` applies each event (messages and reasoning, tool calls and results, inbox
+  items, todos, subagents, usage, run status); `pendingFor(state, toolCallId)` is the inbox item waiting on a
+  tool call.
+- `useHargentThread(client, threadId)`: loads the thread and follows its stream; returns `state`, the stream's
+  `connection` and `send`, `cancel`, `answer`, `cancelInbox`, `regenerate`, `edit`, `rate`.
+- `useHargentRuntime(state, { onSend, onCancel, onRegenerate })`: an assistant-ui `useExternalStoreRuntime`
+  over the state. Answers carry text, reasoning and tool-call parts; each turn's todos and usage are in
+  `message.metadata.custom` (`TurnInfo`).
+- The chat app renders on top of it: tool calls grouped per turn with their approvals (approve, edit, reject,
+  allow for the thread), subagents with their own tool calls, the todo list, questions answered from the
+  message box, MCP connect cards, markdown with code highlighting.
 
 ### 15.2 Apps
 
@@ -893,6 +905,16 @@ Tool settings:
 |---|---|---|
 | `HARGENT_TOOLSETS_THRESHOLD_TOKENS` | with an agent's `toolsets: auto`, its MCP tools are loaded when needed once their definitions take more (estimated as characters / 4) | `5000` |
 
+Security settings (see 19.3):
+
+| Setting | Values | Default |
+|---|---|---|
+| `HARGENT_CORS_ORIGINS` | origins of front ends on another domain that may call the API with cookies (comma-separated) | none |
+| `HARGENT_RATE_LIMIT_MESSAGES` | message sends per user per minute (`0`: no limit) | `30` |
+| `HARGENT_RATE_LIMIT_LOGINS` | password sign-in attempts per email and client IP per minute, and `/setup` attempts per client IP (`0`: no limit) | `5` |
+| `HARGENT_PRIVATE_HOSTS` | host names that MCP servers and model providers added in the admin console may use at private addresses (comma-separated, globs allowed) | none |
+| `HARGENT_MCP_ALLOWED_HOSTS` | hosts MCP servers added in the admin console may use (comma-separated, globs allowed) | any |
+
 `postgresql://`, `postgres://` and `postgresql+psycopg://` are accepted; another driver (`postgresql+asyncpg://`)
 stops startup with the URL to use. Optional extras: `hargent[postgres]` (psycopg, psycopg-pool,
 `langgraph-checkpoint-postgres`) and `hargent[redis]`; the Docker image installs both.
@@ -959,11 +981,13 @@ Deployment values and secrets come from environment variables at run time.
 
 | Mode | Components |
 |---|---|
-| **Local** (`hargent dev` or compose profile `lite`) | 1 container: API + UI + in-process executor + SQLite; optional Docker sandbox |
-| **Standard** (compose profile `standard`) | `api` (API + UI), `worker` (2 replicas), `scheduler`, `postgres`, `redis`; optional `sandbox-runner`, `litellm` and an OTLP backend |
+| **Local** (`hargent dev` or `deploy/compose/sqlite`) | 1 container: API + UI + in-process executor + SQLite; optional Docker sandbox |
+| **Standard** (`deploy/compose/workers-scheduler`) | `api` (API + UI), `worker` (2 replicas), `scheduler`, `postgres`, `redis`; optional `sandbox-runner`, `litellm` and an OTLP backend |
 | **Kubernetes** (Helm, `deploy/helm/hargent`) | API (HPA on CPU), workers (HPA on CPU, or KEDA on the Redis queue length), scheduler (1 replica), external Postgres/Redis, sandboxes as Kubernetes pods (`kubernetes` sandbox provider) |
 
-**Helm chart**: Deployments `api`, `worker` and `scheduler` (`scheduler.enabled=false` sets `HARGENT_SCHEDULER_IN_API=true` on the API instead); a `hargent db upgrade` Job as a pre-install and pre-upgrade hook, with pods on `HARGENT_AUTO_MIGRATE=false`; `existingSecret` given to every pod as environment variables (`HARGENT_SECRET_KEY`, `HARGENT_DATABASE_URL`, `HARGENT_REDIS_URL`, provider keys); `hargent.yaml` as a ConfigMap (`config`, or `existingConfigMap`); Service and Ingress; `HARGENT_ENV=production`. Probes: `/healthz` for the API, `hargent health` as an exec probe for workers and the scheduler. Worker pods get `terminationGracePeriodSeconds` 45, longer than `HARGENT_WORKER_DRAIN_S`. The KEDA `ScaledObject` scales workers on `{prefix}:runs`, reading the Redis address from the Secret. Pods run as uid 1000 without privilege escalation.
+**Docker Compose**: `deploy/compose/` has one folder per combination of executor, database and processes (table below), each a `compose.yml` and a `.env.example`: `sqlite`, `postgres`, `postgres-redis`, `workers`, `workers-scheduler`. They run the published image `ghcr.io/dyeto/hargent` at a fixed version (`HARGENT_VERSION`, checked against the release tag), with no configuration file: models, MCP servers and agents are added in Settings, or a commented volume mounts a `hargent.yaml`.
+
+**Helm chart**: Deployments `api`, `worker` and `scheduler` (`scheduler.enabled=false` sets `HARGENT_SCHEDULER_IN_API=true` on the API instead); a `hargent db upgrade` Job as a pre-install and pre-upgrade hook, with pods on `HARGENT_AUTO_MIGRATE=false`; `existingSecret` given to every pod as environment variables (`HARGENT_SECRET_KEY`, `HARGENT_DATABASE_URL`, `HARGENT_REDIS_URL`, provider keys); `hargent.yaml` as a ConfigMap (`config`, or `existingConfigMap`); Service and Ingress; `HARGENT_ENV=production`. Probes: `/readyz` (readiness) and `/healthz` (liveness) for the API, `hargent health` as an exec probe for workers and the scheduler. Worker pods get `terminationGracePeriodSeconds` 45, longer than `HARGENT_WORKER_DRAIN_S`. The KEDA `ScaledObject` scales workers on `{prefix}:runs`, reading the Redis address from the Secret. Pods run as uid 1000 without privilege escalation.
 
 **`hargent health`**: exits 0 when the database answers, and Redis too with `worker`; 1 otherwise, with the reason on stderr. Compose and Helm use it to check workers and the scheduler.
 
@@ -975,10 +999,11 @@ Startup checks: migrations applied (auto-run unless `HARGENT_AUTO_MIGRATE=false`
 
 | Setup | `HARGENT_EXECUTOR` | Database | Redis | API processes | Workers | Scheduler |
 |---|---|---|---|---|---|---|
-| Development, trying Hargent (`hargent dev`, compose `lite`) | `local` | SQLite | no | 1 | none: runs in the API | in the API |
-| One server on Postgres | `local` | Postgres | no | 1 | none: runs in the API | in the API |
-| One container that can grow | `worker` + `HARGENT_WORKER_IN_API=true` + `HARGENT_SCHEDULER_IN_API=true` | Postgres | yes | 1 or more | in each API process, more with `hargent worker` | in the API processes (one at a time) |
-| Production (compose `standard`, Helm) | `worker` | Postgres | yes | 1, or 2+ for no downtime and many users | `hargent worker`, as many as the load needs | `hargent scheduler` (1, or 2 for a quick takeover) |
+| Development, trying Hargent (`hargent dev`, `deploy/compose/sqlite`) | `local` | SQLite | no | 1 | none: runs in the API | in the API |
+| One server on Postgres (`deploy/compose/postgres`) | `local` | Postgres | no | 1 | none: runs in the API | in the API |
+| One container that can grow (`deploy/compose/postgres-redis`) | `worker` + `HARGENT_WORKER_IN_API=true` + `HARGENT_SCHEDULER_IN_API=true` | Postgres | yes | 1 or more | in each API process, more with `hargent worker` | in the API processes (one at a time) |
+| One API process and workers (`deploy/compose/workers`) | `worker` + `HARGENT_SCHEDULER_IN_API=true` | Postgres | yes | 1 | `hargent worker`, as many as the load needs | in the API process |
+| Production (`deploy/compose/workers-scheduler`, Helm) | `worker` | Postgres | yes | 1, or 2+ for no downtime and many users | `hargent worker`, as many as the load needs | `hargent scheduler` (1, or 2 for a quick takeover) |
 
 Rules, checked at startup:
 - **`local`**: the API process runs the runs itself, so there is **one API process**: it marks runs left `pending` or `running` failed when it starts, and the stop button reaches the runs of that process. `local` uses SQLite or Postgres and not Redis: with `HARGENT_REDIS_URL` set, the log warns that Redis is not used.
@@ -988,7 +1013,7 @@ Rules, checked at startup:
 - `hargent worker` needs `worker`: with `local` there is no queue to take runs from.
 - **`HARGENT_SCHEDULER_IN_API`**: with `local` the scheduler always runs in the API process (`false` is refused, and so is `hargent scheduler`); with `worker` it runs in `hargent scheduler` unless set to `true`. The leader lock lets one process at a time run it (8.4).
 
-**Processes**: `hargent serve --app main:app` serves the API and UI; with `worker` it submits runs to Redis and runs none itself (unless `HARGENT_WORKER_IN_API=true`). `hargent worker --app main:app [--concurrency N]` builds the same `Hargent(...)` (same code agents and graphs) and runs runs without serving HTTP; `SIGTERM` drains it (8.3). In compose, workers get a `stop_grace_period` longer than `HARGENT_WORKER_DRAIN_S`. `hargent scheduler --app main:app` builds it too and runs the scheduler (8.4); compose `standard` runs it as the `scheduler` service; the `workers-docker` example runs it in the API process (`HARGENT_SCHEDULER_IN_API=true`).
+**Processes**: `hargent serve --app main:app` serves the API and UI; with `worker` it submits runs to Redis and runs none itself (unless `HARGENT_WORKER_IN_API=true`). `hargent worker --app main:app [--concurrency N]` builds the same `Hargent(...)` (same code agents and graphs) and runs runs without serving HTTP; `SIGTERM` drains it (8.3). In compose, workers get a `stop_grace_period` longer than `HARGENT_WORKER_DRAIN_S`. `hargent scheduler --app main:app` builds it too and runs the scheduler (8.4); `deploy/compose/workers-scheduler` runs it as the `hargent-scheduler` service; `deploy/compose/workers` runs it in the API process (`HARGENT_SCHEDULER_IN_API=true`).
 
 **Admin changes reach every process.** Agents, MCP servers, model providers, skills, plugins and agent additions live in each process's memory. After each successful admin change, the process that made it increments `config_version` (`system_values`) and publishes it on `{prefix}:config`; every process that sees a newer version reloads that configuration from the database (removed entries disappear). Workers check the version before each run and every process checks it after reconnecting to Redis, so a missed message never leaves a process on an old configuration.
 
@@ -1034,15 +1059,17 @@ Rules, checked at startup:
 
 ### 19.3 Security
 - Secrets sealed with `SecretBox` (local AES-GCM key by default; KMS/Vault providers); masked previews in API responses; sending a masked value on update keeps the stored secret.
-- MCP hardening from 11.1; SSRF-safe HTTP client for OAuth discovery and user-provided URLs (blocks private ranges unless allow-listed).
+- MCP hardening from 11.1. URLs an admin typed go through a safe HTTP client (`hargent.net.AddressGuard`): MCP servers added in the admin console or by a plugin (connections, tool lists, OAuth discovery and token calls) and the *Test* of model providers added there. It resolves the host, refuses loopback, private, link-local (the cloud metadata address `169.254.169.254`), reserved and multicast addresses, and connects to the address it checked; redirects are checked the same way. `HARGENT_PRIVATE_HOSTS` lists host names that may resolve to private addresses (an internal MCP server, a Compose service); in development this machine is allowed too. A refused address fails like an unreachable server, with the reason in the logs. Servers and providers from code or `hargent.yaml` are trusted. The admin URL check (`https`, `HARGENT_MCP_ALLOWED_HOSTS`) reads the URL; the safe client checks where it resolves.
 - Sandbox: no network by default, CPU/memory/time limits, per-thread workspace.
-- CSRF protection for cookie sessions; CORS allow-list; rate limits per principal (configurable).
+- CSRF protection for cookie sessions. CORS: `HARGENT_CORS_ORIGINS` (or `cors_origins` in `hargent.yaml`) lists the origins of front ends on another domain that may call the API with cookies; none by default, since the UI is served by the same origin.
+- Rate limits: message sends (new chat with a message, new run, edit, regenerate) per user, `HARGENT_RATE_LIMIT_MESSAGES` a minute (30); password sign-in attempts per email and client IP, and `/setup` attempts per client IP, `HARGENT_RATE_LIMIT_LOGINS` a minute (5). Over the limit: `429`, code `rate_limited`, with `Retry-After`. A fixed one-minute window, counted in memory with `local` and in Redis (`INCR` with expiry) with `worker`, so every process shares the count; `0` turns a limit off.
 - Prompt-injection posture: tool approvals for write/destructive tools by default; tool results marked as untrusted in instructions.
 
 ### 19.4 Testing
 - **Contract suites** for every interface (repositories on SQLite and Postgres, EventBus in-process and Redis, executors local and worker, checkpoints in memory, SQLite and Postgres, token store, sandbox), in `hargent.testing.contracts`.
 - **Backends**: the suite runs on SQLite by default. With `HARGENT_TEST_DATABASE_URL` and `HARGENT_TEST_REDIS_URL` set (`docker compose -f deploy/compose.test.yml up -d --wait`), the whole suite runs on Postgres + Redis with the worker executor and a second worker process, plus the worker tests (a worker killed mid-run, shutdown hand-back, cancel, streams and admin changes across processes).
 - **Fake chat model** with scripted messages and tool calls (`hargent.testing.FakeChatModel`) for deterministic runtime tests.
+- **CI** (`.github/workflows/ci.yml`, every pull request and push to `main`): ruff, the suite on SQLite and on Postgres + Redis (`deploy/compose.test.yml`), the UI's typecheck, vitest and build, and the Docker build. **Release** (`release.yml`, a `v*` tag matching `pyproject.toml` and `@hargent/react`): the wheel and sdist with the chat UI built in, to PyPI by trusted publishing; `@hargent/react` (built to `dist/`) to npm with provenance; `ghcr.io/dyeto/hargent:<version>` and `:latest` for linux/amd64 and arm64; a GitHub release with generated notes.
 - **Mock MCP servers** (in-process FastMCP) for tool, OAuth and approval flows.
 - API tests per surface; AG-UI adapter checked against AG-UI conformance fixtures; LangGraph compat checked with the official SDK client.
 - UI: component tests + Playwright end-to-end against `hargent dev` with the fake model.

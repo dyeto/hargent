@@ -1,0 +1,138 @@
+# A version tag (v0.1.0) publishes Hargent: the Python package on PyPI (with the chat UI built in),
+# @hargent/react on npm, the Docker image on ghcr.io (amd64 and arm64) and a GitHub release.
+#
+# Set up once: PyPI trusted publisher for this repository (workflow release.yml, environment pypi), the npm
+# scope @hargent and the repository secret NPM_TOKEN (an npm automation token).
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: check
+        name: The tag matches every version in the repository
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          python_version=$(python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")
+          npm_version=$(node -p "require('./ui/packages/react/package.json').version")
+          chart_version=$(sed -n 's/^appVersion: *"\(.*\)"/\1/p' deploy/helm/hargent/Chart.yaml)
+          echo "tag $version, pyproject.toml $python_version, @hargent/react $npm_version, Helm $chart_version"
+          failed=0
+          if [ "$version" != "$python_version" ] || [ "$version" != "$npm_version" ] || [ "$version" != "$chart_version" ]; then
+            echo "::error::The tag does not match pyproject.toml, ui/packages/react/package.json or the chart's appVersion"
+            failed=1
+          fi
+          for f in deploy/compose/*/compose.yml deploy/compose/*/.env.example; do
+            if ! grep -qE "(HARGENT_VERSION:-|HARGENT_VERSION=)$version\b" "$f"; then
+              echo "::error file=$f::HARGENT_VERSION is not $version"
+              failed=1
+            fi
+          done
+          [ "$failed" = 0 ] || exit 1
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  python-build:
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with: {package_json_file: ui/package.json}
+      - uses: actions/setup-node@v4
+        with: {node-version: 22, cache: pnpm, cache-dependency-path: ui/pnpm-lock.yaml}
+      - name: Build the chat UI into src/hargent/static
+        working-directory: ui
+        run: pnpm install --frozen-lockfile && pnpm build
+      - uses: astral-sh/setup-uv@v6
+        with: {python-version: "3.13"}
+      - run: uv build
+      - uses: actions/upload-artifact@v4
+        with: {name: dist, path: dist/}
+
+  pypi:
+    needs: python-build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write  # trusted publishing
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {name: dist, path: dist/}
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  npm:
+    needs: version
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write  # provenance
+    defaults:
+      run: {working-directory: ui}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with: {package_json_file: ui/package.json}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+          registry-url: https://registry.npmjs.org
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @hargent/react build
+      - run: pnpm --filter @hargent/react publish --provenance --access public --no-git-checks
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_CONFIG_PROVENANCE: "true"
+
+  docker:
+    needs: version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository }}:${{ needs.version.outputs.version }}
+            ghcr.io/${{ github.repository }}:latest
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.version.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  github-release:
+    needs: [pypi, npm, docker]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {name: dist, path: dist/}
+      - name: Release with the notes of the changes since the last tag
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

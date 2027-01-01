@@ -1,9 +1,9 @@
 # Hargent: the API (and chat UI), workers that run the runs, and the scheduler. Postgres and Redis are
 # external: their URLs and the secret key come from `existingSecret`.
 
-# The image built from deploy/Dockerfile, pushed to a registry your cluster pulls from.
+# The published image, or one built from deploy/Dockerfile and pushed to a registry your cluster pulls from.
 image:
-  repository: ""
+  repository: ghcr.io/dyeto/hargent
   tag: ""                       # default: the chart's appVersion
   pullPolicy: IfNotPresent
 imagePullSecrets: []
@@ -94,7 +94,8 @@ securityContext:
   allowPrivilegeEscalation: false
   capabilities: {drop: [ALL]}
 
-# Checks: /healthz for the API; `hargent health` (database and Redis answer) for workers and the scheduler.
+# Checks: /readyz (database and Redis answer) and /healthz for the API; `hargent health` (the same checks) for
+# workers and the scheduler.
 probes:
   periodSeconds: 30
   timeoutSeconds: 15

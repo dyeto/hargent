@@ -21,7 +21,7 @@ app.kubernetes.io/component: {{ .component }}
 {{- end -}}
 
 {{- define "hargent.image" -}}
-{{ required "image.repository: the image built from deploy/Dockerfile" .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}
+{{ required "image.repository" .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}
 {{- end -}}
 
 {{- define "hargent.secret" -}}

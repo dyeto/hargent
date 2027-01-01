@@ -120,6 +120,7 @@ class HargentConfig(_Strict):
     plugins: PluginsConfig = Field(default_factory=PluginsConfig)
     executor: ExecutorConfig = Field(default_factory=ExecutorConfig)
     schedules: SchedulesConfig = Field(default_factory=SchedulesConfig)
+    cors_origins: list[str] = Field(default_factory=list)  # front ends on another domain
 
     def build_agents(self) -> list[Agent]:
         return [a.to_agent() for a in self.agents]

@@ -259,6 +259,8 @@ class SessionPool:
 async def _streams(server: McpServer, auth: httpx.Auth | None = None, errors: _Errors | None = None):
     """Read and write streams for the server's transport; HTTP errors are kept in `errors`."""
     hooks = {"response": [errors.on_response]} if errors else {}
+    guard = server.address_guard
+    transport = guard.transport() if guard is not None else None
     if server.transport == "stdio":
         params = StdioServerParameters(
             command=server.command or "", args=server.args, env=server.env, cwd=server.cwd
@@ -269,7 +271,12 @@ async def _streams(server: McpServer, auth: httpx.Auth | None = None, errors: _E
 
         def client(headers=None, timeout=None, auth=None) -> httpx.AsyncClient:
             return httpx.AsyncClient(
-                headers=headers, timeout=timeout, auth=auth, follow_redirects=True, event_hooks=hooks
+                headers=headers,
+                timeout=timeout,
+                auth=auth,
+                follow_redirects=True,
+                event_hooks=hooks,
+                transport=transport,
             )
 
         async with sse_client(
@@ -285,7 +292,12 @@ async def _streams(server: McpServer, auth: httpx.Auth | None = None, errors: _E
         timeout = httpx.Timeout(server.timeout_s, read=server.sse_read_timeout_s)
         async with (
             httpx.AsyncClient(
-                headers=server.headers, timeout=timeout, follow_redirects=True, auth=auth, event_hooks=hooks
+                headers=server.headers,
+                timeout=timeout,
+                follow_redirects=True,
+                auth=auth,
+                event_hooks=hooks,
+                transport=transport,
             ) as http,
             streamable_http_client(server.url or "", http_client=http) as (read, write, _),
         ):

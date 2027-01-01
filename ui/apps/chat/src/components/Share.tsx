@@ -85,6 +85,9 @@ export function ShareDialog({ threadId, title, onClose }: { threadId: string; ti
             <p className="mb-4 text-sm text-zinc-600">
               {who} can read this chat as it is now. Messages sent later are not shared until you update the link.
             </p>
+            <p className="mb-4 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
+              The link shows tool results too, such as tickets, files or records the agent read for you.
+            </p>
             <button className={`${button} flex items-center gap-1.5 bg-zinc-900 text-white hover:bg-zinc-700`} disabled={busy} onClick={() => act(() => client.share(threadId))}>
               <Link2 className="size-4" /> Create link
             </button>

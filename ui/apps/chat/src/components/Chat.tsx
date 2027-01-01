@@ -13,6 +13,7 @@ const isNarrow = () => window.matchMedia("(max-width: 767px)").matches;
 
 export function Chat({ onSignOut }: { onSignOut: () => void }) {
   const [agents, setAgents] = useState<AgentInfo[]>([]);
+  const [agentsLoaded, setAgentsLoaded] = useState(false);
   const [agent, setAgent] = useState<string>("");
   const [threads, setThreads] = useState<Thread[]>([]);
   const [showArchived, setShowArchived] = useState(false);
@@ -35,6 +36,7 @@ export function Chat({ onSignOut }: { onSignOut: () => void }) {
   useEffect(() => {
     void client.agents().then((list) => {
       setAgents(list);
+      setAgentsLoaded(true);
       setAgent((a) => a || list[0]?.name || "");
     });
     void client.me().then(setMe);
@@ -207,6 +209,7 @@ export function Chat({ onSignOut }: { onSignOut: () => void }) {
               key={current ?? "new"}
               threadId={current}
               agents={agents}
+              agentsLoaded={agentsLoaded}
               agent={agent}
               onAgentChange={setAgent}
               onCreated={created}

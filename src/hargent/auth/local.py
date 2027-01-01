@@ -11,6 +11,7 @@ from hargent.auth.passwords import verify_password
 from hargent.domain.errors import Unauthenticated
 from hargent.domain.models import ExternalIdentity
 from hargent.interfaces.repositories import Repositories
+from hargent.ratelimit import client_ip
 
 
 class LocalCredentials(BaseModel):
@@ -38,6 +39,7 @@ class LocalLogin:
 
     async def complete(self, request: Request) -> ExternalIdentity:
         creds = LocalCredentials.model_validate(await request.json())
+        await request.app.state.hargent.limits.sign_in_attempt(creds.email, client_ip(request))
         repos: Repositories = request.app.state.hargent.repos
         user = await repos.users.get_by_email(creds.email)
         if user is None or user.disabled or not verify_password(creds.password, user.password_hash):

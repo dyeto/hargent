@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { confirmAction } from "../lib/confirm";
 import { admin, type Group } from "./api";
 import { type Choice, personChoice, SearchPicker, searchUsers } from "./Pickers";
 import { danger, ErrorText, Field, input, List, message, Modal, PageHeader, primary, Row, secondary } from "./ui";
@@ -124,7 +125,7 @@ function GroupModal({ draft: initial, onClose, onSaved }: { draft: Draft; onClos
           <button
             className={danger}
             disabled={busy}
-            onClick={() => confirm(`Delete group '${draft.name}'? It leaves the agents it gives access to.`) && act(() => admin.deleteGroup(draft.id!))}
+            onClick={async () => (await confirmAction({ title: `Delete group '${draft.name}'?`, action: "Delete" })) && act(() => admin.deleteGroup(draft.id!))}
           >
             Delete
           </button>

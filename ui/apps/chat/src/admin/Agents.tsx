@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { confirmAction } from "../lib/confirm";
 import { go } from "../lib/router";
 import { AgentAccess } from "./Access";
 import { AgentSkills } from "./AgentSkills";
@@ -403,7 +404,7 @@ export function AgentForm({ name }: { name?: string }) {
                 className={danger}
                 disabled={busy}
                 onClick={async () => {
-                  if (!confirm(`Delete agent '${name}'?`)) return;
+                  if (!(await confirmAction({ title: `Delete agent '${name}'?`, action: "Delete" }))) return;
                   try {
                     await admin.deleteAgent(name);
                     go("/settings/agents");

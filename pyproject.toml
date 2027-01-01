@@ -1,6 +1,6 @@
 [project]
 name = "hargent"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "Open-source agent harness: ready-to-run chat + admin, pluggable layers, LangGraph inside."
 readme = "README.md"
 license = "Apache-2.0"
@@ -51,6 +51,9 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/hargent"]
 artifacts = ["src/hargent/static"]  # the built chat UI (git-ignored, built by `pnpm --dir ui build`)
+
+[tool.hatch.build.targets.sdist]
+artifacts = ["src/hargent/static"]
 
 [tool.ruff]
 line-length = 110

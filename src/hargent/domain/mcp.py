@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 from hargent.domain.ids import as_utc
+
+if TYPE_CHECKING:
+    from hargent.net import AddressGuard
 
 
 class ConnectionScope(BaseModel):
@@ -78,6 +81,8 @@ class McpServer(BaseModel):
     timeout_s: float = 30.0
     sse_read_timeout_s: float = 300.0
     version: int = 1
+    # Servers added in the admin console (or by a plugin): every connection's address is checked.
+    _guard: AddressGuard | None = PrivateAttr(default=None)
 
     @model_validator(mode="after")
     def _endpoint(self) -> McpServer:
@@ -93,6 +98,15 @@ class McpServer(BaseModel):
     @property
     def id(self) -> str:
         return self.name
+
+    @property
+    def address_guard(self) -> AddressGuard | None:
+        return self._guard
+
+    def guarded(self, guard: AddressGuard | None) -> McpServer:
+        """This server, with `guard` checking the addresses it connects to."""
+        self._guard = guard
+        return self
 
     @property
     def scope_kind(self) -> Literal["app", "user"]:

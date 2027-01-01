@@ -1,5 +1,6 @@
 import { HargentApiError } from "@hargent/react";
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import { ConfirmDialog } from "./admin/ui";
 import { client } from "./client";
 import { Chat } from "./components/Chat";
 import { ChoosePassword, Login, Setup } from "./components/Auth";
@@ -16,7 +17,12 @@ export function App() {
   const path = usePath();
   // A chat shared by link handles its own sign-in (public links need none).
   if (path.startsWith("/s/")) return <SharedChat token={decodeURIComponent(path.slice(3))} />;
-  return <Signed path={path} />;
+  return (
+    <>
+      <Signed path={path} />
+      <ConfirmDialog />
+    </>
+  );
 }
 
 function Signed({ path }: { path: string }) {

@@ -62,6 +62,13 @@ class SessionManager:
         response.delete_cookie(SESSION_COOKIE, path="/")
         response.delete_cookie(CSRF_COOKIE, path="/")
 
+    async def end_others(self, request: Request, user_id: str) -> None:
+        """End the user's sessions, except this request's (when it is theirs)."""
+        token = request.cookies.get(SESSION_COOKIE)
+        await self.repos.sessions.revoke_user(
+            user_id, keep=hash_token(token, self.secret_key) if token else None
+        )
+
     async def principal(self, request: Request) -> Principal | None:
         """Dispatch by credential type (13.1). Returns None when no credential is present."""
         if request.headers.get("authorization"):

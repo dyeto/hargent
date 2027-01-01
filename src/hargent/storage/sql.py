@@ -195,6 +195,14 @@ class SqlSessionRepo(_Repo):
                 .values(revoked_at=utcnow())
             )
 
+    async def revoke_user(self, user_id: str, *, keep: str | None = None) -> None:
+        c = t.AuthSession
+        where = [c.tenant_id == self.tenant_id, c.user_id == user_id, c.revoked_at.is_(None)]
+        if keep is not None:
+            where.append(c.token_hash != keep)
+        async with self.uow.session() as s:
+            await s.execute(update(c).where(*where).values(revoked_at=utcnow()))
+
 
 class SqlThreadRepo(_Repo):
     async def create(

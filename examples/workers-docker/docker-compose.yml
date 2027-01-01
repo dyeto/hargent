@@ -12,6 +12,7 @@ x-hargent: &hargent
     HARGENT_EXECUTOR: worker
     HARGENT_SCHEDULER_IN_API: ${HARGENT_SCHEDULER_IN_API:-true}   # the API process starts the schedules' runs
     HARGENT_SECRET_KEY: ${HARGENT_SECRET_KEY:?set HARGENT_SECRET_KEY in .env}
+    HARGENT_PRIVATE_HOSTS: ${HARGENT_PRIVATE_HOSTS:-demo-mcp}   # MCP servers added in the admin console may use these
     OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
     OPENROUTER_MODEL: ${OPENROUTER_MODEL:-openrouter/free}
     GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}

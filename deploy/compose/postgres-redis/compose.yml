@@ -1,0 +1,51 @@
+# Hargent on Postgres and Redis: each API process also runs a worker and the scheduler. More API processes
+# (behind a load balancer) share the runs through Redis.
+# cp .env.example .env (set the secrets), then: docker compose up -d
+# The setup token of the first start: docker compose logs hargent | grep -A4 "first-run setup"
+
+services:
+  hargent:                                    # API and UI, a worker and the scheduler
+    image: ghcr.io/dyeto/hargent:${HARGENT_VERSION:-0.1.0}
+    env_file: [{path: .env, required: false}]
+    ports: ["${HARGENT_PORT:-8000}:8000"]
+    environment:
+      HARGENT_DATABASE_URL: postgresql://hargent:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/hargent
+      HARGENT_SECRET_KEY: ${HARGENT_SECRET_KEY:?set HARGENT_SECRET_KEY in .env}
+      HARGENT_REDIS_URL: redis://redis:6379/0
+      HARGENT_EXECUTOR: worker
+      HARGENT_WORKER_IN_API: "true"
+      HARGENT_SCHEDULER_IN_API: "true"
+    # volumes:                                # models, MCP servers and agents in a file (else in Settings)
+    #   - ./hargent.yaml:/app/hargent.yaml:ro
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: hargent
+      POSTGRES_DB: hargent
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes: [postgres-data:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hargent -d hargent"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:7
+    volumes: [redis-data:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+volumes:
+  postgres-data:
+  redis-data:

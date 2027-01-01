@@ -3,6 +3,7 @@ import { ExternalLink, MessageSquare, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { client } from "../client";
 import { CopyLink, shareUrl } from "../components/Share";
+import { confirmAction } from "../lib/confirm";
 import { go } from "../lib/router";
 import { ErrorText, List, message, PageHeader } from "./ui";
 
@@ -46,7 +47,7 @@ export function SharedLinks() {
                 aria-label="Delete link"
                 title="Delete link"
                 onClick={async () => {
-                  if (!confirm(`Stop sharing '${s.title}'? The link will no longer open.`)) return;
+                  if (!(await confirmAction({ title: `Stop sharing '${s.title}'?`, message: "The link will no longer open.", action: "Stop sharing" }))) return;
                   try {
                     await client.unshare(s.thread_id);
                     await reload();

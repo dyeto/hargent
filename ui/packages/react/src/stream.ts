@@ -1,4 +1,4 @@
-import type { HargentEvent } from "./types";
+import type { HargentEvent } from "./types.js";
 
 /**
  * Subscribe to a thread's events from cursor `since`. The browser reconnects by itself and

@@ -1,0 +1,34 @@
+# Hargent on Postgres: one API process (API, UI, the runs and the schedules).
+# cp .env.example .env (set the secrets), then: docker compose up -d
+# The setup token of the first start: docker compose logs hargent | grep -A4 "first-run setup"
+
+services:
+  hargent:                                    # API and UI; runs the runs and the schedules
+    image: ghcr.io/dyeto/hargent:${HARGENT_VERSION:-0.1.0}
+    env_file: [{path: .env, required: false}]
+    ports: ["${HARGENT_PORT:-8000}:8000"]
+    environment:
+      HARGENT_DATABASE_URL: postgresql://hargent:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/hargent
+      HARGENT_SECRET_KEY: ${HARGENT_SECRET_KEY:?set HARGENT_SECRET_KEY in .env}
+    # volumes:                                # models, MCP servers and agents in a file (else in Settings)
+    #   - ./hargent.yaml:/app/hargent.yaml:ro
+    depends_on:
+      postgres: {condition: service_healthy}
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: hargent
+      POSTGRES_DB: hargent
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes: [postgres-data:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hargent -d hargent"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+volumes:
+  postgres-data:

@@ -75,11 +75,15 @@ async def test_agent_access(make_app):
         assert r.status_code == 403
         assert await agent_names(bob) == ["general", "finance", "hr"]
 
-        # "Only" needs someone; deleting a group removes it from access lists.
+        # "Only" needs someone; a group in an agent's access cannot be deleted (the agent would open to
+        # everyone) until it leaves that access.
         r = await api.put("/api/admin/agents/general/access", {"everyone": False})
         assert r.json()["error"]["code"] == "access_empty"
+        r = await api.delete(f"/api/admin/groups/{finance['id']}")
+        assert r.status_code == 409 and r.json()["error"]["details"] == {"agents": ["finance"]}
+        assert "finance" in r.json()["error"]["message"]
+        await api.put("/api/admin/agents/finance/access", {"everyone": True})
         assert (await api.delete(f"/api/admin/groups/{finance['id']}")).status_code == 204
-        assert (await api.get("/api/admin/agents/finance")).json()["agent"]["access"]["everyone"]
         await api.put("/api/admin/agents/hr/access", {"everyone": True})
         assert await agent_names(ann) == ["general", "finance", "hr"]
 

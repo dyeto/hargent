@@ -237,4 +237,7 @@ async def create_user(body: UserCreate, request: Request, _: Admin) -> dict[str,
 
 @router.patch("/users/{user_id}")
 async def update_user(user_id: str, body: UserUpdate, request: Request, p: Admin) -> dict[str, Any]:
-    return {"user": await admin(request).update_user(p, user_id, body)}
+    user = await admin(request).update_user(p, user_id, body)
+    if body.password is not None:  # a new password ends the user's sessions (the admin's own stays)
+        await services(request).sessions.end_others(request, user_id)
+    return {"user": user}

@@ -53,6 +53,7 @@ from hargent.mcp.catalog import McpToolCatalog
 from hargent.mcp.errors import McpAuthRequired
 from hargent.mcp.pool import SessionPool
 from hargent.mcp.provider import McpToolProvider
+from hargent.net import AddressGuard
 from hargent.runtime.models import DefaultModelProvider
 from hargent.runtime.registry import AgentRegistry
 from hargent.skills.library import SkillLibrary
@@ -87,6 +88,8 @@ class AdminService:
         self.declared = declared  # kind → name → "code" | "file"
         self.skills = skills
         self.plugin_servers: set[str] = set()  # MCP servers installed by plugins (read-only)
+        # Checks the addresses of the MCP servers and model providers added here.
+        self.guard = AddressGuard(settings.private_host_list, allow_loopback=settings.env == "development")
         agents.load_spec = repos.agents.spec
 
     # --- startup ---------------------------------------------------------------------------------
@@ -241,7 +244,7 @@ class AdminService:
         config = self._provider_config(data, self._provider(current) if current else None)
         key = config.api_key.get_secret_value() if config.api_key else None
         try:
-            async with httpx.AsyncClient(timeout=TEST_TIMEOUT_S, headers=config.headers) as http:
+            async with self.guard.client(timeout=TEST_TIMEOUT_S, headers=config.headers) as http:
                 if config.type == "anthropic":
                     base = (config.base_url or "https://api.anthropic.com").rstrip("/")
                     r = await http.get(
@@ -351,7 +354,7 @@ class AdminService:
             if _sign_in(self._server(current)) != _sign_in(server):
                 await self.repos.credentials.delete_server(server.name)
                 await self.repos.oauth_clients.delete(server.name)
-        await self.mcp.put(server.model_copy(update={"version": stored.version}))
+        await self.mcp.put(server.model_copy(update={"version": stored.version}).guarded(self.guard))
         self.plugin_servers.add(server.name)
         if enabled:
             self.mcp.disabled.discard(server.name)
@@ -437,7 +440,7 @@ class AdminService:
                 "note": "Calls use the account each user signs in to Hargent with (single sign-on). "
                 "Its tools are listed once such a user has signed in.",
             }
-        pool = SessionPool(connect_timeout_s=TEST_TIMEOUT_S)
+        pool = SessionPool(connect_timeout_s=TEST_TIMEOUT_S)  # `server` is guarded
         try:
             tools = await asyncio.wait_for(McpToolCatalog(pool).discover(server), TEST_TIMEOUT_S)
         except Exception as exc:
@@ -478,7 +481,7 @@ class AdminService:
                 obo=data.obo,
                 approval=data.approval,
                 timeout_s=data.timeout_s,
-            )
+            ).guarded(self.guard)
         except ValidationError as exc:
             raise HargentError(str(exc), code="invalid_mcp_server") from exc
 
@@ -525,7 +528,7 @@ class AdminService:
             approval=s.approval,
             timeout_s=s.timeout_s,
             version=s.version,
-        )
+        ).guarded(self.guard)
 
     def _server_view(self, s: McpServer, source: Source) -> dict[str, Any]:
         return {
@@ -831,8 +834,18 @@ class AdminService:
         return _group_view(updated)
 
     async def delete_group(self, group_id: str) -> None:
-        if await self.repos.groups.get(group_id) is None:
+        """Delete a group; refused while it is in an agent's access (removing it could open the agent to
+        everyone)."""
+        group = await self.repos.groups.get(group_id)
+        if group is None:
             raise NotFound("Group not found", code="group_not_found")
+        access = await self.repos.acl.list("agent", "use")
+        if agents := sorted(name for name, who in access.items() if f"group:{group_id}" in who):
+            raise Conflict(
+                f"Group '{group.name}' is in the access of {', '.join(agents)}: remove it there first",
+                code="in_use",
+                details={"agents": agents},
+            )
         async with self.repos.transaction():
             await self.repos.acl.remove_principal(f"group:{group_id}")
             await self.repos.groups.delete(group_id)
