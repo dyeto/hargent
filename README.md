@@ -3,7 +3,13 @@
 Open-source agent harness: plug-and-play with any MCP server and model, or a fast framework for your own
 agents. A ready-to-run chat UI and API around LangGraph agents, with tool approvals and replaceable layers.
 
+**Chat UI**
+
 ![An agent asks for approval before creating a Jira issue](https://raw.githubusercontent.com/dyeto/hargent/main/docs/screenshots/chat-approval.png)
+
+**Settings UI**
+
+![The admin console: MCP servers](https://raw.githubusercontent.com/dyeto/hargent/main/docs/screenshots/settings-mcp-servers.png)
 
 ## Quick start
 
