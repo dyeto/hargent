@@ -65,7 +65,7 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
-      - run: pnpm --filter @hargent/react build
+      - run: pnpm --filter hargent-react build
 
   docker:
     runs-on: ubuntu-latest

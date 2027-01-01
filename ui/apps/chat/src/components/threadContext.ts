@@ -1,4 +1,4 @@
-import type { HargentThread } from "@hargent/react";
+import type { HargentThread } from "hargent-react";
 import { createContext, useContext } from "react";
 
 export const ThreadContext = createContext<HargentThread | null>(null);

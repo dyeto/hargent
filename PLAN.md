@@ -195,7 +195,7 @@ Built so far: local login + setup (CSRF, setup token), threads and runs (one act
   the Share dialog warns about tool results; a chat whose agent is gone turns off its message box; sending waits
   for the agent list; OBO and OAuth *Scopes* hints
 - CI on every pull request (lint, tests on SQLite and on Postgres + Redis, UI, Docker build); a version tag
-  publishes PyPI, `@hargent/react` on npm, `ghcr.io/dyeto/hargent` and a GitHub release; version 0.1.0
+  publishes PyPI, `hargent-react` on npm, `ghcr.io/dyeto/hargent` and a GitHub release; version 0.1.0
 - Done when: the checks run on every pull request and a `v0.1.0` tag publishes the three packages
 - Plan: docs/prompts/step-13-hardening-and-release.md
 
@@ -206,7 +206,7 @@ Built so far: local login + setup (CSRF, setup token), threads and runs (one act
 - LDAP and SAML login (13.1)
 - API keys + JWT sessions, `ServiceTokenVerifier` for external service tokens (13.1), sandbox runner (7.2, 18), AG-UI and LangGraph compat (14.3)
 - Audit sinks + AuditMiddleware (19.2)
-- Files/attachments (5.1, 14.1); `@hargent/embed` widget (15); `/mcp` server surface (14.3)
+- Files/attachments (5.1, 14.1); `hargent-embed` widget (15); `/mcp` server surface (14.3)
 - ClientToolMiddleware + `tools.client` in AgentSpec: tools run by the front end (embed widget, custom apps)
 - Native tools run by the model provider (`native: [web_search]`), for models whose capabilities list them (5.2)
 - UI: translations (`locale`), code splitting (700 KB bundle), accessibility and keyboard shortcuts

@@ -1,4 +1,4 @@
-import type { AgentInfo, Me, Thread, UserEvent } from "@hargent/react";
+import type { AgentInfo, Me, Thread, UserEvent } from "hargent-react";
 import { PanelLeft, Share, SquarePen } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { client } from "../client";

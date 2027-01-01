@@ -1,3 +1,3 @@
-import { HargentClient } from "@hargent/react";
+import { HargentClient } from "hargent-react";
 
 export const client = new HargentClient();

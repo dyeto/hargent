@@ -1,4 +1,4 @@
-import { HargentApiError, type AgentInfo, type Schedule, type ScheduleInput, type ScheduleTime } from "@hargent/react";
+import { HargentApiError, type AgentInfo, type Schedule, type ScheduleInput, type ScheduleTime } from "hargent-react";
 import { Clock, MessageSquarePlus, Pause, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Badge, ErrorText, Field, input, List, message, PageHeader, primary, secondary, select, Toggle } from "../admin/ui";

@@ -1,4 +1,4 @@
-import { HargentApiError, type Schedule } from "@hargent/react";
+import { HargentApiError, type Schedule } from "hargent-react";
 import { client } from "../client";
 
 export type Source = "code" | "file" | "admin" | "plugin";

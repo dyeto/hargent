@@ -1,4 +1,4 @@
-import type { Connection } from "@hargent/react";
+import type { Connection } from "hargent-react";
 import { useEffect, useState } from "react";
 import { client } from "../client";
 import { ConnectAccount } from "../components/Connect";

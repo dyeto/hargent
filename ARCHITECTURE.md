@@ -67,8 +67,8 @@ hargent/
 │   ├── api/                   # routers: v1 (chat), admin, compat (langgraph), agui, mcp-server
 │   └── testing/               # fake models, contract suites, fixtures (shipped for authors of custom implementations)
 ├── ui/                        # pnpm workspace
-│   ├── packages/react/        # @hargent/react: runtime hook, SSE client, store, components
-│   ├── packages/embed/        # @hargent/embed: script-tag widget (shadow DOM)
+│   ├── packages/react/        # hargent-react: runtime hook, SSE client, store, components
+│   ├── packages/embed/        # hargent-embed: script-tag widget (shadow DOM)
 │   └── apps/chat/             # ChatGPT-like app, with settings at /settings
 ├── deploy/                    # Dockerfile, compose/ (one folder per setup), Helm chart
 ├── examples/                  # custom LangGraph agent, skills and plugins (with an example catalog), …
@@ -794,7 +794,7 @@ Errors use one envelope: `{"error": {"code": "thread_busy", "message": "...", "d
 
 ## 15. UI
 
-### 15.1 `@hargent/react`
+### 15.1 `hargent-react`
 
 The client the chat app is built on, published to npm (built to `dist/`, types included).
 
@@ -821,7 +821,7 @@ The client the chat app is built on, published to npm (built to `dist/`, types i
 
 - **Chat app**: agent picker, threads, chat, inbox page, share button (top right of a chat), shared chat page (read-only), *Scheduled* (in the sidebar: list, form with presets or a custom cron and the next times, a schedule's page with its recent runs; scheduled chats have a clock icon), settings: connections (MCP sign-ins and API keys) and shared links for every user, admin sections for admins.
 - **Admin console**: agents (spec editor + test chat), MCP servers (add, test, tools, approval rules), skills (editor, upload, Git sync), plugins catalog, models, users/groups/roles/ACL, API keys, schedules, audit log, usage.
-- **Embed widget** (`@hargent/embed`): `<script src=".../embed.js" data-agent="..." data-mode="bubble|dock">` → shadow-DOM mount, token from host page callback.
+- **Embed widget** (`hargent-embed`): `<script src=".../embed.js" data-agent="..." data-mode="bubble|dock">` → shadow-DOM mount, token from host page callback.
 
 ---
 
@@ -1069,7 +1069,7 @@ Rules, checked at startup:
 - **Contract suites** for every interface (repositories on SQLite and Postgres, EventBus in-process and Redis, executors local and worker, checkpoints in memory, SQLite and Postgres, token store, sandbox), in `hargent.testing.contracts`.
 - **Backends**: the suite runs on SQLite by default. With `HARGENT_TEST_DATABASE_URL` and `HARGENT_TEST_REDIS_URL` set (`docker compose -f deploy/compose.test.yml up -d --wait`), the whole suite runs on Postgres + Redis with the worker executor and a second worker process, plus the worker tests (a worker killed mid-run, shutdown hand-back, cancel, streams and admin changes across processes).
 - **Fake chat model** with scripted messages and tool calls (`hargent.testing.FakeChatModel`) for deterministic runtime tests.
-- **CI** (`.github/workflows/ci.yml`, every pull request and push to `main`): ruff, the suite on SQLite and on Postgres + Redis (`deploy/compose.test.yml`), the UI's typecheck, vitest and build, and the Docker build. **Release** (`release.yml`, a `v*` tag matching `pyproject.toml` and `@hargent/react`): the wheel and sdist with the chat UI built in, to PyPI by trusted publishing; `@hargent/react` (built to `dist/`) to npm with provenance; `ghcr.io/dyeto/hargent:<version>` and `:latest` for linux/amd64 and arm64; a GitHub release with generated notes.
+- **CI** (`.github/workflows/ci.yml`, every pull request and push to `main`): ruff, the suite on SQLite and on Postgres + Redis (`deploy/compose.test.yml`), the UI's typecheck, vitest and build, and the Docker build. **Release** (`release.yml`, a `v*` tag matching `pyproject.toml` and `hargent-react`): the wheel and sdist with the chat UI built in, to PyPI by trusted publishing; `hargent-react` (built to `dist/`) to npm with provenance; `ghcr.io/dyeto/hargent:<version>` and `:latest` for linux/amd64 and arm64; a GitHub release with generated notes.
 - **Mock MCP servers** (in-process FastMCP) for tool, OAuth and approval flows.
 - API tests per surface; AG-UI adapter checked against AG-UI conformance fixtures; LangGraph compat checked with the official SDK client.
 - UI: component tests + Playwright end-to-end against `hargent dev` with the fake model.

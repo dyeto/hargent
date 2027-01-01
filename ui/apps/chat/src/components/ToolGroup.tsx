@@ -1,6 +1,6 @@
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
 import { useAuiState } from "@assistant-ui/react";
-import { HargentApiError, type InboxItem, pendingFor, type ThreadState } from "@hargent/react";
+import { HargentApiError, type InboxItem, pendingFor, type ThreadState } from "hargent-react";
 import { Bot, Check, ChevronRight, Loader2, Pencil, BookOpenText, Wrench, X } from "lucide-react";
 import { createContext, type PropsWithChildren, useContext, useState } from "react";
 import { LOAD_TOOLSET, skillRead, toolLabel, ToolsContext, toolsetSummary, useToolLabel } from "../lib/tools";

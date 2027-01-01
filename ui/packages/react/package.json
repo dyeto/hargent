@@ -1,5 +1,5 @@
 {
-  "name": "@hargent/react",
+  "name": "hargent-react",
   "version": "0.1.0",
   "description": "Hargent client for React: API client, event stream, thread store, assistant-ui runtime.",
   "license": "Apache-2.0",

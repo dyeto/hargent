@@ -1,4 +1,4 @@
-import { HargentApiError } from "@hargent/react";
+import { HargentApiError } from "hargent-react";
 import { ExternalLink, KeyRound, Plug } from "lucide-react";
 import { useState } from "react";
 import { client } from "../client";

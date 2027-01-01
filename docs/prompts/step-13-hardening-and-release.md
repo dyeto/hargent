@@ -3,7 +3,7 @@
 Done when: Hargent refuses requests from unlisted origins, limits message sends and sign-in attempts, does not
 reach private addresses through URLs an admin typed, reports readiness on `/readyz`, and the small fixes below
 are in; every pull request runs the checks in GitHub Actions, and a version tag publishes the Python package,
-`@hargent/react` and the Docker image.
+`hargent-react` and the Docker image.
 
 Three parts, one commit each, tests and lint green: 13a security and operations, 13b small fixes, 13c CI and
 publishing.
@@ -74,7 +74,7 @@ publishing.
 - Python: `ruff check`, `ruff format --check`, pytest on SQLite, and pytest on Postgres + Redis
   (`deploy/compose.test.yml`, as for local runs: the suite needs Postgres with `max_connections=500`, which
   service containers cannot set; `HARGENT_TEST_DATABASE_URL` and `HARGENT_TEST_REDIS_URL`).
-- UI: `pnpm install --frozen-lockfile`, typecheck, vitest (the chat app's too), build, and the `@hargent/react`
+- UI: `pnpm install --frozen-lockfile`, typecheck, vitest (the chat app's too), build, and the `hargent-react`
   build.
 - Docker: the image builds (not pushed).
 - The Postgres + Redis suite passes reliably:
@@ -94,7 +94,7 @@ publishing.
 - Python: the UI is built into `src/hargent/static`, then the wheel and sdist, published to PyPI with trusted
   publishing (no token in the repository). `pyproject.toml` lists `src/hargent/static` as an artifact of the
   sdist too, so both carry the UI.
-- npm: `@hargent/react` built to `dist/` (JavaScript and types; `publishConfig` points `main`, `types` and
+- npm: `hargent-react` built to `dist/` (JavaScript and types; `publishConfig` points `main`, `types` and
   `exports` there, while the workspace keeps using `src`; relative imports end in `.js` for bundlers that
   need full paths) and published with provenance (`NPM_TOKEN` secret, `repository` in `package.json`).
 - Docker: `ghcr.io/dyeto/hargent:<version>` and `:latest`, linux/amd64 and arm64.
@@ -103,7 +103,7 @@ publishing.
   `@hargent` npm scope.
 - README (also the PyPI page, so links and images are absolute GitHub URLs): a quick start with
   `docker run ghcr.io/dyeto/hargent` or `pip install hargent`, then a model, an MCP server and an agent added
-  in Settings; `@hargent/react` gets its own README for npm.
+  in Settings; `hargent-react` gets its own README for npm.
 - `deploy/compose/` replaces the root `docker-compose.yml` and its profiles: one folder per setup (`sqlite`,
   `postgres`, `postgres-redis`, `workers`, `workers-scheduler`), each a `compose.yml` and a `.env.example`,
   on the published image at a fixed `HARGENT_VERSION`, without the demo MCP server. CI validates them with

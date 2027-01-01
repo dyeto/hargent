@@ -1,4 +1,4 @@
-import type { Me, Thread } from "@hargent/react";
+import type { Me, Thread } from "hargent-react";
 import {
   Archive,
   ArchiveRestore,

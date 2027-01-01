@@ -17,7 +17,7 @@ import {
   type TurnUsage,
   useHargentRuntime,
   useHargentThread,
-} from "@hargent/react";
+} from "hargent-react";
 import {
   ArrowDown,
   ArrowUp,
