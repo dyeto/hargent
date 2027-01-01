@@ -1,0 +1,16 @@
+# Hargent in one container: the API, the UI and the runs, with SQLite in the `hargent-data` volume.
+# cp .env.example .env (set the secrets), then: docker compose up -d
+# The setup token of the first start: docker compose logs hargent | grep -A4 "first-run setup"
+
+services:
+  hargent:
+    image: ghcr.io/dyeto/hargent:${HARGENT_VERSION:-0.1.0}
+    env_file: [{path: .env, required: false}]
+    ports: ["${HARGENT_PORT:-8000}:8000"]
+    volumes:
+      - hargent-data:/data                    # the database, and the key that encrypts stored secrets
+      # - ./hargent.yaml:/app/hargent.yaml:ro  # models, MCP servers and agents in a file (else in Settings)
+    restart: unless-stopped
+
+volumes:
+  hargent-data:

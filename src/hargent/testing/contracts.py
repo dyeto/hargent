@@ -136,18 +136,20 @@ class EventBusContract:
 
     async def test_user_events_reach_only_that_user(self, make_bus: Callable[..., Any]) -> None:
         bus = make_bus()
+        ready = {"ann": asyncio.Event(), "bob": asyncio.Event()}
 
         async def read(user_id: str, count: int) -> list[dict[str, Any]]:
             got = []
             async for e in bus.subscribe_user(user_id):
                 got.append(e)
+                ready[user_id].set()  # events published from now on reach the stream
                 if len(got) == count:
                     return got
             return got
 
         ann = asyncio.create_task(read("ann", 3))
         bob = asyncio.create_task(read("bob", 2))
-        await asyncio.sleep(0.2)
+        await asyncio.wait_for(asyncio.gather(*(r.wait() for r in ready.values())), WAIT_S)
         await bus.publish_user("ann", {"type": "thread.created", "n": 1})
         await bus.publish_user("bob", {"type": "thread.created", "n": 2})
         await bus.publish_user("ann", {"type": "thread.deleted", "n": 3})
@@ -245,6 +247,23 @@ class RepositoriesContract:
         results = await asyncio.gather(*(repos.inbox.settle(item.id, "expired") for _ in range(3)))
         assert sorted(results) == [False, False, True]
 
+    async def test_a_users_sessions_are_revoked_but_one(self, repos: Repositories) -> None:
+        user = await repos.users.create(email="s@example.com", name="S", roles=[], password_hash=None)
+        other = await repos.users.create(email="o@example.com", name="O", roles=[], password_hash=None)
+        later = utcnow() + timedelta(days=1)
+        for owner, token in [(user, "a"), (user, "b"), (user, "c"), (other, "d")]:
+            await repos.sessions.create(
+                user_id=owner.id, token_hash=token, login_method="local", expires_at=later
+            )
+        await repos.sessions.revoke_user(user.id, keep="b")
+        revoked = {
+            token: (await repos.sessions.get_by_token_hash(token)).revoked_at is not None  # type: ignore[union-attr]
+            for token in "abcd"
+        }
+        assert revoked == {"a": True, "b": False, "c": True, "d": False}
+        await repos.sessions.revoke_user(user.id)
+        assert (await repos.sessions.get_by_token_hash("b")).revoked_at is not None  # type: ignore[union-attr]
+
     async def test_oauth_flow_is_used_once(self, repos: Repositories) -> None:
         run = await new_run(repos)
         thread = await repos.threads.get(run.thread_id)
@@ -290,6 +309,20 @@ class ExecutorContract:
         await asyncio.wait_for(finished.wait(), WAIT_S)
         await asyncio.sleep(0.2)
         assert sorted(done) == sorted(r.id for r in runs)
+
+    async def test_an_ended_run_finishes_its_last_steps(self, make_executor: Callable[..., Any]) -> None:
+        """A run is marked ended before its last events are written: the executor lets it finish them."""
+        finished = asyncio.Event()
+
+        async def handler(job: RunJob) -> None:
+            await repos.runs.transition(job.run_id, ["pending", "running"], "completed", ended_at=utcnow())
+            await asyncio.sleep(1.5)  # longer than a lease renewal
+            finished.set()
+
+        executor, repos = await make_executor(handler)
+        run = await new_run(repos)
+        await executor.submit(RunJob(run_id=run.id, thread_id=run.thread_id, tenant_id=run.tenant_id))
+        await asyncio.wait_for(finished.wait(), WAIT_S)
 
     async def test_cancel_a_running_run(self, make_executor: Callable[..., Any]) -> None:
         started, cancelled = asyncio.Event(), asyncio.Event()

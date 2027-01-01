@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { HargentClient } from "./client";
-import { emptyState, fromHistory, reduce, type ThreadState } from "./store";
-import { subscribeThread } from "./stream";
-import type { Answer, Rating } from "./types";
+import type { HargentClient } from "./client.js";
+import { emptyState, fromHistory, reduce, type ThreadState } from "./store.js";
+import { subscribeThread } from "./stream.js";
+import type { Answer, Rating } from "./types.js";
 
 /** Load a thread (history from checkpoints + pending inbox) and follow its event stream. */
 export function useHargentThread(client: HargentClient, threadId: string | null) {

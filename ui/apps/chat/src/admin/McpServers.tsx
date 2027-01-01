@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { HargentApiError } from "@hargent/react";
+import { confirmAction } from "../lib/confirm";
 import { go } from "../lib/router";
 import { admin, type McpServer, type McpToolInfo } from "./api";
 import {
@@ -177,7 +178,7 @@ export function McpServerForm({ name }: { name?: string }) {
                   </Field>
                 </div>
               </div>
-              <Field label="Scopes" hint="Separated by spaces; empty asks for the server's default">
+              <Field label="Scopes" hint="Separated by spaces; empty asks for every scope the server advertises">
                 <input className={input} value={oauth.scopes} onChange={(e) => setOauth({ ...oauth, scopes: e.target.value })} disabled={readOnly} />
               </Field>
               <p className="text-xs text-zinc-500">
@@ -189,7 +190,8 @@ export function McpServerForm({ name }: { name?: string }) {
             <>
               <p className="text-xs text-zinc-500">
                 Hargent exchanges the token the user's identity provider gave at sign-in for one meant for this server (OAuth token exchange).
-                Users who sign in with a password cannot use it.
+                Users who sign in with a password cannot use it. Hargent keeps these tokens once a server like this exists:
+                users signed in before the first one sign in again with single sign-on.
               </p>
               <div className="flex gap-2">
                 <div className="flex-1">
@@ -305,7 +307,7 @@ export function McpServerForm({ name }: { name?: string }) {
               <button
                 className={danger}
                 disabled={busy}
-                onClick={() => confirm(`Delete MCP server '${name}'?`) && run(async () => {
+                onClick={async () => (await confirmAction({ title: `Delete MCP server '${name}'?`, message: "Users' connections to it are removed.", action: "Delete" })) && run(async () => {
                   await admin.deleteServer(name);
                   go("/settings/mcp-servers");
                 })}

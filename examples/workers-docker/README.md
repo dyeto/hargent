@@ -65,6 +65,11 @@ time its chat appears in the sidebar with the clock icon, and a worker runs it.
 is a trace, sent by the worker that ran it, and a chat's runs are one session (project `OTEL_SERVICE_NAME`,
 default `hargent`). The image must be built after step 11 (it includes `hargent[otel]`).
 
-Workers check with `hargent health` that Postgres and Redis answer (`docker compose ps`).
+**MCP servers added in the admin console**: Hargent refuses to connect them to private addresses, and Compose
+services have one. List the service names in `HARGENT_PRIVATE_HOSTS` (default `demo-mcp`, so
+`http://demo-mcp:9100/mcp` can be added under *MCP servers*). Servers in `hargent.yaml` are not checked.
+
+Workers check with `hargent health` that Postgres and Redis answer (`docker compose ps`); the API answers on
+`/readyz` when Postgres and Redis do.
 
 Data lives in the `postgres-data` and `redis-data` volumes; `docker compose down -v` removes them.

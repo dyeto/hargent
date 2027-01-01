@@ -3,6 +3,7 @@ import { Clock, MessageSquarePlus, Pause, Pencil, Play, Plus, Trash2 } from "luc
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Badge, ErrorText, Field, input, List, message, PageHeader, primary, secondary, select, Toggle } from "../admin/ui";
 import { client } from "../client";
+import { confirmAction } from "../lib/confirm";
 import { go } from "../lib/router";
 
 const BROWSER_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -68,7 +69,7 @@ function useActions(onOpenChat: (id: string) => void, reload: () => unknown, set
       }
     },
     remove: async (s: Schedule) => {
-      if (!confirm(`Delete the schedule '${s.name}'? Its chats stay.`)) return false;
+      if (!(await confirmAction({ title: `Delete the schedule '${s.name}'?`, message: "Its chats stay.", action: "Delete" }))) return false;
       try {
         await client.deleteSchedule(s.id);
         await reload();

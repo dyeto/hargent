@@ -112,8 +112,10 @@ async def me(request: Request, p: CurrentPrincipal) -> dict[str, Any]:
 
 @router.post("/me/password", status_code=204)
 async def change_password(body: ChangePassword, request: Request, p: CurrentPrincipal) -> None:
-    """Change one's own password (local accounts)."""
-    await services(request).auth.change_password(p.id, body.current_password, body.new_password)
+    """Change one's own password (local accounts); the user's other sessions end."""
+    svc = services(request)
+    await svc.auth.change_password(p.id, body.current_password, body.new_password)
+    await svc.sessions.end_others(request, p.id)
 
 
 @router.get("/agents")
@@ -181,6 +183,8 @@ async def agent_skills(name: str, request: Request, p: CurrentPrincipal) -> dict
 @router.post("/threads", status_code=201)
 async def create_thread(body: CreateThread, request: Request, p: CurrentPrincipal) -> dict[str, Any]:
     svc = services(request)
+    if body.message:
+        await svc.limits.message_sent(p.id)
     if body.skills:  # refused before the thread exists
         svc.runs.check_skills(svc.agents.get(body.agent).spec.skills, body.skills)
     thread = await svc.runs.create_thread(p, body.agent, body.title, body.model)
@@ -384,13 +388,17 @@ class EditMessage(BaseModel):
 async def edit_message(
     thread_id: str, message_id: str, body: EditMessage, request: Request, p: CurrentPrincipal
 ) -> dict[str, Any]:
-    run = await services(request).runs.edit_message(p, thread_id, message_id, body.content)
+    svc = services(request)
+    await svc.limits.message_sent(p.id)
+    run = await svc.runs.edit_message(p, thread_id, message_id, body.content)
     return {"run": _run(run)}
 
 
 @router.post("/threads/{thread_id}/regenerate", status_code=202)
 async def regenerate(thread_id: str, request: Request, p: CurrentPrincipal) -> dict[str, Any]:
-    return {"run": _run(await services(request).runs.regenerate(p, thread_id))}
+    svc = services(request)
+    await svc.limits.message_sent(p.id)
+    return {"run": _run(await svc.runs.regenerate(p, thread_id))}
 
 
 # --- runs --------------------------------------------------------------------------------------
@@ -400,7 +408,9 @@ async def regenerate(thread_id: str, request: Request, p: CurrentPrincipal) -> d
 async def create_run(
     thread_id: str, body: CreateRun, request: Request, p: CurrentPrincipal
 ) -> dict[str, Any]:
-    run = await services(request).runs.start_run(
+    svc = services(request)
+    await svc.limits.message_sent(p.id)
+    run = await svc.runs.start_run(
         p, thread_id, body.message, body.client_capabilities, body.skills, timezone=body.timezone
     )
     return {"run": _run(run)}

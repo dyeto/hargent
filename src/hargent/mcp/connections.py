@@ -36,6 +36,7 @@ from hargent.domain.models import StoredCredential
 from hargent.interfaces.repositories import Repositories
 from hargent.interfaces.secret_box import SecretBox
 from hargent.mcp.errors import McpCallFailed
+from hargent.net import AddressGuard
 
 log = logging.getLogger(__name__)
 
@@ -58,11 +59,13 @@ class Connections:
         self.repos = repos
         self.box = box
         self.transport = transport  # tests route OAuth calls to an in-process server
+        self.guard: AddressGuard | None = None  # checks OAuth calls for servers added in the admin console
         self.identity: IdentityTokens | None = None  # servers used on behalf of the user (`obo`)
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
 
-    def _http(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(timeout=HTTP_TIMEOUT_S, transport=self.transport, follow_redirects=False)
+    def _http(self, guard: AddressGuard | None = None) -> httpx.AsyncClient:
+        transport = self.transport or (guard.transport() if guard is not None else None)
+        return httpx.AsyncClient(timeout=HTTP_TIMEOUT_S, transport=transport, follow_redirects=False)
 
     # --- what a connection sends ------------------------------------------------------------------
 
@@ -135,7 +138,7 @@ class Connections:
         """Begin a sign-in: returns the authorization URL to open in the user's browser."""
         if server.auth_type != "oauth" or not server.url:
             raise HargentError(f"MCP server '{server.name}' does not use OAuth", code="not_oauth")
-        async with self._http() as http:
+        async with self._http(server.address_guard) as http:
             resource, scopes, metadata, auth_base = await self._discover(http, server)
             if metadata is None or metadata.authorization_endpoint is None or metadata.token_endpoint is None:
                 raise OAuthError(f"MCP server '{server.name}' publishes no OAuth endpoints")
@@ -148,6 +151,7 @@ class Connections:
             "token_endpoint": str(metadata.token_endpoint),
             "redirect_uri": redirect_uri,
             "resource": resource,
+            "guarded": server.address_guard is not None,
         }
         await self.repos.oauth_flows.create(
             state=state,
@@ -172,7 +176,7 @@ class Connections:
 
     async def check(self, server: McpServer) -> str:
         """The authorization server users will sign in with (its issuer); fails when there is none."""
-        async with self._http() as http:
+        async with self._http(server.address_guard) as http:
             _, _, metadata, _ = await self._discover(http, server)
         if metadata is None or metadata.authorization_endpoint is None or metadata.token_endpoint is None:
             raise OAuthError(f"MCP server '{server.name}' publishes no OAuth endpoints")
@@ -193,7 +197,8 @@ class Connections:
             "code_verifier": flow["code_verifier"],
             "resource": flow["resource"],
         }
-        tokens = await self._token_request(flow["token_endpoint"], flow["client"], data)
+        guard = self.guard if flow.get("guarded") else None
+        tokens = await self._token_request(flow["token_endpoint"], flow["client"], data, guard)
         await self._save_tokens(user_id, flow_row.server, flow, tokens)
         return flow_row.server
 
@@ -225,7 +230,9 @@ class Connections:
             "resource": secret["resource"],
         }
         try:
-            tokens = await self._token_request(secret["token_endpoint"], secret["client"], data)
+            tokens = await self._token_request(
+                secret["token_endpoint"], secret["client"], data, server.address_guard
+            )
         except OAuthError:
             await self.rejected(server, user_id)
             return None
@@ -234,7 +241,7 @@ class Connections:
         return {**secret, **tokens}
 
     async def _token_request(
-        self, endpoint: str, client: dict[str, Any], data: dict[str, Any]
+        self, endpoint: str, client: dict[str, Any], data: dict[str, Any], guard: AddressGuard | None
     ) -> dict[str, Any]:
         data = {**data, "client_id": client["client_id"]}
         auth = None
@@ -243,7 +250,7 @@ class Connections:
                 auth = httpx.BasicAuth(client["client_id"], client["client_secret"])
             else:
                 data["client_secret"] = client["client_secret"]
-        async with self._http() as http:
+        async with self._http(guard) as http:
             try:
                 r = await http.post(endpoint, data=data, auth=auth, headers={"Accept": "application/json"})
             except httpx.HTTPError as exc:

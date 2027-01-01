@@ -4,8 +4,8 @@ import {
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
 import { useMemo } from "react";
-import type { ThreadState } from "./store";
-import type { MessageUsage, Todo } from "./types";
+import type { ThreadState } from "./store.js";
+import type { MessageUsage, Todo } from "./types.js";
 
 /** The agent's todo-list tool: its calls become the turn's plan, not tool steps. */
 const TODOS_TOOL = "write_todos";

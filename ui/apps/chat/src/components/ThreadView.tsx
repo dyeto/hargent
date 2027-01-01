@@ -35,6 +35,7 @@ import {
 } from "lucide-react";
 import { createContext, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { client } from "../client";
+import { confirmAction } from "../lib/confirm";
 import { formatCost, formatCount } from "../lib/format";
 import { focusMessageBox, useShortcuts } from "../lib/shortcuts";
 import { ToolsContext } from "../lib/tools";
@@ -52,6 +53,8 @@ export const ReadOnlyContext = createContext(false);
 type Props = {
   threadId: string | null;
   agents: AgentInfo[];
+  /** The agent list arrived (until then nothing can be sent). */
+  agentsLoaded: boolean;
   agent: string;
   onAgentChange: (name: string) => void;
   onCreated: (id: string) => void;
@@ -61,7 +64,7 @@ type Props = {
   draft?: string | null;
 };
 
-export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, onThreadChange, draft }: Props) {
+export function ThreadView({ threadId, agents, agentsLoaded, agent, onAgentChange, onCreated, onThreadChange, draft }: Props) {
   const thread = useHargentThread(client, threadId);
   const current = thread.state.thread;
   const agentName = current?.agent_id ?? agent;
@@ -73,6 +76,8 @@ export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, 
   const chosenRef = useRef(chosen);
   chosenRef.current = chosen;
   const agentInfo = agents.find((a) => a.name === agentName);
+  // A chat whose agent the user can no longer use (access removed, agent disabled or deleted) stays readable.
+  const agentGone = agentsLoaded && !!current && !agentInfo;
 
   useEffect(() => {
     if (current) onThreadChange(current);
@@ -144,6 +149,7 @@ export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, 
             {threadId === null ? (
               <Welcome
                 agentInfo={agentInfo}
+                agentsLoaded={agentsLoaded}
                 sendError={sendError}
                 skillMenu={skillMenu}
                 draft={draft}
@@ -251,11 +257,16 @@ export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, 
                       </button>
                     </div>
                   )}
+                  {agentGone && (
+                    <p className="mb-2 rounded-lg bg-zinc-100 px-3 py-2 text-xs text-zinc-700">
+                      This chat's agent is no longer available to you. You can read the chat but not continue it.
+                    </p>
+                  )}
                   {sendError && <p className="mb-2 text-xs text-red-700">{sendError}</p>}
                   <Composer
                     skillMenu={question ? undefined : skillMenu}
-                    disabled={interrupted && !question}
-                    placeholder={question ? "Your answer" : undefined}
+                    disabled={agentGone || (interrupted && !question)}
+                    placeholder={agentGone ? "Agent not available" : question ? "Your answer" : undefined}
                     pickers={
                       current &&
                       agentInfo &&
@@ -286,6 +297,7 @@ export function ThreadView({ threadId, agents, agent, onAgentChange, onCreated, 
 
 function Welcome(props: {
   agentInfo: AgentInfo | undefined;
+  agentsLoaded: boolean;
   sendError: string | null;
   pickers: ReactNode;
   skillMenu: SkillMenuProps;
@@ -302,7 +314,12 @@ function Welcome(props: {
       <div className="w-full max-w-3xl">
         <h2 className="mb-6 text-center text-2xl font-semibold">What can I help with?</h2>
         {props.sendError && <p className="mb-2 text-xs text-red-700">{props.sendError}</p>}
-        <Composer disabled={false} pickers={props.pickers} skillMenu={props.skillMenu} />
+        <Composer
+          disabled={!props.agentInfo}
+          placeholder={props.agentInfo ? undefined : props.agentsLoaded ? "No agent is available to you" : "Loading…"}
+          pickers={props.pickers}
+          skillMenu={props.skillMenu}
+        />
         {props.agentInfo && props.agentInfo.starters.length > 0 && <Starters starters={props.agentInfo.starters} />}
       </div>
     </div>
@@ -472,6 +489,7 @@ function Composer({
         {pickers}
         <ThreadPrimitive.If running={false}>
           <ComposerPrimitive.Send
+            disabled={disabled}
             aria-label="Send"
             className="grid size-8 place-items-center rounded-full bg-zinc-900 text-white disabled:opacity-30"
           >
@@ -513,7 +531,11 @@ export function UserMessage() {
   const save = async () => {
     if (draft === null || !draft.trim()) return;
     const lastUser = [...state.order].reverse().find((m) => state.messages[m]?.role === "user" && !state.messages[m]?.skill);
-    if (id !== lastUser && !confirm("Edit this message? The messages after it will be removed.")) return;
+    if (
+      id !== lastUser &&
+      !(await confirmAction({ title: "Edit this message?", message: "The messages after it will be removed.", action: "Edit" }))
+    )
+      return;
     setBusy(true);
     setError(null);
     try {

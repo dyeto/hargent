@@ -187,33 +187,34 @@ Built so far: local login + setup (CSRF, setup token), threads and runs (one act
 - Done when: a chat with an approval shows in Symod as one trace, with a gap where it waited
 - Plan: docs/prompts/step-12-run-traces.md
 
-## 13. Then
+## 13. Hardening and release basics (13.1, 13.3, 19.3, 19.4)
+- CORS allow-list (`HARGENT_CORS_ORIGINS`); rate limits on message sends and password sign-ins (`429` with
+  `Retry-After`, counted in Redis with workers); a safe HTTP client for the MCP servers and model providers
+  added in the admin console (no private addresses unless listed in `HARGENT_PRIVATE_HOSTS`); `/readyz`
+- In-app confirmations; a new password ends the other sessions; a group in an agent's access cannot be deleted;
+  the Share dialog warns about tool results; a chat whose agent is gone turns off its message box; sending waits
+  for the agent list; OBO and OAuth *Scopes* hints
+- CI on every pull request (lint, tests on SQLite and on Postgres + Redis, UI, Docker build); a version tag
+  publishes PyPI, `@hargent/react` on npm, `ghcr.io/dyeto/hargent` and a GitHub release; version 0.1.0
+- Done when: the checks run on every pull request and a `v0.1.0` tag publishes the three packages
+- Plan: docs/prompts/step-13-hardening-and-release.md
+
+## 14. Then
 - Infrastructure spans (FastAPI's own request spans, off in step 11; httpx, SQLAlchemy, Redis instrumentors) and
-  metrics (19.1)
+  metrics with `/metrics` (19.1)
 - A run's trace under the request that started it, once request spans come
 - LDAP and SAML login (13.1)
 - API keys + JWT sessions, `ServiceTokenVerifier` for external service tokens (13.1), sandbox runner (7.2, 18), AG-UI and LangGraph compat (14.3)
-- Audit sinks + AuditMiddleware (19.2); CORS, rate limits, SSRF-safe HTTP client (19.3); `/metrics`, `/readyz`
+- Audit sinks + AuditMiddleware (19.2)
 - Files/attachments (5.1, 14.1); `@hargent/embed` widget (15); `/mcp` server surface (14.3)
 - ClientToolMiddleware + `tools.client` in AgentSpec: tools run by the front end (embed widget, custom apps)
 - Native tools run by the model provider (`native: [web_search]`), for models whose capabilities list them (5.2)
 - UI: translations (`locale`), code splitting (700 KB bundle), accessibility and keyboard shortcuts
 - UI: message branches: an edited message keeps its earlier versions, with a `< 1/2 >` switcher
 - Theming and branding from config: logo, name, colors, light and dark mode
-- Publishing: PyPI package, `@hargent/react` on npm, Docker image; CI running tests, lint, typecheck; `docs/`
-- Deleting a group used in an agent's access keeps the agent restricted (admins only) instead of opening it
-  to everyone, or is refused while an agent uses the group
-- Changing or resetting a password ends the user's other sessions
-- The Share dialog says that a shared link copies tool results too
-- A chat whose agent the user can no longer use says so and turns off the message box
-- The MCP server form says that users signed in before the first OBO server sign in again with SSO
-- The send button stays off until the agent list is loaded
-- MCP OAuth Scopes hint: empty asks for every scope the server advertises
+- Documentation site (`docs/`)
 - Users' own skills: create, upload, switch off a skill an admin gave them
 - Skill revisions: history and restore
-- Confirmations in an in-app dialog instead of the browser's `confirm()`: one `ConfirmDialog` on `Modal` (title,
-  message, *Cancel*, a red button named for the action), for every delete, uninstall, stop sharing and edit of
-  an older message
 
 ## Next version
 - Queued messages (multitask `enqueue`, 8.2): during a run the message box stays usable; a message sent then

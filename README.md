@@ -1,52 +1,84 @@
 # Hargent
 
 Open-source agent harness: plug-and-play with any MCP server and model, or a fast framework for your own
-agents. A ready-to-run chat UI and API around LangGraph agents, with tool approvals and replaceable
-layers. Design: [IDEA.md](IDEA.md), [ARCHITECTURE.md](ARCHITECTURE.md).
+agents. A ready-to-run chat UI and API around LangGraph agents, with tool approvals and replaceable layers.
 
-![Tool calls in the chat](docs/screenshots/chat-tools.png)
+![An agent asks for approval before creating a Jira issue](https://raw.githubusercontent.com/dyeto/hargent/main/docs/screenshots/chat-approval.png)
 
-## Quick start (development)
-
-```bash
-uv sync
-pnpm --dir ui install && pnpm --dir ui build   # builds the chat UI into src/hargent/static
-uv run hargent dev --demo-mcp                  # http://127.0.0.1:8000
-```
-
-The first start prints a one-time **setup token** in the logs; open the app and create the admin account.
-
-The default model is `fake` (no API key). In the chat:
-
-- `/tools` lists the agent's tools;
-- `/tool demo__get_time` runs a read-only tool;
-- `/tool demo__create_ticket {"title": "VPN down"}` asks for approval first.
-
-## Docker
+## Quick start
 
 ```bash
-docker compose --profile lite up --build      # http://localhost:8000, setup token in the logs
+docker run -p 8000:8000 -v hargent-data:/data ghcr.io/dyeto/hargent
+# or
+pip install hargent && hargent serve         # or: uv add hargent
 ```
 
-`lite` runs one container (API, UI, in-process executor, SQLite in the `hargent-data` volume) and the
-demo MCP server. Compose mounts `deploy/hargent.yaml` as the configuration; `HARGENT_YAML` names another
-file. `HARGENT_PORT` changes the published port (default 8000). Secrets and deployment values go in
-`.env` (optional). Commands run inside the container:
-`docker compose exec hargent hargent admin create-user --email you@example.com --admin`.
+Open http://localhost:8000 and create the admin account with the one-time **setup token** printed in the
+logs. Then, in **Settings**:
 
-### Production: Postgres, Redis and workers
+1. **Models**: add your provider (OpenAI-compatible, Anthropic or Google) with its API key, *Test*, and choose
+   the models agents can use.
+2. **MCP servers**: add your server's URL, with headers or a sign-in per user (OAuth or each user's API key);
+   *Test & discover* lists its tools, and you choose which ones ask for approval.
+3. **Agents**: create an agent with its instructions, models and MCP servers, then chat with it.
+
+MCP servers added in Settings cannot reach private addresses: list a server on your network, or on your
+machine seen from Docker (`host.docker.internal`), in `HARGENT_PRIVATE_HOSTS` (`-e HARGENT_PRIVATE_HOSTS=...`;
+see *Security*).
+
+No MCP server at hand? Start the demo one (the time, and tickets to list and create):
 
 ```bash
-hargent init                                       # .env with HARGENT_SECRET_KEY and POSTGRES_PASSWORD
-docker compose --profile standard up --build -d    # http://localhost:8000
+docker run -d -p 9100:9100 ghcr.io/dyeto/hargent hargent demo-mcp --host 0.0.0.0
+# or
+hargent demo-mcp
 ```
 
-`standard` runs `api` (API and UI), two `worker` containers that run the runs, the `scheduler` (schedules
-and timed jobs), Postgres 17 and Redis 7. Workers and the scheduler check with `hargent health` that Postgres
-and Redis answer.
-Scale the workers with `docker compose --profile standard up -d --scale worker=4`. A stopped worker waits up
-to `HARGENT_WORKER_DRAIN_S` (30 s) for its runs to end, then hands the rest to another worker; a worker that
-dies has its runs taken over by another one, continuing from the last checkpoint.
+Then add it in **MCP servers**: `http://host.docker.internal:9100/mcp` for Hargent in Docker, started
+with `-e HARGENT_PRIVATE_HOSTS=host.docker.internal` (on Linux, also
+`--add-host=host.docker.internal:host-gateway`), or `http://localhost:9100/mcp` for Hargent installed
+with pip.
+
+Extras: `hargent[postgres]`, `hargent[redis]` (workers) and `hargent[otel]` (traces); the image has all three.
+The React client for your own front end is `@hargent/react` on npm.
+
+## Deploy
+
+### Docker Compose
+
+`deploy/compose/` has one folder per setup, each a `compose.yml` and a `.env.example`:
+
+| Folder | Runs | For |
+|---|---|---|
+| `sqlite` | one container: API, UI and the runs, SQLite in a volume | trying Hargent, a small team |
+| `postgres` | the API (which runs the runs) and Postgres | one server on a real database |
+| `postgres-redis` | the API, which also runs a worker and the scheduler, Postgres and Redis | one container now, several behind a load balancer later |
+| `workers` | the API (with the scheduler), two workers, Postgres and Redis | many or long runs, kept out of the API |
+| `workers-scheduler` | the API, two workers, the scheduler, Postgres and Redis | production, as the Helm chart runs it |
+
+For example, the `workers` setup:
+
+```bash
+cd deploy/compose/workers                                # or a copy of the folder
+cp .env.example .env                                     # set HARGENT_SECRET_KEY and POSTGRES_PASSWORD (not in sqlite)
+docker compose up -d                                     # http://localhost:8000
+docker compose logs hargent-api | grep -A4 "first-run setup"   # the setup token
+```
+
+Each runs `ghcr.io/dyeto/hargent` at the version in `HARGENT_VERSION`: to upgrade, change it in `.env` and run
+`docker compose up -d` again. Models, MCP servers and agents are added in Settings; a commented volume in
+`compose.yml` mounts a `hargent.yaml` instead. Served over https, set `HARGENT_PUBLIC_URL` to its URL and
+`HARGENT_ENV=production` (MCP servers added in Settings then need `https`). Commands run in a container:
+`docker compose exec hargent-api hargent admin create-user --email you@example.com --admin`. The setups
+with one Hargent container name it `hargent`; the others `hargent-api`, `hargent-worker` and
+`hargent-scheduler`.
+
+Workers and the scheduler check with `hargent health` that Postgres and Redis answer. Scale the workers with
+`docker compose up -d --scale hargent-worker=4`. A stopped worker waits up to `HARGENT_WORKER_DRAIN_S` (30 s)
+for its runs to end, then hands the rest to another worker; a worker that dies has its runs taken over by
+another one, continuing from the last checkpoint.
+
+### Executor and processes
 
 | Setting | Values | Default |
 |---|---|---|
@@ -68,8 +100,7 @@ dies has its runs taken over by another one, continuing from the last checkpoint
 
 ### Kubernetes (Helm)
 
-`deploy/helm/hargent` runs the image built from `deploy/Dockerfile` (pushed to your registry) on an external
-Postgres and Redis:
+`deploy/helm/hargent` runs the image on an external Postgres and Redis:
 
 ```bash
 kubectl create secret generic hargent \
@@ -77,7 +108,7 @@ kubectl create secret generic hargent \
   --from-literal=HARGENT_DATABASE_URL=postgresql://hargent:...@postgres:5432/hargent \
   --from-literal=HARGENT_REDIS_URL=redis://redis:6379/0
 helm install hargent deploy/helm/hargent \
-  --set image.repository=registry.example.com/hargent --set existingSecret=hargent \
+  --set existingSecret=hargent \
   --set publicUrl=https://chat.example.com --set ingress.enabled=true --set ingress.host=chat.example.com \
   --set-file config=hargent.yaml
 ```
@@ -86,9 +117,8 @@ The chart runs the API (with an optional HPA), workers (an HPA on CPU, or KEDA o
 `worker.keda.enabled`), one scheduler (`scheduler.enabled=false` runs it in the API pods), and `hargent db
 upgrade` as a hook before each install and upgrade. Workers get 45 s to stop, longer than
 `HARGENT_WORKER_DRAIN_S`. Other settings go in `env`; secret ones in the Secret. `values.yaml` lists the rest.
-
-To run the image on its own, build it once with `docker build -f deploy/Dockerfile -t hargent:dev .`;
-[examples/mcp-docker](examples/mcp-docker) runs it with a `hargent.yaml` and an MCP server on your machine.
+The image is `ghcr.io/dyeto/hargent` at the chart's version; `image.repository` and `image.tag` name
+another (an image built with `docker build -f deploy/Dockerfile .`).
 
 ## Your own app
 
@@ -227,7 +257,7 @@ Agent(name="assistant", model="openrouter:openai/gpt-4.1-mini",
       allowed_models=["openrouter:anthropic/claude-sonnet-5-6"])
 ```
 
-![Model selector](docs/screenshots/model-menu.png)
+![Model selector](https://raw.githubusercontent.com/dyeto/hargent/main/docs/screenshots/model-menu.png)
 
 ### Usage
 
@@ -282,10 +312,11 @@ HARGENT_PLUGIN_CATALOGS=./catalog,https://github.com/example/plugins.git
 ```
 
 In **Settings → Plugins**, *Install* adds the plugin's MCP servers and skills; give them to agents like any
-other. A server whose headers use `${VAR}` stays disabled until its value is filled in on the plugin's
-page. *Update* shows what an update adds, changes and removes; *Uninstall* removes the plugin's servers,
-skills and the users' connections to them. The [skills-and-plugins](examples/skills-and-plugins) example
-has a catalog with an example plugin.
+other. A server whose headers use `${VAR}` stays disabled until its value is filled in on the plugin's page.
+*Update* shows what an update adds, changes and removes; *Uninstall* removes the plugin's servers, skills and
+the users' connections to them. The
+[skills-and-plugins](https://github.com/dyeto/hargent/tree/main/examples/skills-and-plugins) example has a
+catalog with an example plugin.
 
 ### Agent options
 
@@ -451,6 +482,8 @@ model the agent offers. Each run starts a new chat, marked with a clock; you can
 run still waits for an approval: it is skipped. A schedule whose agent you can no longer use pauses, with the
 reason. Admins see every schedule in Settings → Schedules and can pause them.
 
+![A schedule that summarises the Jira tickets on weekdays at 08:30](https://raw.githubusercontent.com/dyeto/hargent/main/docs/screenshots/schedule-form.png)
+
 An agent with the `schedules` built-in tools (`builtin_tools: {schedules: true}`, or the *Schedules* toggle in
 Settings → Agents) makes one from a description: "every Monday at 9, summarise my tickets". It asks for what
 is missing, then shows the schedule in words for your approval; the schedule keeps the model of that chat. It
@@ -470,9 +503,9 @@ With `local` the scheduler runs in the API process. With `worker`, run one `harg
 ## Shared chats
 
 **Share** (top right of an open chat, or in a chat's "…" menu) creates a link to a read-only copy of the
-chat as it is. *Update link* adds the newer messages; *Delete link* stops access. Anyone signed in can
-open a link; with `HARGENT_PUBLIC_SHARE=true`, anyone who has it. Each user finds their links in
-**Settings → Shared links**.
+chat as it is, tool results included. *Update link* adds the newer messages; *Delete link* stops access.
+Anyone signed in can open a link; with `HARGENT_PUBLIC_SHARE=true`, anyone who has it. Each user finds
+their links in **Settings → Shared links**.
 
 ## Telemetry
 
@@ -534,16 +567,41 @@ accounts on per-user MCP servers), **Shared links** and **Account** (change thei
 - **Skills**: write, upload (zip) or import from Git, *Sync*, enable or disable, and the agents using each;
 - **Plugins**: catalog, install, values to fill in, update, disable, uninstall;
 - **Users**: add (with a generated password to send; the user chooses their own at first sign-in), admin
-  role, disable, and each user's groups;
-- **Groups**: groups of users, made by hand, to choose who can use an agent;
+  role, disable, and each user's groups; a new password (changed by the user or reset here) ends the user's
+  other sessions;
+- **Groups**: groups of users, made by hand, to choose who can use an agent (a group in an agent's access
+  cannot be deleted);
 - **Sign-in**: the enabled login methods, read-only;
 - **Usage**: runs, tokens and cost per user, agent or model.
+
+![An agent's MCP servers and how their tools load](https://raw.githubusercontent.com/dyeto/hargent/main/docs/screenshots/settings-agent-tools.png)
 
 Models, MCP servers and agents declared in code or `hargent.yaml` show read-only (agents still get added
 MCP servers and skills, and their access); a new entry cannot reuse their names. API keys and headers are stored encrypted with `HARGENT_SECRET_KEY` (or the key generated in
 the data directory). MCP server URLs need `https`, or `http` on localhost (any host in development);
 `HARGENT_MCP_ALLOWED_HOSTS` limits the hosts (comma-separated, globs such as `*.example.com`). The same
 operations are available under `/api/admin`.
+
+## Security
+
+MCP servers and model providers added in the admin console (or by a plugin) cannot reach private addresses:
+Hargent resolves their host and refuses loopback, private networks, link-local addresses (the cloud metadata
+service) and reserved ranges, redirects included. List the internal hosts they may use in
+`HARGENT_PRIVATE_HOSTS`; in development this machine is allowed too. Servers and providers in code or
+`hargent.yaml` are trusted.
+
+| Setting | Values | Default |
+|---|---|---|
+| `HARGENT_CORS_ORIGINS` | origins of front ends on another domain that may call the API with cookies (comma-separated; `cors_origins` in `hargent.yaml`) | none |
+| `HARGENT_RATE_LIMIT_MESSAGES` | message sends per user per minute (`0`: no limit) | `30` |
+| `HARGENT_RATE_LIMIT_LOGINS` | password sign-in attempts per email and client IP per minute, and `/setup` attempts (`0`: no limit) | `5` |
+| `HARGENT_PRIVATE_HOSTS` | hosts that servers and providers added in the admin console may use at private addresses (comma-separated, globs allowed) | none |
+
+Over a limit the API answers `429` (code `rate_limited`) with `Retry-After`. The counts are kept in memory with
+the `local` executor and in Redis with `worker`, shared by every process.
+
+`/healthz` answers while the process runs; `/readyz` answers `200` when the database (and Redis with `worker`)
+answers, else `503` with what failed. The Helm chart uses `/readyz` as the API's readiness probe.
 
 ## Chat shortcuts
 
@@ -556,18 +614,23 @@ operations are available under `/api/admin`.
 
 ## Examples
 
-- [yaml-only](examples/yaml-only): an OpenRouter agent with the demo MCP tools, from `hargent.yaml` only.
-- [openrouter](examples/openrouter): the same agent in Python.
-- [mcp-docker](examples/mcp-docker): the Docker image with `hargent.yaml`, `.env` and an MCP server on
-  your machine.
-- [workers-docker](examples/workers-docker): production setup in Docker: Postgres, Redis, the API and two
-  workers; kill a worker in the middle of an answer and another one finishes it.
-- [ubenia-mcp](examples/ubenia-mcp): an agent with a Python tool, an MCP server and a model selector.
-- [langgraph-agent](examples/langgraph-agent): a hand-written LangGraph graph with a question and an approval.
-- [create-agent](examples/create-agent): a LangChain `create_agent` graph with approvals and a model selector.
-- [skills-and-plugins](examples/skills-and-plugins): an agent with skills (one always applied), and a plugin
-  catalog with two plugins: a skill with the demo MCP server, and Jira (Atlassian's MCP server and three
-  skills).
+- [yaml-only](https://github.com/dyeto/hargent/tree/main/examples/yaml-only): an OpenRouter agent with the
+  demo MCP tools, from `hargent.yaml` only.
+- [openrouter](https://github.com/dyeto/hargent/tree/main/examples/openrouter): the same agent in Python.
+- [mcp-docker](https://github.com/dyeto/hargent/tree/main/examples/mcp-docker): the Docker image with
+  `hargent.yaml`, `.env` and an MCP server on your machine.
+- [workers-docker](https://github.com/dyeto/hargent/tree/main/examples/workers-docker): production setup in
+  Docker: Postgres, Redis, the API and two workers; kill a worker in the middle of an answer and another one
+  finishes it.
+- [ubenia-mcp](https://github.com/dyeto/hargent/tree/main/examples/ubenia-mcp): an agent with a Python tool,
+  an MCP server and a model selector.
+- [langgraph-agent](https://github.com/dyeto/hargent/tree/main/examples/langgraph-agent): a hand-written
+  LangGraph graph with a question and an approval.
+- [create-agent](https://github.com/dyeto/hargent/tree/main/examples/create-agent): a LangChain `create_agent`
+  graph with approvals and a model selector.
+- [skills-and-plugins](https://github.com/dyeto/hargent/tree/main/examples/skills-and-plugins): an agent with
+  skills (one always applied), and a plugin catalog with two plugins: a skill with the demo MCP server, and
+  Jira (Atlassian's MCP server and three skills).
 
 ## Commands
 
@@ -587,6 +650,16 @@ Creating a user with `hargent admin create-user` skips the first-run setup page.
 
 ## Development
 
+From a clone of the repository:
+
+```bash
+uv sync
+pnpm --dir ui install && pnpm --dir ui build   # builds the chat UI into src/hargent/static
+uv run hargent dev --demo-mcp                  # http://127.0.0.1:8000
+```
+
+Checks:
+
 ```bash
 uv run pytest                  # backend: end-to-end over HTTP with a real MCP server
 uv run ruff check src tests
@@ -602,3 +675,9 @@ HARGENT_TEST_DATABASE_URL=postgresql://hargent:hargent@127.0.0.1:55432/hargent \
 HARGENT_TEST_REDIS_URL=redis://127.0.0.1:56379/0 uv run pytest
 docker compose -f deploy/compose.test.yml down
 ```
+
+GitHub Actions runs these checks on every pull request (`.github/workflows/ci.yml`). A release is a tag
+matching the version in `pyproject.toml` and `ui/packages/react/package.json`: `git tag v0.1.0 && git push
+origin v0.1.0` publishes the Python package, `@hargent/react` and the Docker image
+(`.github/workflows/release.yml`; set up once: PyPI's trusted publisher for the repository with the
+environment `pypi`, the `@hargent` npm scope and the `NPM_TOKEN` secret).

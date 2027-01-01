@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { confirmAction } from "../lib/confirm";
 import { go } from "../lib/router";
 import { admin, type Plugin, type PluginChanges, type PluginOffer } from "./api";
 import { Badge, danger, ErrorText, Field, input, List, message, PageHeader, primary, Row, secondary, Section, Tabs, Toggle } from "./ui";
@@ -230,8 +231,12 @@ function PluginPage({ name }: { name: string }) {
           <button
             className={danger}
             disabled={busy}
-            onClick={() =>
-              confirm(`Uninstall '${name}'? Its MCP servers, skills and the users' connections to its servers are removed.`) &&
+            onClick={async () =>
+              (await confirmAction({
+                title: `Uninstall '${name}'?`,
+                message: "Its MCP servers, skills and the users' connections to its servers are removed.",
+                action: "Uninstall",
+              })) &&
               act(async () => {
                 await admin.uninstallPlugin(name);
                 go("/settings/plugins");

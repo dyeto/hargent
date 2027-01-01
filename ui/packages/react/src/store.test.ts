@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { toThreadMessages } from "./runtime";
-import { emptyState, fromHistory, pendingFor, reduce } from "./store";
-import type { HargentEvent, Thread } from "./types";
+import { toThreadMessages } from "./runtime.js";
+import { emptyState, fromHistory, pendingFor, reduce } from "./store.js";
+import type { HargentEvent, Thread } from "./types.js";
 
 let seq = 0;
 const ev = (type: string, data: Record<string, unknown>, sub = 0): HargentEvent => ({

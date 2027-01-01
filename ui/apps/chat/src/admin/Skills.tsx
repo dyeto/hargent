@@ -1,5 +1,6 @@
 import { Upload } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { confirmAction } from "../lib/confirm";
 import { go } from "../lib/router";
 import { admin, type FoundSkill, type Skill, type SkillDetail, type SkillSource } from "./api";
 import { AddButton, Badge, danger, ErrorText, Field, input, List, message, Modal, PageHeader, primary, Row, secondary, Section, select, Tabs, Toggle } from "./ui";
@@ -341,8 +342,8 @@ function SkillDetails({ name }: { name: string }) {
           {skill.source !== "plugin" && (
             <button
               className={danger}
-              onClick={() =>
-                confirm(`Delete skill '${name}'?`) &&
+              onClick={async () =>
+                (await confirmAction({ title: `Delete skill '${name}'?`, action: "Delete" })) &&
                 act(async () => {
                   await admin.deleteSkill(name);
                   go("/settings/skills");
@@ -475,9 +476,10 @@ function Files({ skill, onSaved }: { skill: SkillDetail; onSaved: (s: SkillDetai
               skill.editable && (
                 <button
                   className={danger}
-                  onClick={(e) => {
+                  onClick={async (e) => {
                     e.stopPropagation();
-                    if (confirm(`Delete ${f.path}?`)) void act(() => admin.saveSkill({}, skill.name, [f.path]));
+                    if (await confirmAction({ title: `Delete ${f.path}?`, action: "Delete" }))
+                      void act(() => admin.saveSkill({}, skill.name, [f.path]));
                   }}
                 >
                   Delete

@@ -18,7 +18,7 @@ import type {
   Thread,
   Todo,
   ToolInfo,
-} from "./types";
+} from "./types.js";
 
 export class HargentApiError extends Error {
   constructor(

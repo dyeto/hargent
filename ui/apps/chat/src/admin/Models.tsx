@@ -1,5 +1,6 @@
 import { Plus } from "lucide-react";
 import { useEffect, useState } from "react";
+import { confirmAction } from "../lib/confirm";
 import { go } from "../lib/router";
 import { admin, type ModelEntry, type Provider } from "./api";
 
@@ -250,7 +251,7 @@ export function ProviderForm({ name }: { name?: string }) {
               <button
                 className={danger}
                 disabled={busy}
-                onClick={() => confirm(`Delete provider '${name}'?`) && run(async () => {
+                onClick={async () => (await confirmAction({ title: `Delete provider '${name}'?`, action: "Delete" })) && run(async () => {
                   await admin.deleteProvider(name);
                   go("/settings/models");
                 })}

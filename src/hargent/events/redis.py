@@ -25,9 +25,20 @@ BUFFER_SIZE = 5000  # events kept per thread
 BUFFER_TTL_S = 3600  # kept one hour after the thread's last event
 READ_BLOCK_MS = 2000
 RETRY_S = 1.0
+SUBSCRIBE_TIMEOUT_S = 10.0
 
 SignalHandler = Callable[[str], Awaitable[None]]
 ReconnectHandler = Callable[[], Awaitable[None]]
+
+
+async def _confirmed(pubsub: Any, count: int) -> None:
+    """Wait until Redis confirms `count` subscriptions: `subscribe` only sends the command, and a message
+    published meanwhile on another connection could reach Redis first and be missed."""
+    async with asyncio.timeout(SUBSCRIBE_TIMEOUT_S):
+        while count:
+            message = await pubsub.get_message(timeout=SUBSCRIBE_TIMEOUT_S)
+            if message is not None and message["type"] in ("subscribe", "psubscribe"):
+                count -= 1
 
 
 def redis_client(url: str) -> Any:
@@ -95,9 +106,10 @@ class RedisSignals:
         channels = {f"{self.prefix}:{c}": c for c in self._handlers}
         first = True
         while True:
-            pubsub = self.redis.pubsub(ignore_subscribe_messages=True)
+            pubsub = self.redis.pubsub()
             try:
                 await pubsub.subscribe(*channels)
+                await _confirmed(pubsub, len(channels))
                 self._ready.set()
                 if not first:
                     log.info("Reconnected to Redis")
@@ -202,9 +214,10 @@ class RedisEventBus:
     async def _read_users(self) -> None:
         pattern = f"{self.prefix}:user:*"
         while True:
-            pubsub = self.redis.pubsub(ignore_subscribe_messages=True)
+            pubsub = self.redis.pubsub()
             try:
                 await pubsub.psubscribe(pattern)
+                await _confirmed(pubsub, 1)
                 self._users_ready.set()
                 async for message in pubsub.listen():
                     if message.get("type") != "pmessage":

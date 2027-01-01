@@ -11,6 +11,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from langchain_core.language_models import BaseChatModel
@@ -35,6 +36,7 @@ from hargent.auth.policy import DefaultPolicy
 from hargent.auth.secret_box import LocalSecretBox
 from hargent.auth.service import AuthService
 from hargent.auth.sessions import SessionManager
+from hargent.commands import health
 from hargent.config.loader import HargentConfig, OidcOptions, load_config
 from hargent.config.settings import Settings
 from hargent.domain.agent import Agent, AnyAgent
@@ -63,6 +65,7 @@ from hargent.mcp.connections import Connections
 from hargent.mcp.pool import SessionPool
 from hargent.mcp.provider import McpToolProvider
 from hargent.plugins.service import PluginAdmin
+from hargent.ratelimit import RateLimits
 from hargent.runtime.models import DefaultModelProvider
 from hargent.runtime.registry import AgentRegistry
 from hargent.runtime.tools import DefaultToolProvider
@@ -109,6 +112,7 @@ class Services:
     plugins: PluginAdmin
     schedules: ScheduleService
     scheduler: Scheduler
+    limits: RateLimits
 
 
 class Hargent:
@@ -171,6 +175,7 @@ class Hargent:
         concurrency = s.worker_concurrency or file.executor.concurrency
         in_api = s.worker_in_api if s.worker_in_api is not None else file.executor.in_api
         _check_combination(s, self.executor_kind, in_api)
+        self.cors_origins = s.cors_origin_list or [o.rstrip("/") for o in file.cors_origins]
         schedules_enabled = s.schedules_enabled if s.schedules_enabled is not None else file.schedules.enabled
 
         repos = repositories or SqlRepositories(s.resolved_database_url)
@@ -274,6 +279,7 @@ class Hargent:
             declared,  # type: ignore[arg-type]
             skills,
         )
+        connections.guard = admin.guard
 
         async def reload() -> None:
             await skills.reload()
@@ -351,6 +357,7 @@ class Hargent:
             ),
             schedules=schedules,
             scheduler=scheduler,
+            limits=RateLimits(s.rate_limit_messages, s.rate_limit_logins, redis, s.redis_prefix),
         )
         self._app: FastAPI | None = None
         self.schedules_here = False
@@ -441,10 +448,26 @@ class Hargent:
         app.include_router(plugins_router)
         app.include_router(connections_router)
         app.include_router(schedules_router)
+        if self.cors_origins:
+            app.add_middleware(
+                CORSMiddleware,
+                allow_origins=self.cors_origins,
+                allow_credentials=True,
+                allow_methods=["*"],
+                allow_headers=["*"],
+                expose_headers=["Retry-After"],
+            )
 
         @app.get("/healthz", include_in_schema=False)
         async def healthz() -> dict[str, str]:
             return {"status": "ok"}
+
+        @app.get("/readyz", include_in_schema=False)
+        async def readyz() -> JSONResponse:
+            """Ready when the database answers, and Redis with workers (the checks of `hargent health`)."""
+            if problem := await health(svc.settings, self.executor_kind):
+                return JSONResponse({"status": "unavailable", "problem": problem}, status_code=503)
+            return JSONResponse({"status": "ok"})
 
         _mount_ui(app)
         return app

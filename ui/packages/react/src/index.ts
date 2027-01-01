@@ -1,5 +1,5 @@
-export { HargentApiError, HargentClient } from "./client";
-export { type TurnInfo, type TurnUsage, toThreadMessages, useHargentRuntime } from "./runtime";
+export { HargentApiError, HargentClient } from "./client.js";
+export { type TurnInfo, type TurnUsage, toThreadMessages, useHargentRuntime } from "./runtime.js";
 export {
   emptyState,
   fromHistory,
@@ -9,7 +9,7 @@ export {
   type ThreadState,
   type ToolState,
   type UiMessage,
-} from "./store";
-export { subscribeThread } from "./stream";
-export * from "./types";
-export { type HargentThread, useHargentThread } from "./useHargentThread";
+} from "./store.js";
+export { subscribeThread } from "./stream.js";
+export * from "./types.js";
+export { type HargentThread, useHargentThread } from "./useHargentThread.js";

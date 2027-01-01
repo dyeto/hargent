@@ -172,13 +172,17 @@ class WorkerExecutor:
             await asyncio.sleep(self.timings.renew_s)
             try:
                 run = await self.repos.runs.renew(run_id, self.id, utcnow() + lease)
+                current = run or await self.repos.runs.get(run_id)
             except Exception:
                 log.warning("Renewing the lease of run %s failed", run_id, exc_info=True)
                 continue
             task = self._tasks.get(run_id)
             if task is None:
                 return
-            if run is None:  # another worker has it now: stop without ending it
+            if run is None:
+                if current is None or current.status not in ("pending", "running"):
+                    return  # the run ended: its last events are being written, let them be
+                # Another worker has it now, or it is queued again: stop without ending it.
                 log.warning("Worker %s no longer holds run %s; stopping it", self.id, run_id)
                 self._handing_off.add(run_id)
                 task.cancel("handoff")

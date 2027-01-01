@@ -1,4 +1,4 @@
-import type { ApiMessage, HargentEvent, InboxItem, MessageUsage, Rating, Thread, Todo, ToolCall } from "./types";
+import type { ApiMessage, HargentEvent, InboxItem, MessageUsage, Rating, Thread, Todo, ToolCall } from "./types.js";
 
 export type ToolState = {
   status: "pending" | "running" | "done" | "error";
