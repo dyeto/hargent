@@ -180,10 +180,17 @@ Built so far: local login + setup (CSRF, setup token), threads and runs (one act
 - Done when: a chat with a tool call shows in Symod as a trace, and its runs as one session
 - Plan: docs/prompts/step-11-telemetry.md
 
-## 12. Then
+## 12. One trace per turn (19.1)
+- A user message and everything it leads to (resumes after an approval or a Connect card, a call allowed for
+  the chat, a run taken over by another worker) are one trace: the first root span is stored on the run as a
+  `traceparent`, and the later parts start under it
+- Done when: a chat with an approval shows in Symod as one trace, with a gap where it waited
+- Plan: docs/prompts/step-12-run-traces.md
+
+## 13. Then
 - Infrastructure spans (FastAPI's own request spans, off in step 11; httpx, SQLAlchemy, Redis instrumentors) and
   metrics (19.1)
-- Trace context passed through the worker queue: a run started by a request continues the request's trace
+- A run's trace under the request that started it, once request spans come
 - LDAP and SAML login (13.1)
 - API keys + JWT sessions, `ServiceTokenVerifier` for external service tokens (13.1), sandbox runner (7.2, 18), AG-UI and LangGraph compat (14.3)
 - Audit sinks + AuditMiddleware (19.2); CORS, rate limits, SSRF-safe HTTP client (19.3); `/metrics`, `/readyz`

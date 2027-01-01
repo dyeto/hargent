@@ -1,12 +1,18 @@
 """OtlpTelemetry: the default telemetry. Traces over OTLP/HTTP, configured with the standard `OTEL_*`
-variables, from the OpenInference instrumentors that are installed (`hargent[otel]` installs LangChain's)."""
+variables, from the OpenInference instrumentors that are installed (`hargent[otel]` installs LangChain's).
+
+`capture` and `continued` keep a turn in one trace: the root span of a turn's first part is stored as a W3C
+`traceparent`, and the later parts (resumes, in any process) start under it."""
 
 from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from importlib.metadata import entry_points
 from typing import Any
+from uuid import UUID
 
 log = logging.getLogger("hargent.telemetry")
 
@@ -76,3 +82,42 @@ def _instrument(provider: Any) -> None:
 
 def _variable() -> str:
     return next(name for name in ENDPOINT_VARIABLES if os.environ.get(name))
+
+
+def capture(run_id: UUID) -> str | None:
+    """The `traceparent` of the span LangChain's OpenInference instrumentor has open for the LangChain run
+    `run_id`, or None (no instrumentor turned on, no such span)."""
+    try:
+        from openinference.instrumentation.langchain import LangChainInstrumentor
+        from opentelemetry import trace
+        from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+    except ImportError:
+        return None
+    instrumentor = LangChainInstrumentor()
+    if not instrumentor.is_instrumented_by_opentelemetry:
+        return None
+    span = instrumentor.get_span(run_id)
+    if span is None or not span.get_span_context().is_valid:
+        return None
+    carrier: dict[str, str] = {}
+    TraceContextTextMapPropagator().inject(carrier, trace.set_span_in_context(span))
+    return carrier.get("traceparent")
+
+
+@contextmanager
+def continued(traceparent: str | None) -> Iterator[None]:
+    """Makes the span `traceparent` names the current one: spans started inside are its children."""
+    if not traceparent:
+        yield
+        return
+    try:
+        from opentelemetry import context
+        from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+    except ImportError:
+        yield
+        return
+    token = context.attach(TraceContextTextMapPropagator().extract({"traceparent": traceparent}))
+    try:
+        yield
+    finally:
+        context.detach(token)

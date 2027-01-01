@@ -155,6 +155,7 @@ class Run(DomainModel):
     lease_expires_at: datetime | None = None
     attempts: int = 0
     cancel_requested_at: datetime | None = None
+    trace_context: str | None = None  # W3C traceparent of the turn's trace (telemetry)
 
 
 class Event(DomainModel):

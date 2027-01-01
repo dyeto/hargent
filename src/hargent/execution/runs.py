@@ -6,6 +6,7 @@ import asyncio
 import logging
 from collections.abc import Callable
 from typing import Any
+from uuid import uuid4
 
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage
 from langgraph.errors import GraphRecursionError
@@ -30,6 +31,7 @@ from hargent.interfaces.policy_provider import PolicyProvider
 from hargent.interfaces.repositories import ActiveRunExists, Repositories
 from hargent.runtime.registry import AgentRegistry
 from hargent.skills.library import SkillLibrary
+from hargent.telemetry import capture, continued
 
 log = logging.getLogger(__name__)
 
@@ -629,16 +631,29 @@ class RunRunner:
             # Running again (its worker stopped): go on from the run's last checkpoint, without its input.
             graph_input = None
             config["configurable"].pop("checkpoint_id", None)
+        # Telemetry: a turn is one trace; its first root span is stored and the later parts start under it.
+        traceparent = run.trace_context or await self._parent_trace(run)
+        if traceparent and traceparent != run.trace_context:
+            await self.repos.runs.update(run.id, trace_context=traceparent)
+        root = None if traceparent else uuid4()  # the LangChain run id of the turn's first root span
         while True:
+            if root is not None:
+                config["run_id"] = root
             try:
-                async for chunk in graph.astream(
-                    graph_input, config, context=ctx, stream_mode=STREAM_MODES, subgraphs=True
-                ):
-                    await translator.feed(chunk)
+                with continued(traceparent):
+                    async for chunk in graph.astream(
+                        graph_input, config, context=ctx, stream_mode=STREAM_MODES, subgraphs=True
+                    ):
+                        if root is not None:
+                            traceparent, root = capture(root), None
+                            if traceparent:
+                                await self.repos.runs.update(run.id, trace_context=traceparent)
+                        await translator.feed(chunk)
             except asyncio.CancelledError:  # stopped by the user or the time limit
                 if not self.handing_off(run.id):
                     await self._keep_unfinished(graph, thread, translator)
                 raise
+            config.pop("run_id", None)
             await translator.flush()
 
             state = await graph.aget_state(config)
@@ -671,6 +686,11 @@ class RunRunner:
         await self._finish(
             run, thread, "completed", "run.completed", {"usage": translator.totals()}, translator
         )
+
+    async def _parent_trace(self, run: Run) -> str | None:
+        """The trace of the run this one resumes."""
+        parent = await self.repos.runs.get(run.parent_run_id) if run.parent_run_id else None
+        return parent.trace_context if parent else None
 
     async def _started_before(self, graph: Any, thread: Thread, run: Run) -> bool:
         """Whether the thread's latest checkpoint was written by this run (an earlier attempt)."""
