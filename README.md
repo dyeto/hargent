@@ -478,7 +478,8 @@ open a link; with `HARGENT_PUBLIC_SHARE=true`, anyone who has it. Each user find
 
 Hargent sends traces of its runs over OpenTelemetry (OTLP/HTTP) when `OTEL_EXPORTER_OTLP_ENDPOINT` is set:
 each run is a trace of its graph steps, model calls (messages, token counts) and tool calls (arguments,
-results), and the runs of a chat are one session. Spans follow OpenInference, read natively by
+results), and the runs of a chat are one session. A message and its resumes (after an approval or a Connect
+card, in any worker) are one trace. Spans follow OpenInference, read natively by
 [Symod](https://github.com/dyeto/symod), Phoenix or Langfuse; any OTLP backend stores them.
 
 ```bash

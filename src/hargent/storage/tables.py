@@ -193,6 +193,8 @@ class Run(Record, Base):
     lease_expires_at: Mapped[datetime | None] = mapped_column(default=None)
     attempts: Mapped[int] = mapped_column(default=0, server_default="0")
     cancel_requested_at: Mapped[datetime | None] = mapped_column(default=None)
+    # W3C traceparent of the turn's first root span: the run's parts and resumes continue that trace.
+    trace_context: Mapped[str | None] = mapped_column(String(100), default=None)
 
     __table_args__ = (
         Index("ix_runs_status_lease", "status", "lease_expires_at"),

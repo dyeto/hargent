@@ -131,7 +131,7 @@ All records carry `id` (UUIDv7), `tenant_id`, `created_at`, `updated_at`. Secret
 | **Agent** | `name` (slug, unique per tenant), `title`, `description`, `icon`, `starters` (suggested first messages on the new-conversation screen), `kind` (`builtin` \| `langgraph`), `spec` (AgentSpec, versioned, `builtin` kind), `owner_id`, `enabled`. `langgraph` agents are registered from code at startup (`LangGraphAgent(name=..., graph=...)`); their row stores name, title and permissions, and is read-only in the admin UI except for the MCP servers and skills admins add |
 | **AgentVersion** | `agent_id`, `version` (int), `spec` (frozen), `created_by` |
 | **Thread** | `agent_id`, `agent_version` (pinned), `owner_id`, `title` (generated from the first user message by the thread's model when the run starts; first line of the message as fallback; editable), `model_override` (optional, one of the agent's `allowed_models`), `status` (`idle` \| `busy` \| `interrupted` \| `error`), `metadata`, `last_seq`, `archived`, `allowed_tools` ("allow for this thread": tool → version of its source) |
-| **Run** | `thread_id`, `agent_version`, `model` (resolved model ref), `status` (`pending` \| `running` \| `interrupted` \| `completed` \| `failed` \| `cancelled`), `input`, `resume` (map interrupt_id → value), `parent_run_id`, `claimed_by`, `lease_expires_at`, `attempts`, `cancel_requested_at`, `error`, `source` (`user` \| `schedule` \| `api`), `started_at`, `ended_at` |
+| **Run** | `thread_id`, `agent_version`, `model` (resolved model ref), `status` (`pending` \| `running` \| `interrupted` \| `completed` \| `failed` \| `cancelled`), `input`, `resume` (map interrupt_id → value), `parent_run_id`, `claimed_by`, `lease_expires_at`, `attempts`, `cancel_requested_at`, `trace_context` (19.1), `error`, `source` (`user` \| `schedule` \| `api`), `started_at`, `ended_at` |
 | **RunUsage** | `run_id`, `thread_id`, `user_id`, `agent_id`, `model` (model ref), `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `reasoning_tokens`, `cost` (USD, from the model's `price`; null without one), `created_at`; one row per run and model, so totals per user, agent or model are plain sums |
 | **Event** | `thread_id`, `run_id`, `seq` (per thread, monotonic), `type`, `data` (JSON), `namespace` (subgraph path), `created_at` |
 | **InboxItem** | `thread_id`, `run_id`, `interrupt_id`, `action_index`, `kind` (`tool_approval` \| `question` \| `client_tool` \| `mcp_auth` \| `custom`), `payload`, `allowed_decisions`, `status` (`pending` \| `resolved` \| `cancelled` \| `expired`), `response`, `responded_by`, `expires_at` |
@@ -1005,6 +1005,12 @@ Rules, checked at startup:
   show them natively: Symod, Phoenix, Langfuse; any OTLP backend stores them.
 - **Sessions**: LangGraph gives tracers the run's `thread_id` (the chat's id) as metadata, recorded as
   `session.id`: a chat's runs are one session.
+- **One trace per turn**: a user message and everything it leads to (resumes after an approval or a Connect
+  card, a call allowed for the chat, a run taken over by another worker) are one trace. The first time a run
+  streams, Hargent gives the graph a LangChain `run_id` of its own, reads that root span from the LangChain
+  instrumentor and stores its W3C `traceparent` as `Run.trace_context`; a resumed run takes its parent's.
+  Later parts make it the current context before `astream`, so their root span is a child of the first one
+  (the waits show as gaps). Without the LangChain OpenInference instrumentor, `trace_context` stays empty.
 - **`Telemetry`** (6.2): `Hargent(telemetry=...)` takes an implementation; `Hargent.start()` calls its
   `register()` in every process (API, worker, scheduler), `Hargent.stop()` its `flush()`. An app can pass its
   own, for example one calling `symod.register()`.

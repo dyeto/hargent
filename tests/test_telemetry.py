@@ -136,3 +136,69 @@ async def test_an_endpoint_without_the_packages_warns_and_starts(make_app, clean
     assert "OTEL_EXPORTER_OTLP_ENDPOINT is set, but traces need hargent[otel]" in caplog.text
     assert otlp._provider is None
     assert not LangChainInstrumentor().is_instrumented_by_opentelemetry
+
+
+TICKET = '/tool demo__create_ticket {"title": "VPN down"}'
+
+
+def roots(spans) -> list:
+    """The root spans of the graph's parts: the agent's spans, first first."""
+    return sorted((s for s in spans if s.name == "assistant"), key=lambda s: s.start_time)
+
+
+async def test_a_turn_resumed_after_an_approval_is_one_trace(make_app, mcp_url, clean):
+    telemetry = MemoryTelemetry()
+    h = demo_app(make_app, mcp_url, telemetry=telemetry)
+    async with running(h) as (api, _):
+        thread_id, events = await start(api, TICKET)
+        assert events[-1]["type"] == "run.interrupted"
+        item = next(e for e in events if e["type"] == "inbox.created")["data"]
+        r = await api.post(f"/api/v1/threads/{thread_id}/inbox/{item['item_id']}", {"type": "approve"})
+        resumed = r.json()["resumed_run"]
+        done = await api.events(
+            thread_id, lambda e: e["type"] == "run.completed", since=str(events[-1]["seq"])
+        )
+        assert done[-1]["type"] == "run.completed"
+        first, second = (
+            await h.services.repos.runs.get(events[0]["run_id"]),
+            await h.services.repos.runs.get(resumed["id"]),
+        )
+    spans = telemetry.exporter.get_finished_spans()
+    assert "demo__create_ticket" in {s.name for s in spans}
+    assert len({s.context.trace_id for s in spans}) == 1  # both runs, one trace
+    root, later = roots(spans)
+    assert root.parent is None and later.parent.span_id == root.context.span_id
+    assert first.trace_context and first.trace_context == second.trace_context
+    assert f"{root.context.span_id:016x}" in first.trace_context
+
+
+async def test_a_tool_allowed_for_the_chat_keeps_the_run_in_one_trace(make_app, mcp_url, clean):
+    telemetry = MemoryTelemetry()
+    h = demo_app(make_app, mcp_url, telemetry=telemetry)
+    async with running(h) as (api, _):
+        thread_id, events = await start(api, TICKET)
+        item = next(e for e in events if e["type"] == "inbox.created")["data"]
+        await api.post(
+            f"/api/v1/threads/{thread_id}/inbox/{item['item_id']}", {"type": "approve", "allow_thread": True}
+        )
+        events = await api.events(
+            thread_id, lambda e: e["type"] == "run.completed", since=str(events[-1]["seq"])
+        )
+        before = len(telemetry.exporter.get_finished_spans())
+
+        events = await send(api, thread_id, TICKET, since=events[-1]["seq"])  # asks, allowed, goes on
+        assert events[-1]["type"] == "run.completed"
+    spans = telemetry.exporter.get_finished_spans()[before:]
+    assert len(roots(spans)) == 2  # the run's graph ran twice
+    assert len({s.context.trace_id for s in spans}) == 1
+
+
+async def test_without_an_instrumentor_runs_keep_no_trace(demo, clean):
+    api, h = demo
+    thread_id, events = await start(api, TICKET)
+    item = next(e for e in events if e["type"] == "inbox.created")["data"]
+    r = await api.post(f"/api/v1/threads/{thread_id}/inbox/{item['item_id']}", {"type": "approve"})
+    done = await api.events(thread_id, lambda e: e["type"] == "run.completed", since=str(events[-1]["seq"]))
+    assert done[-1]["type"] == "run.completed"
+    runs = [await h.services.repos.runs.get(i) for i in (events[0]["run_id"], r.json()["resumed_run"]["id"])]
+    assert [run.trace_context for run in runs] == [None, None]
